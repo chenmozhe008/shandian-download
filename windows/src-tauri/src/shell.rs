@@ -377,14 +377,16 @@ mod tests {
     #[test]
     fn finds_links_inside_copied_text() {
         // 地址栏复制
-        let u = "https://www.bilibili.com/video/BV1A6HF6aE52/?trackid=web_pegasus_0.x.966&spm_id_from=333.1007.tianma.1-3-3.click&vd_source=15114f";
+        let u = "https://www.bilibili.com/video/BV1A6HF6aE52/?from=example";
         assert_eq!(downloadable_links(u), [u]);
         // 分享按钮复制
         assert_eq!(downloadable_links("【标题-哔哩哔哩】 https://b23.tv/AbCd123"), ["https://b23.tv/AbCd123"]);
         assert_eq!(downloadable_links("magnet:?xt=urn:btih:abc"), ["magnet:?xt=urn:btih:abc"]);
-        // 网盘链接不弹：分享链接 App 下不了（要先存到自己网盘，再在网页上用扩展的按钮下），网盘页面更不用说
-        assert!(downloadable_links("https://pan.quark.cn/s/abc123").is_empty());
-        assert!(downloadable_links("链接: https://pan.baidu.com/s/1AbC 提取码: x1y2").is_empty());
+        // 分享链接会弹出，网盘目录页不会弹出。
+        let quark = "https://pan.quark.cn/s/Exampl";
+        assert_eq!(downloadable_links(quark), [quark]);
+        let baidu = "https://pan.baidu.com/s/1ExampleShare";
+        assert_eq!(downloadable_links(&format!("链接: {baidu} 提取码: x1y2")), [format!("{baidu}?pwd=x1y2")]);
         assert!(downloadable_links("https://pan.quark.cn/list#/list/all").is_empty());
         assert!(downloadable_links("https://pan.baidu.com/disk/main#/index").is_empty());
         // 普通网页、普通文字不弹
