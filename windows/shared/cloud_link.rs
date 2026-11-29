@@ -994,8 +994,8 @@ mod tests {
         )
         .is_err());
         assert!(prepare_fields("pan123", json!({"AccessToken":"synthetic"})).is_ok());
-        assert!(prepare_fields("guangya",json!({"client_id":"aMe-8VSlkrbQXpUR","access_token":"fixture_access_token_01","refresh_token":"fixture_refresh_token_02","device_id":"0123456789abcdef0123456789abcdef"})).is_ok());
-        assert!(prepare_fields("pan123", json!({"access_token":"wrong-case"})).is_err());
+        assert!(prepare_fields("guangya",json!({"client_id":"aMe-8VSlkrbQXpUR","access_token":"test_access_token","refresh_token":"test_refresh_token","device_id":"0123456789abcdef0123456789abcdef"})).is_ok());
+        assert!(prepare_fields("pan123", json!({"access_token":"test_access_token"})).is_err());
         assert!(prepare_fields(
             "guangya",
             json!({"client_id":"web","access_token":"x","refresh_token":"y","device_id":"z"})
