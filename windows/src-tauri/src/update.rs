@@ -73,9 +73,11 @@ fn version(text: &str) -> Option<[u32; 3]> {
 fn setup_name(version: &str) -> String {
     format!("Shandian-{version}-Windows-x64-setup.exe")
 }
+
 fn tag(version: &str) -> String {
     format!("v{version}-windows")
 }
+
 fn github_asset(tag: &str, filename: &str) -> String {
     format!("https://github.com/{REPO}/releases/download/{tag}/{filename}")
 }
@@ -89,6 +91,7 @@ fn checked(release: &Release) -> bool {
 }
 
 fn candidates(feed: &Value) -> Vec<(String, Value)> {
+    let suffix = "-windows";
     let mut result = Vec::new();
     for entry in feed.as_array().into_iter().flatten() {
         if entry["draft"].as_bool() != Some(false) || entry["prerelease"].as_bool() != Some(false) {
@@ -97,10 +100,7 @@ fn candidates(feed: &Value) -> Vec<(String, Value)> {
         let Some(tag) = entry["tag_name"].as_str() else {
             continue;
         };
-        let Some(raw) = tag
-            .strip_prefix('v')
-            .and_then(|v| v.strip_suffix("-windows"))
-        else {
+        let Some(raw) = tag.strip_prefix('v').and_then(|v| v.strip_suffix(suffix)) else {
             continue;
         };
         if version(raw) <= version(CURRENT) {
@@ -151,25 +151,25 @@ fn client(url: &str) -> Result<Client, String> {
     let mut builder = Client::builder()
         .user_agent("shandian-windows-update")
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(15 * 60))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            let url = attempt.url();
-            if attempt.previous().len() < 5
-                && url.scheme() == "https"
-                && matches!(
-                    url.host_str(),
-                    Some(
-                        "github.com"
-                            | "release-assets.githubusercontent.com"
-                            | "objects.githubusercontent.com"
-                    )
+        .timeout(Duration::from_secs(15 * 60));
+    builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
+        let url = attempt.url();
+        if attempt.previous().len() < 5
+            && url.scheme() == "https"
+            && matches!(
+                url.host_str(),
+                Some(
+                    "github.com"
+                        | "release-assets.githubusercontent.com"
+                        | "objects.githubusercontent.com"
                 )
-            {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }));
+            )
+        {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    }));
     if let Some(proxy) = crate::proxy::url_for(url).and_then(|url| reqwest::Proxy::all(url).ok()) {
         builder = builder.proxy(proxy);
     }
@@ -185,6 +185,7 @@ fn atom_versions(body: &[u8]) -> Result<Vec<String>, String> {
 
     let mut reader = quick_xml::Reader::from_reader(body);
     let prefix = format!("https://github.com/{REPO}/releases/tag/v");
+    let suffix = "-windows";
     let mut entry = false;
     let mut closed_feed = false;
     let mut versions = Vec::new();
@@ -205,7 +206,7 @@ fn atom_versions(body: &[u8]) -> Result<Vec<String>, String> {
                         };
                         let Some(raw) = href
                             .strip_prefix(&prefix)
-                            .and_then(|v| v.strip_suffix("-windows"))
+                            .and_then(|v| v.strip_suffix(suffix))
                         else {
                             continue;
                         };
@@ -235,7 +236,12 @@ fn atom_versions(body: &[u8]) -> Result<Vec<String>, String> {
 
 // A release record is explicitly published for stable clients. The Atom list
 // alone does not identify prereleases or carry the installer SHA-256.
-fn fetch_record(raw: &str) -> Result<Option<Release>, String> {
+fn fetch_record(raw: &str, cached: Option<&Release>) -> Result<Option<Release>, String> {
+    // The feed must still advertise this tag. Only the validated, exact-version
+    // asset metadata can be reused; a new or withdrawn tag follows the feed.
+    if let Some(release) = cached.filter(|release| release.version == raw && checked(release)) {
+        return Ok(Some(release.clone()));
+    }
     let url = github_asset(&tag(raw), &record_name(raw));
     let response = client(&url)?
         .get(url)
@@ -255,7 +261,7 @@ fn fetch_record(raw: &str) -> Result<Option<Release>, String> {
     Ok(Some(release))
 }
 
-fn fetch_from_atom() -> Result<Option<Release>, String> {
+fn fetch_from_atom(cached: Option<&Release>) -> Result<Option<Release>, String> {
     let response = client(ATOM_FEED)?
         .get(ATOM_FEED)
         .timeout(Duration::from_secs(18))
@@ -266,7 +272,7 @@ fn fetch_from_atom() -> Result<Option<Release>, String> {
     }
     let versions = atom_versions(&response_body(response, 4 * 1024 * 1024)?)?;
     for raw in &versions {
-        if let Some(release) = fetch_record(raw)? {
+        if let Some(release) = fetch_record(raw, cached)? {
             return Ok(Some(release));
         }
     }
@@ -290,16 +296,16 @@ fn retry_after(headers: &reqwest::header::HeaderMap, current: u64) -> u64 {
     current + 60
 }
 
-fn fetch_latest() -> Result<Option<Release>, String> {
+fn fetch_latest(cached: Option<&Release>) -> Result<Option<Release>, String> {
     if now() < API_RETRY_AT.load(Ordering::Relaxed) {
-        return fetch_from_atom()
+        return fetch_from_atom(cached)
             .map_err(|error| format!("GitHub 暂时限制更新查询。{error}，请稍后再试"));
     }
     let request = client(FEED)?.get(FEED).timeout(Duration::from_secs(18));
     let res = request.send().map_err(|_| "连不上更新服务器，请稍后重试")?;
     if matches!(res.status().as_u16(), 403 | 429) {
         API_RETRY_AT.store(retry_after(res.headers(), now()), Ordering::Relaxed);
-        return fetch_from_atom()
+        return fetch_from_atom(cached)
             .map_err(|error| format!("GitHub 暂时限制更新查询。{error}，请稍后再试"));
     }
     if !res.status().is_success() {
@@ -309,9 +315,13 @@ fn fetch_latest() -> Result<Option<Release>, String> {
     if !feed.is_array() {
         return Err("更新服务器返回的列表无法识别".into());
     }
-    Ok(candidates(&feed)
-        .into_iter()
-        .find_map(|(raw, asset)| plain_release(raw, &asset)))
+    for (raw, asset) in candidates(&feed) {
+        let release = plain_release(raw, &asset);
+        if release.is_some() {
+            return Ok(release);
+        }
+    }
+    Ok(None)
 }
 
 fn cache_path(base: &Path) -> PathBuf {
@@ -379,10 +389,16 @@ pub async fn update_check(
     let base = state.base.clone();
     let mut cache = load(&base);
     // Frequent automatic checks use the public feed instead of the API quota.
-    let fetch = if force { fetch_latest } else { fetch_from_atom };
-    cache.latest = tauri::async_runtime::spawn_blocking(fetch)
-        .await
-        .map_err(|_| "检查更新未完成")??;
+    let cached = cache.latest.clone();
+    cache.latest = tauri::async_runtime::spawn_blocking(move || {
+        if force {
+            fetch_latest(cached.as_ref())
+        } else {
+            fetch_from_atom(cached.as_ref())
+        }
+    })
+    .await
+    .map_err(|_| "检查更新未完成")??;
     cache.checked_at = now();
     cache.checked_for = Some(CURRENT.into());
     let release = cache
@@ -435,6 +451,7 @@ fn install(
     expected: &str,
 ) -> Result<std::process::Child, String> {
     let dir = saved_dir()?;
+    saved_dir()?;
     let release = load(base)
         .latest
         .filter(|r| r.version == expected && checked(r) && version(&r.version) > version(CURRENT))
@@ -632,7 +649,8 @@ mod tests {
 
     #[test]
     fn discards_update_checks_from_other_app_versions() {
-        let stored = br#"{"checked_at":1234,"checked_for":"0.2.15","latest":null,"notified":"0.2.16"}"#;
+        let stored =
+            br#"{"checked_at":1234,"checked_for":"0.2.15","latest":null,"notified":"0.2.16"}"#;
         let same = load_version_cache(stored, "0.2.15");
         assert_eq!(same.checked_at, 1234);
         assert_eq!(same.notified.as_deref(), Some("0.2.16"));
@@ -646,42 +664,77 @@ mod tests {
         assert_eq!(load_version_cache(legacy, "0.2.15").checked_at, 0);
     }
 
+    fn entry(version: &str, prerelease: bool, file: &str) -> Value {
+        json!({"tag_name":tag(version),"draft":false,"prerelease":prerelease,
+               "assets":[{"name":file,"size":75,"digest":format!("sha256:{}", "a".repeat(64))}]})
+    }
+
     #[test]
-    fn fallback_sorts_versions_and_ignores_other_channels() {
+    fn reuses_the_validated_manifest_for_the_same_version() {
+        let cached = Release {
+            version: "1.55.1".into(),
+            file: setup_name("1.55.1"),
+            sha256: "a".repeat(64),
+            bytes: 75,
+        };
+        let reused = fetch_record("1.55.1", Some(&cached)).unwrap().unwrap();
+        assert_eq!(reused.sha256, cached.sha256);
+        assert_eq!(reused.bytes, cached.bytes);
+    }
+
+    #[test]
+    fn selects_latest_same_edition_and_never_uses_portable_or_prerelease() {
+        let feed = json!([
+            entry(
+                "1.19.5",
+                false,
+                "Shandian-1.19.5-Windows-x64-setup.exe"
+            ),
+            {"tag_name":"v1.40.0-windows-nas","draft":false,"prerelease":false,
+             "assets":[{"name":"Shandian-1.40.0-Windows-NAS-x64-update.json"}]},
+            entry(
+                "1.25.0",
+                false,
+                "Shandian-1.25.0-Windows-x64-Portable.zip"
+            ),
+            entry(
+                "1.21.0",
+                false,
+                "Shandian-1.21.0-Windows-x64-setup.exe"
+            ),
+            entry(
+                "1.23.0",
+                true,
+                "Shandian-1.23.0-Windows-x64-setup.exe"
+            ),
+            entry(CURRENT, false, &setup_name(CURRENT))
+        ]);
+        let plain = candidates(&feed);
+        assert_eq!(
+            plain.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(),
+            ["1.21.0", "1.19.5"]
+        );
+        let mut asset = plain[0].1.clone();
+        asset["digest"] = Value::Null;
+        assert!(plain_release("1.21.0".into(), &asset).is_none());
+    }
+
+    #[test]
+    fn fallback_sorts_windows_versions() {
         let body = br#"<feed xmlns="http://www.w3.org/2005/Atom">
             <entry><link href="https://github.com/cgeek-dev/shandian-download/releases/tag/v1.1.9-windows"/></entry>
             <entry><link href="https://github.com/cgeek-dev/shandian-download/releases/tag/v1.1.10-windows"/></entry>
-            <entry><link href="https://github.com/cgeek-dev/shandian-download/releases/tag/v2.0.0-macos"/></entry>
+            <entry><link href="https://github.com/cgeek-dev/shandian-download/releases/tag/v1.1.10-windows"/></entry>
+            <entry><link href="https://github.com/cgeek-dev/shandian-download/releases/tag/v2.0.0-windows-nas"/></entry>
             <entry><link href="https://github.com/other/shandian-download/releases/tag/v9.0.0-windows"/></entry>
             <entry><link href="https://github.com/cgeek-dev/shandian-download/releases/tag/v9.0.0-rc-windows"/></entry>
         </feed>"#;
         assert_eq!(atom_versions(body).unwrap(), ["1.1.10", "1.1.9"]);
-        assert!(atom_versions(b"<feed><entry>",).is_err());
+        assert!(atom_versions(b"<feed><entry>").is_err());
         assert_eq!(
             record_name("1.1.10"),
             "Shandian-1.1.10-Windows-x64-update.json"
         );
-    }
-
-    #[test]
-    fn feed_rejects_portable_and_prerelease() {
-        let entry = |version: &str, file: String, prerelease: bool| {
-            json!({
-                "tag_name": tag(version), "draft": false, "prerelease": prerelease,
-                "assets": [{"name": file, "size": 75, "digest": format!("sha256:{}", "a".repeat(64))}]
-            })
-        };
-        let feed = json!([
-            entry("1.2.3", setup_name("1.2.3"), false),
-            entry("2.1.3", setup_name("2.1.3"), true),
-            entry(
-                "3.1.3",
-                "Shandian-3.1.3-Windows-x64-Portable.zip".into(),
-                false
-            )
-        ]);
-        let [(raw, asset)] = candidates(&feed).try_into().unwrap();
-        assert!(plain_release(raw, &asset).is_some());
     }
 
     #[test]
@@ -693,5 +746,21 @@ mod tests {
         assert_eq!(retry_after(&headers, 10), 1600);
         headers.insert("retry-after", "120".parse().unwrap());
         assert_eq!(retry_after(&headers, 10), 130);
+    }
+
+    #[test]
+    fn metadata_requires_exact_filename_version_and_hash() {
+        let mut release = Release {
+            version: "1.2.3".into(),
+            file: setup_name("1.2.3"),
+            sha256: "a".repeat(64),
+            bytes: 100,
+        };
+        assert!(checked(&release));
+        release.file = "../Shandian-1.2.3-Windows-x64-setup.exe".into();
+        assert!(!checked(&release));
+        release.file = setup_name("1.2.3");
+        release.sha256 = "not-a-hash".into();
+        assert!(!checked(&release));
     }
 }

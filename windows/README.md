@@ -2,10 +2,11 @@
 
 本目录包含 Windows 版的主程序、安装器和专用浏览器扩展。Windows 的扩展源码位于 `windows/browser-extension/`，内核补丁位于 `windows/engine/`。更新摘要见 [CHANGELOG](CHANGELOG.md)。
 
-在仓库根目录运行 Windows 回归测试。
+从仓库根目录进入 Windows 源码目录运行回归测试。
 
 ```powershell
-$tests = (Get-ChildItem windows/Tests -Recurse -File | Where-Object { $_.Name -match '\.test\.c?js$' }).FullName
+Set-Location windows
+$tests = (Get-ChildItem Tests -Recurse -File | Where-Object { $_.Name -match '\.test\.c?js$' }).FullName
 node --test @tests
 ```
 
@@ -21,6 +22,16 @@ Windows 客户端已在 Windows 10 和 Windows 11 测试，构建目标为 x64�
 启动闪电后，在「设置 → AI 工具」点「复制 Codex 配置」，粘贴到 Codex 的 `~/.codex/config.toml`。需要 `mcpServers` 配置的客户端可用「复制 JSON 配置」。
 
 支持在本机新建下载、查看进度、暂停和继续。应用要求确认时会打开原有确认窗口。
+
+## AI 字幕服务
+
+在「设置 → 视频网站工具 → AI 字幕服务」选择本机 Ollama，或接入 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、小米 MiMo、Claude，以及其他 OpenAI 兼容服务。第三方服务使用自己的 API Key，可刷新账号模型列表，也可手动填写模型 ID。「测试连接」会通过当前第三方模型发送一条短测试请求，确认它能返回文字。字幕处理默认使用轻量文本模型，并在服务商支持时关闭思考或选用较低档位。
+
+已有中文字幕时可润色，只有外语字幕时可翻译成中文。可对合集中的多个视频批量处理，原字幕可保留或恢复。选择第三方服务时，字幕文字会发送给该服务商，并可能按用量计费。
+
+## 百度网盘续传
+
+地址失效时可在原任务中继续或重新获取下载地址。闪电会先校验文件身份、大小和分段能力。文件下载完毕但校验值不一致时，保留本地文件和网盘副本，用户可自行打开检查。
 
 ## 在线更新
 
@@ -334,5 +345,5 @@ bash windows/installer/build.sh        # 产物：C:\ShandianBuild\out\闪电全
 - **排序**：顶部按钮只在已完成、分类、下载历史页出现（时间、名称、大小、类型，再点反向），选择存 `localStorage`
 - **拖动顺序**：正在下载页用鼠标事件实现（Tauri 接管了系统拖放）。顺序存 `localStorage`，并通过 `set_queue_order` 告诉视频队列和内核（补丁接口 `PUT /api/v1/tasks/order`）。只影响等待中的任务，正在跑的不会被挤掉
 - **任务名**：不可用鼠标选中（多选会带上文字），复制走右键「复制名称」；双击整行都是打开文件
-- **字幕润色**（`polish.rs`）：先去滚动重复、拼整句、标点归位，再按批交给本机 Ollama（只连 127.0.0.1）。时间轴由程序定，模型条数不对就重试、拆批，单句仍不行保留原文。原字幕留底为 `*.original.bak`，重复润色总从留底开始，可右键恢复。只选中文时没有英文参考，只改通顺、不判断翻译对错
+- **字幕润色**（`polish.rs`）：先去滚动重复、拼整句、标点归位，再交给当前设置的本机 Ollama 或第三方文本模型。时间轴由程序处理。模型返回格式不合要求时，保留对应原文。原字幕留底为 `*.original.bak`，重复润色从留底开始，可右键恢复。只选中文时没有英文参考，只调整中文表述。
 - **字幕翻译**：开了润色且没有人工中文时，其他语言视频只下原文（`translate_source`），翻译结果写成 `*.zh-en.ass`，原文件留着当底稿；英文视频默认润色机翻中文，设置里可改成从英文翻译
