@@ -8,7 +8,7 @@
 
 Built to be **fast** (multi-connection HTTP, mirror racing, stalled-BT auto-rescue) and **versatile** (torrents, 4K video with bilingual subtitles, 4 cloud drives, Feishu Docs, and web media — all in one app).
 
-[**Download Mac (Apple Silicon)**](https://github.com/chenmozhe008/shandian-download/releases/download/v0.22.8/Shandian-0.22.8-AppleSilicon.zip) · [**Download Mac (Intel)**](https://github.com/chenmozhe008/shandian-download/releases/download/v0.22.8/Shandian-0.22.8-Intel.zip) · [**Download Windows (x64)**](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.23-windows/Shandian-0.2.23-Windows-x64-setup.exe) · [Quick Install](#quick-install) · [简体中文](README.md)
+[Download for Mac](https://github.com/chenmozhe008/shandian-download/releases/latest) · [Download for Windows](https://github.com/cgeek-dev/shandian-download/releases/latest) · [Quick Install](#quick-install) · [简体中文](README.md)
 
 [![Release](https://img.shields.io/github/v/release/chenmozhe008/shandian-download?color=E0992F&label=Release)](https://github.com/chenmozhe008/shandian-download/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -36,39 +36,37 @@ Built to be **fast** (multi-connection HTTP, mirror racing, stalled-BT auto-resc
 
 ## Quick Install
 
-### Option 1: Install via an AI Assistant (Recommended)
+### 1. Download the latest release (recommended)
 
-Send the prompt for your OS to Claude Code, Codex, Cursor, or any terminal-capable AI assistant:
+- macOS 14 or later. Open the [latest Mac release](https://github.com/chenmozhe008/shandian-download/releases/latest) and look under Assets. Choose the ZIP ending in `AppleSilicon.zip` for an M-series Mac or `Intel.zip` for an Intel Mac. Unzip it, drag Shandian into Applications, and open it. Check Apple menu → About This Mac if you’re unsure which chip you have.
+- Windows 10 or 11 (x64). Open the [latest Windows release](https://github.com/cgeek-dev/shandian-download/releases/latest) and download the file ending in `Windows-x64-setup.exe` under Assets. Double-click it and follow the setup prompts. The `Portable.zip` option runs after extraction.
 
-**For macOS:**
+If macOS cannot verify the developer on first launch, confirm you downloaded the app from this project’s release page. Then open System Settings → Privacy & Security and choose Open Anyway. [Apple's instructions](https://support.apple.com/en-us/102445)
 
-> Please install Shandian Download Manager (https://github.com/chenmozhe008/shandian-download) by running `curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/master/script/install.sh | bash` in Terminal, then guide me step-by-step to install its Chrome/Edge browser extension.
+If you often download high-quality video from sites such as YouTube on a Mac, install FFmpeg. Many high-quality streams come with separate video and audio tracks, and Shandian uses FFmpeg to merge them. You can start using the app for direct links, torrents, and cloud-drive files. If you already have Homebrew, run `brew install ffmpeg`.
 
-**For Windows:**
+### 2. Ask an agent to install it
 
-> Please install Shandian Download Manager for Windows (https://github.com/cgeek-dev/shandian-download/releases/latest): download and run the latest `Shandian-*-Windows-x64-setup.exe` installer, then guide me step-by-step to install its Chrome/Edge browser extension.
+Use the same prompt on Mac and Windows. An agent with local terminal or desktop access can handle the installation and tell you when to confirm a system prompt. A chat-only assistant can provide the correct download link and steps.
 
-### Option 2: Command Line (macOS)
+> Install the latest stable version of Shandian Download Manager from its GitHub project page, https://github.com/chenmozhe008/shandian-download. Check this computer’s operating system and chip, then choose the correct installer from the corresponding release page. Tell me what to click if the system needs my confirmation. Verify that the app opens and show me how to install its Chrome or Edge extension if I need it.
 
-With Homebrew:
+<details>
+<summary>Other Mac installation methods (Homebrew and terminal script)</summary>
 
-```bash
-brew install --cask chenmozhe008/shandian/shandian
-brew install ffmpeg   # required for merging video & audio streams
-```
+If you already have Homebrew, run `brew install --cask chenmozhe008/shandian/shandian`.
 
-Without Homebrew (auto-detects chip, verifies SHA-256, installs, and avoids the first-launch Gatekeeper prompt):
+You can also use the project's [Mac installation script](script/install.sh). It selects the stable package for your chip and verifies the file before installing it.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/master/script/install.sh | bash
 ```
 
-### Option 3: Manual Download
-
-- **macOS (14 or later)**: Download [AppleSilicon.zip](https://github.com/chenmozhe008/shandian-download/releases/download/v0.22.8/Shandian-0.22.8-AppleSilicon.zip) for M-series chips or [Intel.zip](https://github.com/chenmozhe008/shandian-download/releases/download/v0.22.8/Shandian-0.22.8-Intel.zip) for Intel Macs, then drag the app into Applications. On first launch, click **Done**, open **System Settings → Privacy & Security**, and click **Open Anyway**. Install `ffmpeg` (`brew install ffmpeg`) for video sites.
-- **Windows (10 / 11 x64)**: Download the [Windows Installer (v0.2.23)](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.23-windows/Shandian-0.2.23-Windows-x64-setup.exe) or [Portable ZIP](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.23-windows/Shandian-0.2.23-Windows-x64-Portable.zip). See [windows/README.md](windows/README.md) and [windows/CHANGELOG.md](windows/CHANGELOG.md) for details.
+</details>
 
 ### Chrome / Edge Extension
+
+Install the browser extension when you want to download videos, cloud-drive files, or document media from a web page.
 
 - **Full version (recommended — unlocks video, cloud drives, docs & sniffing)**: Open the **Browser Extension** guide inside Shandian, click **Install manually**, enable **Developer mode** in your browser, and drag the `BrowserExtension` folder onto the extensions page. Updates automatically with the app.
 - **Store version (one-click install for direct links & torrents)**: [Chrome Web Store](https://chromewebstore.google.com/detail/achpnnoffkoeomkmofbcjpnmifaeanjg) · [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/onnpjcddpnfmaahjjdcibcofebfgopei)
@@ -196,8 +194,8 @@ In this Quark Drive example, select two files and click **Download with Shandian
 
 ## FAQ
 
-- **macOS "Unidentified developer" warning**: Use the one-line installer above, or allow it once in **System Settings → Privacy & Security → Open Anyway**.
-- **Video has no audio / merge failed**: Install `ffmpeg` (`brew install ffmpeg`).
+- **macOS "Unidentified developer" warning**: Confirm you downloaded the app from this project’s release page, then allow it once in **System Settings → Privacy & Security → Open Anyway**.
+- **Shandian cannot find FFmpeg or merge video and audio on Mac**. Check that FFmpeg is installed. If you use Homebrew, run `brew install ffmpeg`.
 - **YouTube / updates / PikPak unreachable**: Enable your system proxy or VPN (Shandian follows system proxy settings automatically).
 - **Cannot control local Thunder**: Enable Shandian under **System Settings → Privacy & Security → Accessibility** (toggle off and on if already enabled).
 - **Change default save folders**: Configure separate folders for torrents, video sites, and other files under **Settings → General**.
