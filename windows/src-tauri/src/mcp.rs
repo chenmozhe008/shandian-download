@@ -13,7 +13,7 @@ use crate::AppState;
 pub(crate) const ROUTE: &str = "/internal/mcp";
 const PROTOCOL: &str = "2025-11-25";
 
-fn targets() -> &'static [&'static str] {
+pub(crate) fn targets() -> &'static [&'static str] {
     &["local"]
 }
 
@@ -31,7 +31,7 @@ fn schema(properties: Value, required: &[&str]) -> Value {
 
 fn tools() -> Value {
     let target = json!({"type":"string", "enum":targets(), "default":"local",
-        "description":"下载位置，当前支持本机。"});
+        "description":"下载位置。local 是本机。"});
     let task = schema(
         json!({
             "id":{"type":"string","description":"list_downloads 返回的完整任务 ID。"},
@@ -265,7 +265,15 @@ async fn list(app: &AppHandle, args: List) -> Result<Value, String> {
 
 async fn control(app: &AppHandle, args: Control, pause: bool) -> Result<Value, String> {
     let id = args.id;
-    let destination = target(args.target.as_deref())?;
+    let inferred = if id.starts_with("nas:") {
+        "nas"
+    } else {
+        "local"
+    };
+    let destination = target(args.target.as_deref().or(Some(inferred)))?;
+    if destination != inferred {
+        return Err("任务 ID 与下载位置不一致，请使用查询返回的完整 ID".into());
+    }
     if id.is_empty()
         || id.ends_with(':')
         || !id
