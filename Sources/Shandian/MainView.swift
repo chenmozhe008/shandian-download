@@ -688,7 +688,7 @@ struct TaskRow: View {
                 .font(.system(size: 13)).foregroundStyle(Theme.sub).lineLimit(1)
                 .frame(height: 18)
                 ProgressBar(value: item.cloudProgress.map { Double($0) / 100 } ?? item.progress, dim: item.status == .paused || item.isResolving || item.checking,
-                            busy: item.videoStage == .preparing,
+                            busy: item.videoStage == .preparing || item.videoStage == .transcribing,
                             finishing: item.videoStage == .merging || item.videoStage == .converting || item.archiveProgress?.packing == true)
                     .padding(.top, 7)
             }
@@ -782,6 +782,7 @@ struct TaskRow: View {
         case .running where item.videoStage == .preparing: L("正在解析")
         case .running where item.videoStage == .merging: L("正在合并")
         case .running where item.videoStage == .converting: L("正在转换")
+        case .running where item.videoStage == .transcribing: L("正在转写语音")
         case .running where item.videoStage == .translating:
             item.progress > 0.05 ? String(localized: "翻译字幕 \(Int(item.progress * 100))%") : L("正在翻译字幕")
         case .running where item.thunderClosed: L("迅雷没打开")
@@ -813,6 +814,7 @@ struct TaskRow: View {
         case .running where item.videoStage == .preparing: ""   // 标题已写「正在读取视频信息」
         case .running where item.videoStage == .merging: L("合并视频和音频")
         case .running where item.videoStage == .converting: L("转换为 M4A")
+        case .running where item.videoStage == .transcribing: item.subtitleNotice ?? ""
         case .running where item.videoStage == .translating: item.subtitleNotice ?? L("准备中…")
         case .running where item.videoStage == .audio && item.avgSpeed == 0: L("正在下载音频")
         case .running:

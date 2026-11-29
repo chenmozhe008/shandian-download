@@ -843,7 +843,8 @@ enum SubtitlePolisher {
             .map { $0 }
     }
 
-    private static func callAI(batch: [String], config: SubtitlePolishConfig, translate: Bool, bilingual: Bool, glossary: [String] = []) async -> (texts: [String], accepted: Int, error: String?) {
+    private static func callAI(batch: [String], config: SubtitlePolishConfig, translate: Bool, bilingual: Bool,
+                               glossary: [String] = [], toEnglish: Bool = false) async -> (texts: [String], accepted: Int, error: String?) {
         let base = config.effectiveBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let key = config.effectiveAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !base.isEmpty, !config.model.isEmpty,
@@ -852,7 +853,12 @@ enum SubtitlePolisher {
             "[\(index + 1)] " + text.split(whereSeparator: \.isNewline).joined(separator: " ")
         }.joined(separator: "\n")
         let glossaryBlock = glossary.isEmpty ? "" : "\n全片统一术语表（务必严格遵守）：\n" + glossary.joined(separator: "\n")
-        let systemPrompt = translate
+        let systemPrompt = toEnglish
+            ? """
+            Translate each numbered subtitle into natural, concise English. Preserve names, facts, and numbers.
+            Output exactly one line for each entry in the form [number] translation. Preserve numbering and order.
+            """
+            : translate
             ? """
             你是一名专业影视字幕组翻译。请将下面带编号的外语字幕逐条意译为地道、自然、简练的简体中文口语，结合上下文理顺语序，去掉生硬翻译腔与无意义口水词，保留数字与原意。
             严格遵守国内影视中文字幕规范：中文不用句号、逗号、顿号，句中停顿直接用空格隔开（仅保留问号、感叹号、引号），每条译文保持单行简洁，不换行。\(glossaryBlock)
@@ -905,6 +911,7 @@ enum SubtitlePolisher {
                 return (batch, 0, L("AI 字幕服务未返回可用文本"))
             }
             let result = mergeAIResponse(content, originals: batch, bilingual: bilingual)
+            if toEnglish { return (result.texts, result.accepted, nil) }
             let formatted = translate ? result.texts.map { entry -> String in
                 if bilingual, let splitIdx = entry.firstIndex(of: "\n") {
                     let top = sanitizeChineseSubtitleLine(String(entry[..<splitIdx]))
@@ -994,6 +1001,7 @@ enum SubtitlePolisher {
         videoURL: URL,
         config: SubtitlePolishConfig = .current,
         mode: SubtitleMode,
+        chineseEnglish: Bool = false,
         aiTranslator: (@Sendable (_ batch: [String], _ isChineseSource: Bool, _ bilingual: Bool) async -> (texts: [String], succeeded: Bool))? = nil,
         progress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil
     ) async -> String? {
@@ -1010,6 +1018,11 @@ enum SubtitlePolisher {
         // 重复润色始终从原字幕备份开始
         let sourceURL = fm.fileExists(atPath: bakURL.path) ? bakURL : subURL
         guard let rawContent = try? String(contentsOf: sourceURL, encoding: .utf8), !rawContent.isEmpty else { return nil }
+        let parsedCues = parse(rawContent)
+        guard !parsedCues.isEmpty else { return nil }
+        if chineseEnglish && detectLanguage(subtitleURL: subURL, videoURL: videoURL, cues: parsedCues) == "zh" {
+            return L("识别到中文原声，已跳过双语字幕。")
+        }
 
         // 备份必须先写成功，绝不在备份失败的情况下覆盖或移除原字幕
         if !fm.fileExists(atPath: bakURL.path) {
@@ -1018,8 +1031,6 @@ enum SubtitlePolisher {
         }
 
         var outputs = SubtitleOutputs(backup: bakURL)
-        let parsedCues = parse(rawContent)
-        guard !parsedCues.isEmpty else { return nil }
         let dedupedCues = cleanRollingSubtitles(parsedCues)
         guard !dedupedCues.isEmpty else { return nil }
         // 翻译模式先按语义重断句，彻底消除 YouTube 碎片半句
@@ -1044,8 +1055,8 @@ enum SubtitlePolisher {
             }
         }
 
-        let effectiveBilingual = translate && config.bilingual
-        let glossary: [String] = (translate && aiTranslator == nil)
+        let effectiveBilingual = translate && (config.bilingual || chineseEnglish)
+        let glossary: [String] = (translate && !isChineseSource && aiTranslator == nil)
             ? await extractGlossary(title: videoStem, cues: cleanedCues, config: config)
             : []
         var aiCuesAccepted = 0
@@ -1059,6 +1070,15 @@ enum SubtitlePolisher {
             if let aiTranslator {
                 let testResult = await aiTranslator(slice.map(\.text), isChineseSource, effectiveBilingual)
                 result = (testResult.texts, testResult.succeeded ? min(testResult.texts.count, slice.count) : 0, nil)
+            } else if chineseEnglish && srcLang != "en" {
+                let originals = slice.map(\.text)
+                let english = await callAI(batch: originals, config: config, translate: true, bilingual: false, toEnglish: true)
+                let chinese = await callAI(batch: originals, config: config, translate: true, bilingual: false, glossary: glossary)
+                if chinese.accepted == originals.count && english.accepted == originals.count {
+                    result = (zip(chinese.texts, english.texts).map { $0 + "\n" + $1 }, originals.count, nil)
+                } else {
+                    result = (originals, 0, english.error ?? chinese.error)
+                }
             } else {
                 result = await callAI(batch: slice.map(\.text), config: config, translate: translate, bilingual: effectiveBilingual, glossary: glossary)
             }
@@ -1081,7 +1101,7 @@ enum SubtitlePolisher {
             outputTargetURL = cleanedSourceURL
         } else if effectiveBilingual {
             // 双语字幕只输出带影视字号样式的 .ass，避免文件夹同时出现 .srt 和 .ass 让人不知选哪个
-            outputTargetURL = dir.appendingPathComponent("\(videoStem).zh-\(srcLang ?? "orig").ass")
+            outputTargetURL = dir.appendingPathComponent("\(videoStem).zh-\(chineseEnglish ? "en" : srcLang ?? "orig").ass")
         } else {
             outputTargetURL = dir.appendingPathComponent("\(videoStem).zh.srt")
         }
@@ -1115,7 +1135,10 @@ enum SubtitlePolisher {
                 }
             }
 
-            if aiCuesAccepted == cleanedCues.count { return translate ? L("已生成中文字幕") : L("AI 字幕校对完成") }
+            if aiCuesAccepted == cleanedCues.count {
+                if chineseEnglish { return L("已生成中英双语字幕") }
+                return translate ? L("已生成中文字幕") : L("AI 字幕校对完成")
+            }
             let summary = aiCuesAccepted > 0
                 ? L("部分字幕已完成 AI 处理，其余保留原文")
                 : L("未生成 AI 字幕，已保留原文")

@@ -60,6 +60,8 @@ final class NewTaskPanels {
 
 @MainActor
 final class NewTaskModel: ObservableObject {
+    enum SubtitleAvailability { case checking, available, unavailable, unknown }
+
     let links: [String]
     let headers: [String: String]
     let kind: LinkKind?
@@ -77,6 +79,8 @@ final class NewTaskModel: ObservableObject {
     @Published var dontAsk = false
     @Published var video = VideoOptions.current
     @Published var subtitleMode = SubtitleMode.original
+    @Published var generateBilingual = false
+    @Published private(set) var subtitleAvailability = SubtitleAvailability.checking
     let subtitleConfig = SubtitlePolishConfig.current
 
     private let nameFromBrowser: String?
@@ -99,6 +103,7 @@ final class NewTaskModel: ObservableObject {
     }
 
     var single: Bool { links.count == 1 }
+    var canChooseSubtitles: Bool { single && !video.audioOnly && subtitleAvailability == .available }
     var isTorrent: Bool { kind == .magnet || kind == .torrentFile }
     var selectedSize: Int64 {
         files.isEmpty ? size : selected.reduce(Int64(0)) { $0 + ($1 < files.count ? files[$1].size : 0) }
@@ -131,6 +136,18 @@ final class NewTaskModel: ObservableObject {
         } else {
             size = r.files.reduce(0) { $0 + $1.size }
             if nameFromBrowser == nil, let n = r.files.first?.name, !n.isEmpty { title = n }
+        }
+    }
+
+    func checkSubtitleAvailability() async {
+        guard single, kind == .videoSite else { return }
+        subtitleAvailability = .checking
+        let result = await VideoSiteRunner().checkSubtitles(for: links[0], headers: headers)
+        guard !Task.isCancelled else { return }
+        switch result {
+        case true?: subtitleAvailability = .available
+        case false?: subtitleAvailability = .unavailable
+        case nil: subtitleAvailability = .unknown
         }
     }
 
@@ -176,8 +193,15 @@ final class NewTaskModel: ObservableObject {
         var videoOptions: VideoOptions?
         if kind == .videoSite {
             VideoOptions.current = video
-            videoOptions = video
-            if video.subtitles && !video.audioOnly { videoOptions?.subtitleMode = subtitleMode }
+            videoOptions = video.withoutSubtitles
+            if canChooseSubtitles && video.subtitles {
+                videoOptions?.subtitles = true
+                videoOptions?.subtitleMode = subtitleConfig.isConfiguredForAI ? subtitleMode : .original
+            }
+            if single && !video.audioOnly && subtitleAvailability == .unavailable && generateBilingual
+                && subtitleConfig.isConfiguredForAI && SubtitleTranscriber.configuredTools != nil {
+                videoOptions?.transcribeForBilingual = true
+            }
         }
         let rename = single && !isTorrent && title != (nameFromBrowser ?? "") && !title.isEmpty ? title : nameFromBrowser
         for l in links {
@@ -218,6 +242,7 @@ struct NewTaskView: View {
         .frame(width: 560)
         .background(Theme.window)
         .tint(Theme.tint)
+        .task { await model.checkSubtitleAvailability() }
     }
 
     private var heading: String {
@@ -330,10 +355,29 @@ struct NewTaskView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden().frame(width: 200)
                 .disabled(model.video.audioOnly)
-                Toggle("下载字幕", isOn: $model.video.subtitles).toggleStyle(.checkbox).disabled(model.video.audioOnly)
+                if model.canChooseSubtitles {
+                    Toggle("下载字幕", isOn: $model.video.subtitles).toggleStyle(.checkbox)
+                }
                 Toggle("仅音频", isOn: $model.video.audioOnly).toggleStyle(.checkbox)
             }
-            if model.video.subtitles && !model.video.audioOnly {
+            if model.single && !model.video.audioOnly && !model.canChooseSubtitles {
+                subtitleStatus
+                if model.subtitleAvailability == .unavailable {
+                    Toggle("从原声生成中英双语字幕", isOn: $model.generateBilingual)
+                        .toggleStyle(.checkbox)
+                        .disabled(!config.isConfiguredForAI || SubtitleTranscriber.configuredTools == nil)
+                    if !config.isConfiguredForAI || SubtitleTranscriber.configuredTools == nil {
+                        Text("在设置中配置本地语音转写和 AI 字幕服务后可用。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if model.generateBilingual {
+                        Text("中文原声会跳过。其他语言先在本机转写，再生成中英双语字幕。")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text(config.usageNotice)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if model.canChooseSubtitles && model.video.subtitles {
                 HStack(spacing: 8) {
                     Picker("字幕处理", selection: $model.subtitleMode) {
                         ForEach(SubtitleMode.userChoices, id: \.self) { mode in
@@ -364,6 +408,24 @@ struct NewTaskView: View {
             }
         }
         .font(.system(size: 13))
+    }
+
+    private var subtitleStatus: some View {
+        HStack(spacing: 8) {
+            switch model.subtitleAvailability {
+            case .checking:
+                ProgressView().controlSize(.mini)
+                Text("正在检查可用字幕，可直接下载视频。")
+            case .unavailable:
+                Text("没有可下载的字幕轨，可直接下载视频。")
+            case .unknown:
+                Text("暂时无法确认是否有字幕，可直接下载视频。")
+                Button("重新检查") { Task { await model.checkSubtitleAvailability() } }.controlSize(.small)
+            case .available:
+                EmptyView()
+            }
+        }
+        .font(.caption).foregroundStyle(.secondary)
     }
 
     private var linkList: some View {

@@ -174,8 +174,9 @@ final class DownloadStore: ObservableObject {
             job.subtitleNotice = notice
             updateVideo(job)
         }
+        let useChineseEnglish = mode == .translate && jobIndex.map { videoJobs[$0].options?.transcribeForBilingual == true } == true
         Task {
-            let result = await SubtitlePolisher.process(videoURL: videoURL, config: config, mode: mode)
+            let result = await SubtitlePolisher.process(videoURL: videoURL, config: config, mode: mode, chineseEnglish: useChineseEnglish)
                 ?? L("未找到可处理的字幕文件")
             notice = result
             if let index = videoJobs.firstIndex(where: { $0.filePath == videoURL.path && $0.state == .done }) {

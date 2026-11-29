@@ -1,5 +1,10 @@
 # What's New
 
+## 0.22.9 · 2026-11-29（开发版）
+
+- Subtitles start unchecked for every new video task. Choose original subtitles or AI translation for the current task once a downloadable track is found.
+- Videos without a downloadable subtitle track can generate Chinese–English subtitles with local Whisper transcription and the configured translation service. Chinese speech is skipped.
+
 ## 0.22.8 · 2026-11-27
 
 - Upgrade the Gopeed engine with adaptive multi-connection HTTP boost and BT cleanup stability fixes.
