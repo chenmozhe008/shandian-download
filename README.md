@@ -45,13 +45,20 @@
 
 Mac 首次打开若提示「无法验证开发者」，确认安装包来自本项目发布页后，前往「系统设置 → 隐私与安全性」，点「仍要打开」。[Apple 系统说明](https://support.apple.com/zh-cn/102445)
 
-Mac 上常下 YouTube 等网站的高画质视频，建议提前装 FFmpeg。很多高画质视频的画面和声音是分开的，闪电需要 FFmpeg 把两轨合成一个文件。下载直链、种子或网盘文件时可以先用主程序。已安装 Homebrew 的用户可运行 `brew install ffmpeg`。
+Mac 装好闪电就能先用。常下 YouTube 等网站的高画质视频，可按下面的步骤[装好 FFmpeg](#mac-下载视频时提示缺少-ffmpeg)，让下载的视频带上声音。
 
 ### 2. 让 Agent 帮你安装
 
 Mac 和 Windows 共用下面这段指令。带本机终端或桌面操作能力的 Agent 可以代装，系统需要确认时由你操作。纯聊天助手可以给你下载链接和安装步骤。
 
 > 请帮我从闪电全能下载的 GitHub 项目页 https://github.com/chenmozhe008/shandian-download 安装最新正式版。先确认这台电脑的系统和芯片，再从首页对应的发布页选安装包。需要我确认系统提示时，请告诉我该点哪里。装好后检查应用能否打开，并告诉我怎样按需安装 Chrome 或 Edge 扩展。
+
+### Mac 下载视频时提示缺少 FFmpeg
+
+FFmpeg 帮闪电把分开下载的画面和声音合成一个视频文件。出现「缺少 FFmpeg」提示时，任选下面一种方式安装，装好后重试这条视频。
+
+- 用 Codex、Claude Code 等有本机权限的 Agent 时，把这句发给它：「我用 Mac 下载视频，闪电提示缺少 FFmpeg。请检查有没有安装；需要安装时先告诉我，确认后帮我装好并验证。」
+- 自己安装时，在 Mac 上按 ⌘ + 空格，搜索并打开「终端」，输入 `brew install ffmpeg`，按回车。如果提示找不到 `brew`，macOS 15 及以上可先双击安装 [Homebrew 官方发布页](https://github.com/Homebrew/brew/releases/latest)里的 `.pkg` 安装包，然后重新打开「终端」再运行一次命令。macOS 14 可以请 Agent 帮忙选择兼容的 FFmpeg。
 
 <details>
 <summary>其他 Mac 安装方式（Homebrew 和终端脚本）</summary>
@@ -199,7 +206,7 @@ Windows 版同样支持双语 ASS 样式自定义、合集管理与统一队列�
 ## 常见问题
 
 - **macOS 打开提示「无法验证开发者」**：确认安装包来自本项目发布页后，前往「系统设置 → 隐私与安全性」，点「仍要打开」。
-- **Mac 下载视频时提示找不到 FFmpeg 或无法合并音视频**：先检查是否安装了 FFmpeg。已安装 Homebrew 时可运行 `brew install ffmpeg`。
+- **Mac 下载视频时提示找不到 FFmpeg 或无法合并音视频**：查看 [FFmpeg 安装步骤](#mac-下载视频时提示缺少-ffmpeg)。
 - **YouTube / 检查更新 / PikPak 连不上**：这些服务在境外，请先开启系统代理（闪电会自动跟随）。
 - **控制不了本机迅雷**：在「系统设置 → 隐私与安全性 → 辅助功能」里勾选闪电全能下载（已勾选仍无效时关掉重开一次）。
 - **修改默认保存路径**：在「设置 → 通用」中可按磁力/种子、视频平台、其他文件分别指定保存目录。
