@@ -10,7 +10,7 @@
 「闪电」在于快：多连接分段、镜像测速优选、冷门 BT 没速度自动转交迅雷或云盘离线；<br>
 「全能」在于全：磁力种子、视频与双语字幕、四大网盘、飞书文档与网页音视频，一个软件全部搞定。
 
-[**下载 Mac（Apple 芯片）**](https://github.com/chenmozhe008/shandian-download/releases/download/v0.22.8/Shandian-0.22.8-AppleSilicon.zip) · [**下载 Mac（Intel）**](https://github.com/chenmozhe008/shandian-download/releases/download/v0.22.8/Shandian-0.22.8-Intel.zip) · [**下载 Windows（x64）**](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.23-windows/Shandian-0.2.23-Windows-x64-setup.exe) · [快速安装](#快速安装) · [English](README.en.md)
+[下载 Mac](https://github.com/chenmozhe008/shandian-download/releases/latest) · [下载 Windows](https://github.com/cgeek-dev/shandian-download/releases/latest) · [快速安装](#快速安装) · [English](README.en.md)
 
 [![Release](https://img.shields.io/github/v/release/chenmozhe008/shandian-download?color=E0992F&label=Release)](https://github.com/chenmozhe008/shandian-download/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -38,39 +38,37 @@
 
 ## 快速安装
 
-### 方式一：让 AI 助手帮你装（推荐）
+### 1. 从 GitHub 下载最新版（推荐）
 
-如果你正在用 Claude Code、Codex、Cursor、WorkBuddy 等 AI 工具，按系统复制下面对应的一段发给它即可：
+- macOS 14 及以上：打开 [Mac 最新发布页](https://github.com/chenmozhe008/shandian-download/releases/latest)，在 Assets（附件）中选 Apple 芯片的 `AppleSilicon.zip`，或 Intel 芯片的 `Intel.zip`。解压后，把「闪电全能下载」拖进「应用程序」，双击打开。不确定芯片型号时，在苹果菜单里点「关于本机」。
+- Windows 10 / 11（x64）：打开 [Windows 最新发布页](https://github.com/cgeek-dev/shandian-download/releases/latest)，在 Assets 中下载以 `Windows-x64-setup.exe` 结尾的安装包，双击按提示安装。`Portable.zip` 是解压即可运行的便携版。
 
-**macOS 用户复制：**
+Mac 首次打开若提示「无法验证开发者」，确认安装包来自本项目发布页后，前往「系统设置 → 隐私与安全性」，点「仍要打开」。[Apple 系统说明](https://support.apple.com/zh-cn/102445)
 
-> 请帮我安装「闪电全能下载」，项目地址 https://github.com/chenmozhe008/shandian-download ：在终端运行 `curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/master/script/install.sh | bash`。装好后，一步步告诉我怎么在浏览器里装它的扩展。
+Mac 上常下 YouTube 等网站的高画质视频，建议提前装 FFmpeg。很多高画质视频的画面和声音是分开的，闪电需要 FFmpeg 把两轨合成一个文件。下载直链、种子或网盘文件时可以先用主程序。已安装 Homebrew 的用户可运行 `brew install ffmpeg`。
 
-**Windows 用户复制：**
+### 2. 让 Agent 帮你安装
 
-> 请帮我安装「闪电全能下载」Windows 版，发布页 https://github.com/cgeek-dev/shandian-download/releases/latest ：下载最新的 `Shandian-*-Windows-x64-setup.exe` 安装包并运行安装。装好后，一步步告诉我怎么在浏览器里装它的扩展。
+Mac 和 Windows 共用下面这段指令。带本机终端或桌面操作能力的 Agent 可以代装，系统需要确认时由你操作。纯聊天助手可以给你下载链接和安装步骤。
 
-### 方式二：命令行一键安装（macOS）
+> 请帮我从闪电全能下载的 GitHub 项目页 https://github.com/chenmozhe008/shandian-download 安装最新正式版。先确认这台电脑的系统和芯片，再从首页对应的发布页选安装包。需要我确认系统提示时，请告诉我该点哪里。装好后检查应用能否打开，并告诉我怎样按需安装 Chrome 或 Edge 扩展。
 
-已安装 Homebrew 时：
+<details>
+<summary>其他 Mac 安装方式（Homebrew 和终端脚本）</summary>
 
-```bash
-brew install --cask chenmozhe008/shandian/shandian
-brew install ffmpeg   # 下载视频网站合并音视频所需
-```
+已安装 Homebrew 时，可运行 `brew install --cask chenmozhe008/shandian/shandian`。
 
-没有 Homebrew 时，在终端运行一键脚本（自动按芯片下载、校验 SHA-256、安装并跳过首次拦截）：
+也可以使用项目的 [Mac 安装脚本](script/install.sh)。脚本会按芯片选择正式版安装包，并校验文件后安装。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/master/script/install.sh | bash
 ```
 
-### 方式三：手动下载安装包
-
-- **macOS（14 及以上）**：Apple 芯片（M 系列）下载 [AppleSilicon.zip](https://github.com/chenmozhe008/shandian-download/releases/download/v0.22.8/Shandian-0.22.8-AppleSilicon.zip)，Intel 处理器下载 [Intel.zip](https://github.com/chenmozhe008/shandian-download/releases/download/v0.22.8/Shandian-0.22.8-Intel.zip)，解压后拖入「应用程序」。首次打开若提示「无法验证开发者」，点「完成」后前往「系统设置 → 隐私与安全性」底部点「仍要打开」；下载视频网站内容需安装 `ffmpeg`（`brew install ffmpeg`）。
-- **Windows（10 / 11 x64）**：下载 [Windows 安装器（v0.2.23）](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.23-windows/Shandian-0.2.23-Windows-x64-setup.exe) 或 [免安装便携版](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.23-windows/Shandian-0.2.23-Windows-x64-Portable.zip)，更多说明见 [windows/README.md](windows/README.md) 与 [windows/CHANGELOG.md](windows/CHANGELOG.md)。
+</details>
 
 ### 安装 Chrome / Edge 浏览器扩展
+
+需要从网页下载视频、网盘或文档内容时，再按下面的步骤安装浏览器扩展。
 
 - **完整版（推荐，支持视频、网盘、文档与嗅探）**：在应用内打开「浏览器扩展」引导页，点「手动安装」，在浏览器扩展页开启「开发者模式」后把 `BrowserExtension` 文件夹拖入即可，随应用自动更新。
 - **商店版（一键安装，适合直链与种子接管）**：[Chrome 商店](https://chromewebstore.google.com/detail/achpnnoffkoeomkmofbcjpnmifaeanjg) · [Edge 商店](https://microsoftedge.microsoft.com/addons/detail/onnpjcddpnfmaahjjdcibcofebfgopei)
@@ -200,8 +198,8 @@ Windows 版同样支持双语 ASS 样式自定义、合集管理与统一队列�
 
 ## 常见问题
 
-- **macOS 打开提示「无法验证开发者」**：用上方一键脚本安装可自动处理；手动下载请到「系统设置 → 隐私与安全性」底部点「仍要打开」。
-- **视频没有声音或提示合并失败**：未安装 `ffmpeg`，macOS 终端运行 `brew install ffmpeg`。
+- **macOS 打开提示「无法验证开发者」**：确认安装包来自本项目发布页后，前往「系统设置 → 隐私与安全性」，点「仍要打开」。
+- **Mac 下载视频时提示找不到 FFmpeg 或无法合并音视频**：先检查是否安装了 FFmpeg。已安装 Homebrew 时可运行 `brew install ffmpeg`。
 - **YouTube / 检查更新 / PikPak 连不上**：这些服务在境外，请先开启系统代理（闪电会自动跟随）。
 - **控制不了本机迅雷**：在「系统设置 → 隐私与安全性 → 辅助功能」里勾选闪电全能下载（已勾选仍无效时关掉重开一次）。
 - **修改默认保存路径**：在「设置 → 通用」中可按磁力/种子、视频平台、其他文件分别指定保存目录。
