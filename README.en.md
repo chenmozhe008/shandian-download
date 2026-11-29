@@ -43,13 +43,20 @@ Built to be **fast** (multi-connection HTTP, mirror racing, stalled-BT auto-resc
 
 If macOS cannot verify the developer on first launch, confirm you downloaded the app from this project’s release page. Then open System Settings → Privacy & Security and choose Open Anyway. [Apple's instructions](https://support.apple.com/en-us/102445)
 
-If you often download high-quality video from sites such as YouTube on a Mac, install FFmpeg. Many high-quality streams come with separate video and audio tracks, and Shandian uses FFmpeg to merge them. You can start using the app for direct links, torrents, and cloud-drive files. If you already have Homebrew, run `brew install ffmpeg`.
+You can start using Shandian as soon as it’s installed. If you often download high-quality video from sites such as YouTube on a Mac, [set up FFmpeg](#mac-reports-that-ffmpeg-is-missing) so Shandian can combine the picture and sound.
 
 ### 2. Ask an agent to install it
 
 Use the same prompt on Mac and Windows. An agent with local terminal or desktop access can handle the installation and tell you when to confirm a system prompt. A chat-only assistant can provide the correct download link and steps.
 
 > Install the latest stable version of Shandian Download Manager from its GitHub project page, https://github.com/chenmozhe008/shandian-download. Check this computer’s operating system and chip, then choose the correct installer from the corresponding release page. Tell me what to click if the system needs my confirmation. Verify that the app opens and show me how to install its Chrome or Edge extension if I need it.
+
+### Mac reports that FFmpeg is missing
+
+Shandian uses FFmpeg to combine separate picture and sound tracks into one video file. If Shandian reports that FFmpeg is missing, install it using either method below, then retry the download.
+
+- With a local agent such as Codex or Claude Code, send it this request. “Shandian says FFmpeg is missing on my Mac. Check whether it’s installed. If it needs installing, tell me first. Once I confirm, install it and verify that it works.”
+- To install it yourself, press ⌘ + Space, search for Terminal, and open it. Type `brew install ffmpeg` and press Return. If Terminal can’t find `brew`, on macOS 15 or later you can install the `.pkg` from the [official Homebrew release page](https://github.com/Homebrew/brew/releases/latest). Then reopen Terminal and run the command again. On macOS 14, ask your agent to help choose a compatible FFmpeg build.
 
 <details>
 <summary>Other Mac installation methods (Homebrew and terminal script)</summary>
@@ -195,7 +202,7 @@ In this Quark Drive example, select two files and click **Download with Shandian
 ## FAQ
 
 - **macOS "Unidentified developer" warning**: Confirm you downloaded the app from this project’s release page, then allow it once in **System Settings → Privacy & Security → Open Anyway**.
-- **Shandian cannot find FFmpeg or merge video and audio on Mac**. Check that FFmpeg is installed. If you use Homebrew, run `brew install ffmpeg`.
+- **Shandian cannot find FFmpeg or merge video and audio on Mac**. See the [FFmpeg setup steps](#mac-reports-that-ffmpeg-is-missing).
 - **YouTube / updates / PikPak unreachable**: Enable your system proxy or VPN (Shandian follows system proxy settings automatically).
 - **Cannot control local Thunder**: Enable Shandian under **System Settings → Privacy & Security → Accessibility** (toggle off and on if already enabled).
 - **Change default save folders**: Configure separate folders for torrents, video sites, and other files under **Settings → General**.
