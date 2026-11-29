@@ -336,6 +336,7 @@ private struct UpdateToggle: View {
 /// 迅雷是第三方软件、可选：装了能把任务交给它下，没装也不用藏开关——
 /// 说清「不装也能下」，给出官网，装完点重新检测就能用（11-01 用户反馈：别人电脑上没装迅雷怎么办）
 struct SubtitleSettingsSection: View {
+    @AppStorage(SubtitleTranscriber.modelPathKey) private var transcriptionModel = ""
     private static let manualTag = "__manual__"
     @State private var config = SubtitlePolishConfig.current
     @State private var keyInput = ""
@@ -370,8 +371,23 @@ struct SubtitleSettingsSection: View {
                 .onChange(of: config.aiEnabled) { SubtitlePolishConfig.current = config }
 
             if config.aiEnabled {
-                Text("每次下载可单独选择，默认只下载原字幕。也可在完成后右键处理。")
+                Text("有可下载的字幕轨时，可为本次任务选择下载原字幕或 AI 翻译。字幕默认不勾选。")
                     .font(.caption).foregroundStyle(Theme.sub)
+                HStack {
+                    Text("本地语音转写模型")
+                    Spacer()
+                    Text(transcriptionModel.isEmpty ? L("未选择") : URL(fileURLWithPath: transcriptionModel).lastPathComponent)
+                        .lineLimit(1).foregroundStyle(Theme.sub)
+                    Button("选择模型…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseDirectories = false
+                        panel.allowsMultipleSelection = false
+                        if panel.runModal() == .OK, let model = panel.url { transcriptionModel = model.path }
+                    }
+                }
+                Text("从原声生成字幕需要 ffmpeg、whisper-cli 和多语言 GGML 模型。")
+                    .font(.caption).foregroundStyle(Theme.sub)
+                Link("Whisper 本地转写安装说明", destination: SubtitleTranscriber.modelURL).font(.caption)
                 Picker("服务", selection: $config.provider) {
                     ForEach(SubtitlePolishConfig.Provider.allCases) { p in
                         Text(p.displayName).tag(p)

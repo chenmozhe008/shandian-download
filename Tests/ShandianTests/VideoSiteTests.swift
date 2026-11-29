@@ -65,6 +65,54 @@ struct VideoSiteTests {
         #expect(roundTrip.subtitleMode == .proofread)
     }
 
+    @Test func freshVideoOptionsClearBothSubtitleChoices() throws {
+        let saved = Data(#"{"maxHeight":720,"subtitles":true,"audioOnly":true,"subtitleMode":"translate","transcribeForBilingual":true}"#.utf8)
+        let options = try JSONDecoder().decode(VideoOptions.self, from: saved)
+        let fresh = options.withoutSubtitles
+        #expect(fresh.maxHeight == 720)
+        #expect(fresh.audioOnly)
+        #expect(!fresh.subtitles)
+        #expect(fresh.subtitleMode == nil)
+        #expect(fresh.transcribeForBilingual == nil)
+        #expect(options.subtitleMode == .translate)
+    }
+
+    @Test func transcriptionLanguageComesFromWhisperMetadata() {
+        #expect(SubtitleTranscriber.sourceLanguage(Data(#"{"result":{"language":"zh"}}"#.utf8)) == "zh")
+        #expect(SubtitleTranscriber.sourceLanguage(Data(#"{"result":{"language":"en"}}"#.utf8)) == "en")
+        #expect(SubtitleTranscriber.sourceLanguage(Data(#"{"result":{"language":"../en"}}"#.utf8)) == nil)
+    }
+
+    @Test func subtitleAvailabilityUsesOnlyDownloadableTracks() {
+        let youtube = "https://youtu.be/test"
+        let other = "https://example.com/video"
+        let metadata = Data(#"{"automatic_captions":{"en-orig":[]},"subtitles":{"live_chat":[{}],"pt":[{}]}}"#.utf8)
+        let original = Data(#"{"automatic_captions":{"en-orig":[{}]}}"#.utf8)
+        let supported = Data(#"{"subtitles":{"en":[{}]}}"#.utf8)
+        #expect(VideoSiteRunner.hasDownloadableSubtitles(metadata: metadata, for: youtube) == true)
+        #expect(VideoSiteRunner.hasDownloadableSubtitles(metadata: metadata, for: other) == false)
+        #expect(VideoSiteRunner.hasDownloadableSubtitles(metadata: original, for: youtube) == true)
+        #expect(VideoSiteRunner.hasDownloadableSubtitles(metadata: supported, for: other) == true)
+        #expect(VideoSiteRunner.hasDownloadableSubtitles(metadata: Data(#"{"subtitles":{"en":[]},"automatic_captions":{"zh-Hans":[{}]}}"#.utf8), for: youtube) == false)
+        #expect(VideoSiteRunner.hasDownloadableSubtitles(metadata: Data(), for: youtube) == nil)
+    }
+
+    @Test func subtitleProbeRequestsMetadataWithoutDownloading() async throws {
+        let executable = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: executable) }
+        let script = """
+        #!/bin/sh
+        case " $* " in
+          *" --simulate "*" --dump-json "*) echo '{"subtitles":{"en":[{}]}}' ;;
+          *) exit 1 ;;
+        esac
+        """
+        try Data(script.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let runner = VideoSiteRunner(downloader: { executable.path })
+        #expect(await runner.checkSubtitles(for: "https://youtu.be/test", headers: [:]) == true)
+    }
+
     @Test func newerPackagedDownloaderSupersedesOldCache() {
         #expect(YtDlp.isOlder("2026.10.26", than: "2026.11.23"))
         #expect(!YtDlp.isOlder("2026.11.23", than: "2026.11.23"))

@@ -6,13 +6,27 @@ struct VideoOptions: Codable, Equatable {
     var maxHeight = 0          // 0 = 最高；否则不超过这个分辨率
     var subtitles = false      // 下载字幕并嵌入视频
     var audioOnly = false      // 只下音频（m4a）
-    var subtitleMode: SubtitleMode? // 老任务和无确认框下载默认只下载原字幕
+    var subtitleMode: SubtitleMode?
+    var transcribeForBilingual: Bool?
 
     private static let key = "videoOptions"
     static var current: VideoOptions {
-        get { (UserDefaults.standard.data(forKey: key)).flatMap { try? JSONDecoder().decode(VideoOptions.self, from: $0) } ?? VideoOptions() }
-        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: key) }
+        get {
+            let saved = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(VideoOptions.self, from: $0) }
+            return (saved ?? VideoOptions()).withoutSubtitles
+        }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue.withoutSubtitles), forKey: key) }
     }
+
+    var withoutSubtitles: VideoOptions {
+        var options = self
+        options.subtitles = false
+        options.subtitleMode = nil
+        options.transcribeForBilingual = nil
+        return options
+    }
+
+    static let subtitleLanguages = ["zh-Hans", "zh-CN", "zh", "en", "ja", "ko", "ai-zh"]
 
     /// 对应的 yt-dlp 参数
     var arguments: [String] { arguments(for: "") }
@@ -22,7 +36,7 @@ struct VideoOptions: Codable, Equatable {
         // 先比分辨率，同分辨率优先 H.264/AAC。
         var args = ["-f", "bv*+ba/b", "-S", (maxHeight > 0 ? "res:\(maxHeight)" : "res") + ",vcodec:h264,acodec:aac", "--merge-output-format", "mp4"]
         if subtitles && !VideoSiteRunner.isYouTube(rawURL) {
-            args += ["--write-subs", "--write-auto-subs", "--sub-format", "srt/vtt/best", "--sub-langs", "zh-Hans,zh-CN,zh,en,ja,ko,ai-zh"]
+            args += ["--write-subs", "--write-auto-subs", "--sub-format", "srt/vtt/best", "--sub-langs", Self.subtitleLanguages.joined(separator: ",")]
             if subtitleMode != .translate { args += ["--embed-subs"] }
         }
         return args
@@ -30,7 +44,7 @@ struct VideoOptions: Codable, Equatable {
 
     /// 勾选字幕时为视频建独立文件夹，视频与各语种字幕集中存放；未勾选时平铺存放。
     var outputTemplate: String {
-        (subtitles && !audioOnly)
+        ((subtitles || transcribeForBilingual == true) && !audioOnly)
             ? "%(title).80s [%(id)s]/%(title).80s [%(id)s].%(ext)s"
             : "%(title).80s [%(id)s].%(ext)s"
     }
@@ -59,7 +73,7 @@ struct VideoJob: Codable, Identifiable {
 
     enum State: String, Codable { case running, done, failed }
     /// 解析网页 → 下视频 → 下音频 → 合并（或只下音频 → 转换）→ 翻译字幕。解析、合并、翻译时没有字节进度，界面不能停在 0
-    enum Stage: String, Codable { case preparing, video, audio, merging, converting, translating }
+    enum Stage: String, Codable { case preparing, video, audio, merging, converting, transcribing, translating }
 }
 
 /// App 自带一份 yt-dlp，放在配置目录、每周检查新版。视频站改版快，旧版会直接失效
@@ -179,9 +193,12 @@ final class VideoSiteRunner: @unchecked Sendable {
     private var transfers: [UUID: Transfer] = [:]
     private let lock = NSLock()
     private let downloader: @Sendable () -> String?
+    private let transcriptionTools: @Sendable () -> SubtitleTranscriber.Tools?
 
-    init(downloader: @escaping @Sendable () -> String? = { YtDlp.path }) {
+    init(downloader: @escaping @Sendable () -> String? = { YtDlp.path },
+         transcriptionTools: @escaping @Sendable () -> SubtitleTranscriber.Tools? = { SubtitleTranscriber.configuredTools }) {
         self.downloader = downloader
+        self.transcriptionTools = transcriptionTools
     }
 
     static func siteName(_ url: String) -> String {
@@ -201,9 +218,9 @@ final class VideoSiteRunner: @unchecked Sendable {
     static func youtubeSubtitleArguments(metadata data: Data) -> [String] {
         guard let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
         let auto = (info["automatic_captions"] as? [String: [[String: Any]]] ?? [:])
-            .keys.filter { $0.hasSuffix("-orig") }.sorted()
+            .filter { $0.key.hasSuffix("-orig") && !$0.value.isEmpty }.keys.sorted()
         let manual = (info["subtitles"] as? [String: [[String: Any]]] ?? [:])
-            .keys.filter { $0 != "live_chat" }.sorted()
+            .filter { $0.key != "live_chat" && !$0.value.isEmpty }.keys.sorted()
         let language = (info["language"] as? String)?.lowercased()
         let matchingTrack = language.flatMap { lang -> String? in
             if let exact = manual.first(where: { $0.lowercased() == lang }) { return exact }
@@ -223,6 +240,43 @@ final class VideoSiteRunner: @unchecked Sendable {
         var args = ["--ignore-errors", "--write-subs", "--sub-format", "srt/vtt", "--sub-langs", track]
         if !manual.contains(track) { args += ["--write-auto-subs"] }
         return args
+    }
+
+    static func hasDownloadableSubtitles(metadata data: Data, for url: String) -> Bool? {
+        guard let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if isYouTube(url) { return !youtubeSubtitleArguments(metadata: data).isEmpty }
+        return ["subtitles", "automatic_captions"].contains { field in
+            guard let tracks = info[field] as? [String: [[String: Any]]] else { return false }
+            return VideoOptions.subtitleLanguages.contains { !(tracks[$0]?.isEmpty ?? true) }
+        }
+    }
+
+    func checkSubtitles(for url: String, headers: [String: String]) async -> Bool? {
+        guard let bin = downloader() else { return nil }
+        let job = VideoJob(url: url, title: url, site: Self.siteName(url))
+        lock.withLock { transfers[job.id] = Transfer() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    defer { self.lock.withLock { self.transfers[job.id] = nil } }
+                    let cookies = Self.temporaryCookieFile(headers, for: url)
+                    defer { if let cookies { try? FileManager.default.removeItem(at: cookies) } }
+                    let youtube = Self.isYouTube(url)
+                    let proxy = youtube ? LocalProxy.youtubeYtdlpArguments() : LocalProxy.ytdlpArguments(for: url)
+                    let timeout = DispatchWorkItem { self.cancel(job.id) }
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20, execute: timeout)
+                    defer { timeout.cancel() }
+                    let args = Self.requestArguments(for: url, headers: headers, cookies: cookies) + proxy
+                        + ["--ignore-config", "--simulate", "--socket-timeout", "8", "--dump-json",
+                           "--write-auto-subs", "--sub-langs", "__none__", "--", url]
+                    let result = try? self.run(bin, args, id: job.id, state: JobState(job), output: nil)
+                    let available = result.flatMap { $0.code == 0 ? Self.hasDownloadableSubtitles(metadata: $0.data, for: url) : nil }
+                    continuation.resume(returning: available)
+                }
+            }
+        } onCancel: {
+            self.cancel(job.id)
+        }
     }
 
     /// 启动下载；进度、标题、封面、成品路径通过 update 回调（在后台线程）
@@ -257,14 +311,7 @@ final class VideoSiteRunner: @unchecked Sendable {
         let youtube = Self.isYouTube(job.url)
         let temporaryCookies = Self.temporaryCookieFile(headers, for: job.url)
         defer { if let temporaryCookies { try? FileManager.default.removeItem(at: temporaryCookies) } }
-        var common = ["--no-playlist", "--newline", "--no-colors", "--encoding", "utf-8"]
-        if youtube { common += ["--ignore-config", "--abort-on-unavailable-fragments"] }
-        common += SiteCookies.ytdlpArguments(for: job.url)
-        common += Self.safeRequestArguments(headers)
-        if let temporaryCookies { common += ["--cookies", temporaryCookies.path] }
-        if let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
-            common += ["--js-runtimes", "node:" + node]
-        }
+        let common = Self.requestArguments(for: job.url, headers: headers, cookies: temporaryCookies)
 
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -281,6 +328,18 @@ final class VideoSiteRunner: @unchecked Sendable {
         } catch {
             update(state.fail(error.localizedDescription))
         }
+    }
+
+    private static func requestArguments(for url: String, headers: [String: String], cookies: URL?) -> [String] {
+        var args = ["--no-playlist", "--newline", "--no-colors", "--encoding", "utf-8"]
+        if isYouTube(url) { args += ["--ignore-config", "--abort-on-unavailable-fragments"] }
+        args += SiteCookies.ytdlpArguments(for: url)
+        args += safeRequestArguments(headers)
+        if let cookies { args += ["--cookies", cookies.path] }
+        if let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+            args += ["--js-runtimes", "node:" + node]
+        }
+        return args
     }
 
     /// 返回 false 时由调用者重新提取一次签名地址；成品由正常完成流程处理。
@@ -308,7 +367,8 @@ final class VideoSiteRunner: @unchecked Sendable {
             if !subtitles.isEmpty && options.subtitleMode != .translate && Thumbnails.ffmpeg != nil {
                 arguments += ["--embed-subs"]
             }
-            return try downloadMedia(bin, common + arguments + output + ["--load-info-json", metadata.path],
+            let destination = subtitles.isEmpty ? ["-P", dir.path, "-o", options.withoutSubtitles.outputTemplate] : output
+            return try downloadMedia(bin, common + arguments + destination + ["--load-info-json", metadata.path],
                                      id: job.id, state: state, subtitleConfig: subtitleConfig,
                                      wantsYouTubeSubtitles: true, hasTrack: !subtitles.isEmpty, canRetry: canRetry, update: update)
         }
@@ -334,20 +394,47 @@ final class VideoSiteRunner: @unchecked Sendable {
         })
         if result.code != 0 && canRetry && state.shouldRetryYouTube { return false }
         var finished = state.finish(ok: result.code == 0)
-        guard finished.state == .done, finished.options?.subtitles == true,
+        let transcribe = finished.options?.transcribeForBilingual == true
+        guard finished.state == .done, finished.options?.subtitles == true || transcribe,
               finished.options?.audioOnly == false, let path = finished.filePath else {
             update(finished)
             return true
         }
         let video = URL(fileURLWithPath: path)
-        let subtitle = SubtitlePolisher.findSubtitle(for: video)
+        var subtitle = SubtitlePolisher.findSubtitle(for: video)
+        if transcribe && subtitle == nil {
+            var working = finished
+            working.state = .running
+            working.stage = .transcribing
+            working.speed = 0
+            working.subtitleProcessing = true
+            working.subtitleNotice = L("正在从视频原声生成字幕时间轴…")
+            update(working)
+
+            let outcome = transcriptionTools().flatMap { tools in
+                try? SubtitleTranscriber.transcribe(video, tools: tools) { executable, args in
+                    try self.run(executable, args, id: id, state: state, output: { _ in }).code == 0
+                }
+            }
+            switch outcome {
+            case .generated(let file): subtitle = file
+            case .skippedChinese:
+                finished.subtitleNotice = L("识别到中文原声，已跳过双语字幕。")
+                update(finished)
+                return true
+            case nil:
+                finished.subtitleNotice = L("视频已下载，未能从原声生成字幕。")
+                update(finished)
+                return true
+            }
+        }
         if wantsYouTubeSubtitles && subtitle == nil {
             finished.subtitleNotice = hasTrack
                 ? L("视频已下载，字幕下载失败")
                 : L("视频已下载，未获取到原文字幕轨")
         }
         let config = subtitleConfig
-        let mode = finished.options?.subtitleMode ?? .original
+        let mode = transcribe ? .translate : finished.options?.subtitleMode ?? .original
         if subtitle != nil && mode.isAI {
             // 翻译字幕是选了 AI 翻译后的最后一步：任务留在「正在下载」里显示实时进度，
             // 等双语字幕全部写入文件夹后再标记完成移入「已完成」，避免点开文件夹时还没字幕。
@@ -363,7 +450,7 @@ final class VideoSiteRunner: @unchecked Sendable {
             let baseTranslating = translating
             let finalJob = finished
             Task.detached(priority: .utility) {
-                let summary = await SubtitlePolisher.process(videoURL: video, config: config, mode: mode, progress: { completed, total in
+                let summary = await SubtitlePolisher.process(videoURL: video, config: config, mode: mode, chineseEnglish: transcribe, progress: { completed, total in
                     var job = baseTranslating
                     job.progress = max(0.05, min(0.99, Double(completed) / Double(max(1, total))))
                     job.subtitleNotice = "\(completed)/\(total) " + L("条")
