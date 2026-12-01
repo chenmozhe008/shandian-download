@@ -305,8 +305,175 @@ struct SubtitlePolisherTests {
             .init(startMs: 0, endMs: 3480, text: "我这次和 Anthropic 合作\nSo, I've teamed up with Anthropic")
         ], bilingual: true)
         #expect(ass.contains("PlayResX: 1920"))
-        #expect(ass.contains("Style: Default,PingFang SC,52"))
-        #expect(ass.contains("Style: Secondary,SF Pro Text,34"))
+        #expect(ass.contains("Style: Default,PingFang SC,38"))
+        #expect(ass.contains("Style: Secondary,Helvetica Neue,23"))
         #expect(ass.contains(#"我这次和 Anthropic 合作\N{\rSecondary}So, I've teamed up with Anthropic"#))
+    }
+
+    @Test func suppressesWhisperHallucinationLoopsAndClampsLongTails() {
+        let cues: [SubtitlePolisher.Cue] = [
+            .init(startMs: 0, endMs: 11_780, text: "How do you hear me?"),
+            .init(startMs: 43_380, endMs: 56_380, text: "This is your control."),
+            .init(startMs: 56_380, endMs: 83_360, text: "This is your control."),
+            .init(startMs: 83_360, endMs: 113_360, text: "This is your control."),
+            .init(startMs: 113_360, endMs: 206_360, text: "This is your control."),
+        ]
+        let cleaned = SubtitlePolisher.cleanRollingSubtitles(cues)
+        #expect(cleaned.count == 2)
+        // 短句不再停留 11.78 秒
+        #expect(cleaned[0].endMs - cleaned[0].startMs <= 3500)
+        // 连续幻觉复读不再合并成 2 分 43 秒的超长字幕
+        #expect(cleaned[1].endMs - cleaned[1].startMs <= 4000)
+    }
+
+    @Test func flagsSuspiciousCuesAndParsesNumberedFixes() {
+        let sources = [
+            "Welcome to our tutorial on building workflows.",
+            "Chat",
+            "Let's test this prompt carefully.",
+            "Open the terminal now."
+        ]
+        let translations = [
+            "欢迎来到我们的工作流教程",
+            "聊天",
+            "Let's test this prompt carefully.",
+            "现在打开终端"
+        ]
+        let flagged = SubtitlePolisher.suspiciousIndices(sources: sources, translations: translations)
+        // Index 1 ("Chat" <= 2 words) and index 2 (untranslated / identical to source) are flagged; normal cues 0 & 3 are skipped
+        #expect(flagged == [1, 2])
+
+        let parsed = SubtitlePolisher.parseNumberedLines("[1] 嘿 ChatGPT\n[2] 我们仔细测一下这个提示词\n忽略杂项")
+        #expect(parsed[1] == "嘿 ChatGPT")
+        #expect(parsed[2] == "我们仔细测一下这个提示词")
+        #expect(parsed.count == 2)
+    }
+
+    @Test func stripsEmbeddedBilingualChineseTopLineAndParsesPlainASS() {
+        let embeddedBilingual = """
+        1
+        00:00:00,000 --> 00:00:04,070
+        <font face="PingFang SC" size="52">本期视频教你三步完整教程
+        <font size="34"><font face="SF Pro Text">In this video I will show you a full 3 step tutorial</font></font></font>
+
+        2
+        00:00:04,070 --> 00:00:08,310
+        <font face="PingFang SC" size="52">无露脸 YouTube 视频教程
+        <font size="34">faceless youtube videos from scratch</font></font>
+        """
+        let cues = SubtitlePolisher.parse(embeddedBilingual)
+        #expect(cues.count == 2)
+        #expect(cues[0].text == "In this video I will show you a full 3 step tutorial")
+        #expect(cues[1].text == "faceless youtube videos from scratch")
+
+        let ass = SubtitlePolisher.renderASS([
+            .init(startMs: 1000, endMs: 3500, text: "欢迎大家\nWelcome everyone.")
+        ], bilingual: true)
+        let plain = SubtitlePolisher.parseASSPlainText(ass)
+        #expect(plain.count == 1)
+        #expect(plain[0].text == "欢迎大家\nWelcome everyone.")
+        #expect(!plain[0].text.contains("Secondary"))
+    }
+
+    @Test func splitsLongEnglishSentenceEvenlyWithoutOrphanTailAndParsesJSONAlignment() {
+        // 81 chars sentence should split evenly around midpoint/clause word, never leaving 1-word orphan "channel."
+        let cues: [SubtitlePolisher.Cue] = [
+            .init(startMs: 0, endMs: 3600, text: "Two months ago I showed you one of the possible ways to build a faceless"),
+            .init(startMs: 3600, endMs: 4000, text: "channel.")
+        ]
+        let balanced = SubtitlePolisher.resegmentSentences(cues)
+        #expect(balanced.count == 2)
+        #expect(balanced[1].text.count >= 14)
+        #expect(balanced[1].text != "channel.")
+
+        let jsonResp = """
+        ```json
+        {"1": "让我们开始吧", "2": "第一步是快速设置"}
+        ```
+        """
+        let merged = SubtitlePolisher.mergeAIResponse(jsonResp, originals: ["Let's get into it.", "So step 1 is a quick setup."], bilingual: true)
+        #expect(merged.accepted == 2)
+        #expect(merged.texts[0] == "让我们开始吧\nLet's get into it.")
+        #expect(merged.texts[1] == "第一步是快速设置\nSo step 1 is a quick setup.")
+    }
+
+    @Test func respectsUnpunctuatedPausesProtectsProperNounsAndEliminatesDanglingTails() {
+        // Real unpunctuated X/Twitter VTT excerpts from OpenAI Codex Cloud demo
+        let vtt = """
+        WEBVTT
+
+        00:00:38.648 --> 00:00:39.648
+        around
+
+        00:00:40.288 --> 00:00:43.269
+        Codex Cloud has native computer and browser use
+
+        00:00:55.232 --> 00:00:56.552
+        rematch gets stuck on my phone
+
+        00:00:57.332 --> 00:00:59.534
+        I can give Codex the customer's reported build
+
+        00:01:03.416 --> 00:01:04.416
+        browser use
+
+        00:01:05.237 --> 00:01:06.398
+        I'm having a lot of fun with this
+
+        00:01:07.118 --> 00:01:09.480
+        Codex Cloud now supports GitLab in addition to
+
+        00:01:09.520 --> 00:01:11.101
+        GitHub so I can save my work and
+
+        00:01:11.121 --> 00:01:12.382
+        even publish a new environment
+        """
+        let cleaned = SubtitlePolisher.cleanRollingSubtitles(SubtitlePolisher.parse(vtt))
+        let result = SubtitlePolisher.resegmentSentences(cleaned)
+
+        // 1) Never glue across 640ms / 780ms / 821ms / 720ms pauses
+        #expect(!result.contains { $0.text.contains("around Codex Cloud") })
+        #expect(!result.contains { $0.text.contains("phone I") })
+        #expect(!result.contains { $0.text.contains("browser use I'm") })
+        #expect(!result.contains { $0.text.contains("this Codex") })
+
+        // 2) Never split "Codex Cloud" across lines
+        #expect(!result.contains { $0.text.hasSuffix("Codex") })
+
+        // 3) Boundary gatekeeper repairs dangling trailing pronouns/interjections & split proper nouns
+        let repaired = SubtitlePolisher.repairSubtitleBoundaries([
+            .init(startMs: 0, endMs: 2000, text: "rematch gets stuck on my phone I"),
+            .init(startMs: 2050, endMs: 4000, text: "can give Codex the build"),
+            .init(startMs: 4100, endMs: 6000, text: "I'm having fun with this Codex"),
+            .init(startMs: 6100, endMs: 8000, text: "Cloud now supports GitLab")
+        ])
+        #expect(repaired[0].text == "rematch gets stuck on my phone")
+        #expect(repaired[1].text == "I can give Codex the build")
+        #expect(repaired[2].text == "I'm having fun with this")
+        #expect(repaired[3].text == "Codex Cloud now supports GitLab")
+    }
+
+    @Test func appliesLowThinkingOptionsAndRecognizesFacebookInstagramVideos() {
+        var ds: [String: Any] = ["model": "deepseek-flash"]
+        SubtitlePolisher.applyLowThinkingOptions(to: &ds, provider: .deepseek, model: "deepseek-flash")
+        #expect((ds["thinking"] as? [String: String])?["type"] == "disabled")
+
+        var qw: [String: Any] = ["model": "qwen3.8-flash"]
+        SubtitlePolisher.applyLowThinkingOptions(to: &qw, provider: .qwen, model: "qwen3.8-flash")
+        #expect(qw["enable_thinking"] as? Bool == false)
+
+        var gm: [String: Any] = ["model": "gemini-3-flash"]
+        SubtitlePolisher.applyLowThinkingOptions(to: &gm, provider: .gemini, model: "gemini-3-flash")
+        #expect(gm["reasoning_effort"] as? String == "minimal")
+
+        #expect(LinkKind.of("https://www.facebook.com/facebook/videos/10153231379946729/") == .videoSite)
+        #expect(LinkKind.of("https://fb.watch/abc123XYZ/") == .videoSite)
+        #expect(LinkKind.of("https://www.facebook.com/share/r/123456/") == .videoSite)
+        #expect(LinkKind.of("https://www.instagram.com/reel/C0-p_4Lru3G/") == .videoSite)
+        #expect(LinkKind.of("https://www.instagram.com/p/aye83DjauH/") == .videoSite)
+        #expect(LinkKind.of("https://www.facebook.com/NASA") == .http)
+        #expect(VideoSiteRunner.siteName("https://fb.watch/abc123/") == "Facebook")
+        #expect(VideoSiteRunner.siteName("https://www.instagram.com/reel/abc/") == "Instagram")
     }
 }

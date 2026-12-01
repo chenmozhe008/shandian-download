@@ -123,21 +123,32 @@ final class DownloadStore: ObservableObject {
     @Published var hoveredID: String?
     @Published var removalTarget: Item?          // 等待确认移除的任务
     @Published var folderDrawerTarget: Item?     // 展开查看文件夹/合集文件抽屉的目标任务
-    @Published var selectedID: String?           // 列表里单击选中的任务（高亮、键盘操作对象）
+    private var updatingMultiSelection = false
+    @Published var selectedID: String? {         // 列表里单击选中的任务（高亮、键盘操作对象）
+        didSet {
+            guard !updatingMultiSelection else { return }
+            let next: Set<String> = selectedID.map { [$0] } ?? []
+            if selectedIDs != next { selectedIDs = next }
+        }
+    }
     @Published var selectedIDs: Set<String> = [] // ⌘ / Shift 多选集合
 
     func isSelected(_ id: String) -> Bool {
-        selectedID == id || selectedIDs.contains(id)
+        selectedIDs.contains(id)
     }
 
     func selectItem(_ id: String, in list: [Item], command: Bool, shift: Bool) {
         if shift, let anchor = selectedID,
            let i = list.firstIndex(where: { $0.id == anchor }),
            let j = list.firstIndex(where: { $0.id == id }) {
+            updatingMultiSelection = true
+            defer { updatingMultiSelection = false }
             let range = min(i, j)...max(i, j)
             selectedIDs.formUnion(list[range].map(\.id))
             selectedID = id
         } else if command {
+            updatingMultiSelection = true
+            defer { updatingMultiSelection = false }
             if selectedIDs.contains(id) {
                 selectedIDs.remove(id)
                 if selectedID == id { selectedID = selectedIDs.first }
@@ -147,8 +158,11 @@ final class DownloadStore: ObservableObject {
                 selectedID = id
             }
         } else {
-            selectedID = id
-            selectedIDs = [id]
+            if selectedID == id && selectedIDs == [id] {
+                clearSelection()
+            } else {
+                selectedID = id
+            }
         }
     }
 
@@ -176,8 +190,41 @@ final class DownloadStore: ObservableObject {
         }
         let useChineseEnglish = mode == .translate && jobIndex.map { videoJobs[$0].options?.transcribeForBilingual == true } == true
         Task {
+            if SubtitlePolisher.findSubtitle(for: videoURL) == nil && !SubtitlePolisher.hasBackup(for: videoURL) {
+                let extracted = await Task.detached(priority: .userInitiated) {
+                    SubtitlePolisher.extractEmbeddedSubtitle(for: videoURL)
+                }.value
+                if extracted == nil {
+                    if let tools = SubtitleTranscriber.configuredTools {
+                        notice = L("未找到字幕，正在本地语音识别…")
+                        let outcome = await Task.detached(priority: .userInitiated) { () -> SubtitleTranscriber.Outcome? in
+                            try? SubtitleTranscriber.transcribe(videoURL, tools: tools) { bin, args in
+                                let proc = Process()
+                                proc.executableURL = URL(fileURLWithPath: bin)
+                                proc.arguments = args
+                                proc.standardOutput = FileHandle.nullDevice
+                                proc.standardError = FileHandle.nullDevice
+                                try proc.run()
+                                proc.waitUntilExit()
+                                return proc.terminationStatus == 0
+                            }
+                        }.value
+                        if case .skippedChinese = outcome {
+                            let msg = L("识别到中文原声，已跳过翻译。")
+                            notice = msg
+                            if let index = videoJobs.firstIndex(where: { $0.filePath == videoURL.path && $0.state == .done }) {
+                                var job = videoJobs[index]
+                                job.subtitleProcessing = nil
+                                job.subtitleNotice = msg
+                                updateVideo(job)
+                            }
+                            return
+                        }
+                    }
+                }
+            }
             let result = await SubtitlePolisher.process(videoURL: videoURL, config: config, mode: mode, chineseEnglish: useChineseEnglish)
-                ?? L("未找到可处理的字幕文件")
+                ?? L("未找到外挂或内嵌字幕，可在设置中配置本地语音识别")
             notice = result
             if let index = videoJobs.firstIndex(where: { $0.filePath == videoURL.path && $0.state == .done }) {
                 var job = videoJobs[index]
@@ -1174,7 +1221,9 @@ final class DownloadStore: ObservableObject {
     func add(link: String) { add(link: link, headers: [:], name: nil) }
 
     /// headers/name 来自浏览器（自带扩展、LinkSwift 经网关传来），网盘直链靠它们鉴权
-    func add(link: String, headers: [String: String], name: String?, forceVideo: Bool = false) { request([link], headers: headers, name: name, forceVideo: forceVideo) }
+    func add(link: String, headers: [String: String], name: String?, forceVideo: Bool = false, knownSize: Int64? = nil) {
+        request([link], headers: headers, name: name, forceVideo: forceVideo, knownSize: knownSize)
+    }
 
     /// 重复添加：不再静默忽略，切到列表、滚到那条任务并高亮，再给一条能停留的提示
     /// （10-29 自查重复投链接时毫无反应；11-01 用户反馈只弹一条小提示、人还留在新建下载界面）
@@ -1349,7 +1398,7 @@ final class DownloadStore: ObservableObject {
     }
 
     /// 所有入口都走这里：去掉已在列表里的，再弹新建任务确认框（关掉询问时直接下载）
-    func request(_ links: [String], headers: [String: String] = [:], name: String? = nil, forceVideo: Bool = false) {
+    func request(_ links: [String], headers: [String: String] = [:], name: String? = nil, forceVideo: Bool = false, knownSize: Int64? = nil) {
         let weChatLinks = links.filter(LinkKind.isWeChatChannelShare)
         if let share = weChatLinks.first {
             seenClipboard.insert(share)
@@ -1358,9 +1407,14 @@ final class DownloadStore: ObservableObject {
         let otherLinks = handleFeishuDocuments(in: handleBaiduShares(in: links.filter { !LinkKind.isWeChatChannelShare($0) }))
         guard !otherLinks.isEmpty else { return }
         if deferUntilEngineReady(otherLinks, forceVideo: forceVideo, then: { [weak self] in
-            self?.request(otherLinks, headers: headers, name: name, forceVideo: forceVideo)
+            self?.request(otherLinks, headers: headers, name: name, forceVideo: forceVideo, knownSize: knownSize)
         }) { return }
         if weChatLinks.count > 1 { notice = L("视频号链接请逐个通过浏览器扩展下载") }
+        // 百度网盘单文件直链续传：若已有同名（且大小匹配）的未完成百度直链任务且已下部分分段，后台自动换链继续下，保留已下载分段
+        if otherLinks.count == 1, let baiduLink = otherLinks.first,
+           refreshExpiredBaiduDirectTaskIfMatched(link: baiduLink, headers: headers, name: name, knownSize: knownSize) {
+            return
+        }
         var fresh: [String] = []
         var dupes: [String] = []      // 已在列表里的任务（按出现顺序，用来定位）
         for l in otherLinks where LinkKind.of(l) != nil {
@@ -1382,10 +1436,43 @@ final class DownloadStore: ObservableObject {
             notice = String(localized: "\(dupes.count) 个链接已在列表里，已跳过")
         }
         if NewTaskPanels.ask {
-            NewTaskPanels.shared.present(links: fresh, headers: headers, name: name, store: self, forceVideo: forceVideo)
+            NewTaskPanels.shared.present(links: fresh, headers: headers, name: name, store: self, forceVideo: forceVideo, knownSize: fresh.count == 1 ? knownSize : nil)
         } else {
             fresh.forEach { start(link: $0, headers: headers, name: fresh.count == 1 ? name : nil, forceVideo: forceVideo) }
         }
+    }
+
+    private static func isBaiduDirectLink(_ raw: String) -> Bool {
+        guard let host = URL(string: raw)?.host?.lowercased() else { return false }
+        return host.hasSuffix(".baidupcs.com") || host == "baidupcs.com" || host.hasSuffix(".pcs.baidu.com") || host == "pcs.baidu.com"
+    }
+
+    /// 百度网盘单文件直链过期后，用户重新点下载时自动匹配原未完成任务，后台 patchRequest 换新直链并继续续传（保留已下分段）。
+    private func refreshExpiredBaiduDirectTaskIfMatched(link: String, headers: [String: String], name: String?, knownSize: Int64?) -> Bool {
+        guard Self.isBaiduDirectLink(link) else { return false }
+        let targetName = (name?.isEmpty == false ? name! : Self.displayName(link)).lowercased()
+        guard !targetName.isEmpty else { return false }
+        guard let matched = items.first(where: { item in
+            guard case .engine = item.source, item.isActive, item.downloaded > 0,
+                  Self.isBaiduDirectLink(item.link) else { return false }
+            let sameName = item.rawTitle.lowercased() == targetName || item.title.lowercased() == targetName
+            guard sameName else { return false }
+            if let knownSize, knownSize > 0, item.total > 0, item.total != knownSize { return false }
+            return true
+        }), case .engine(let taskID) = matched.source else { return false }
+        presentActiveWindow()
+        focus(matched.id)
+        notice = String(localized: "已为「\(matched.title)」后台换链并继续断点续传")
+        Task {
+            do {
+                try await host.client.patchRequest(id: taskID, url: link, headers: headers)
+                try await host.client.resume(taskID)
+                await poll()
+            } catch {
+                notice = L("百度网盘后台换链失败，请重试下载")
+            }
+        }
+        return true
     }
 
     /// 确认框里预读文件名、大小、种子文件列表；网页上的种子先取回
@@ -1611,7 +1698,7 @@ final class DownloadStore: ObservableObject {
             notice = String(localized: "「\(item.title)」没下成，已交回浏览器下载")
             return "failed"
         case .done: return "done"
-        case .running, .resolving: return "running"
+        case .running, .resolving: return item.downloaded > 0 ? "receiving" : "running"
         case .waiting, .paused: return "waiting"
         }
     }
@@ -2629,12 +2716,15 @@ final class DownloadStore: ObservableObject {
         var job = VideoJob(url: share, title: title.isEmpty ? L("微信视频号") : title, site: "微信视频号")
         job.stage = .preparing
         videoJobs.append(job); saveVideos(); rebuild(); selectedID = job.id.uuidString
+        presentActiveWindow()
         let initial = job
         weChatTasks[job.id] = Task { [weak self] in
             var result = initial
             do {
                 let file = try await WeChatChannels.download(playable: playable, title: initial.title, directory: Folders.videos)
                 result.filePath = file.path; result.state = .done
+                let resolvedName = file.deletingPathExtension().lastPathComponent
+                if !resolvedName.isEmpty { result.title = resolvedName }
                 result.total = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
                 result.downloaded = result.total
             } catch {

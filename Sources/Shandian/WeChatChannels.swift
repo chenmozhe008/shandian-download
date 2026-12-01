@@ -22,6 +22,58 @@ enum WeChatChannels {
         if let exact { return host == exact }
         return host == "qq.com" || host.hasSuffix(".qq.com")
     }
+    static func resolveTitle(provided: String, feed: [String: Any], payload: [String: Any], now: Date = Date()) -> String {
+        func clean(_ raw: String?) -> String {
+            guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return "" }
+            // 去掉换行和刷屏 #话题 标签（若去掉后为空则保留原文字去掉 # 号）
+            let noNewlines = s.components(separatedBy: .newlines).joined(separator: " ")
+            let withoutTags = noNewlines.replacingOccurrences(of: #"#[^\s#]+"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            s = withoutTags.isEmpty ? noNewlines.replacingOccurrences(of: "#", with: "") : withoutTags
+            s = s.replacingOccurrences(of: #"[\\/:*?"<>|]"#, with: " ", options: .regularExpression)
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return String(s.prefix(48)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let generic: Set<String> = ["微信视频号", "WeChat Channels", L("微信视频号")]
+        let providedClean = clean(provided)
+        if !providedClean.isEmpty && !generic.contains(providedClean) { return providedClean }
+
+        func deepSearch(_ obj: Any, keys: [String], depth: Int = 0) -> String? {
+            guard depth < 5 else { return nil }
+            if let dict = obj as? [String: Any] {
+                for key in keys {
+                    if let s = dict[key] as? String {
+                        let c = clean(s)
+                        if !c.isEmpty && !generic.contains(c) { return c }
+                    }
+                }
+                for value in dict.values {
+                    if let hit = deepSearch(value, keys: keys, depth: depth + 1) { return hit }
+                }
+            } else if let arr = obj as? [Any] {
+                for value in arr {
+                    if let hit = deepSearch(value, keys: keys, depth: depth + 1) { return hit }
+                }
+            }
+            return nil
+        }
+
+        let descKeys = ["description", "desc", "title", "feedDesc", "videoTitle", "caption"]
+        if let found = deepSearch(feed, keys: descKeys) ?? deepSearch(payload, keys: descKeys) {
+            return found
+        }
+
+        let authorKeys = ["nickname", "author", "authorName", "finderNickname", "userName"]
+        if let author = deepSearch(feed, keys: authorKeys) ?? deepSearch(payload, keys: authorKeys) {
+            return "\(author) - \(L("微信视频号"))"
+        }
+
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd_HHmm"
+        return "\(L("微信视频号"))_\(df.string(from: now))"
+    }
+
     static func download(playable: String, title: String, directory: URL) async throws -> URL {
         guard let page = URL(string: playable), trusted(page, exact: "channels.weixin.qq.com"),
               let components = URLComponents(url: page, resolvingAgainstBaseURL: false),
@@ -61,8 +113,7 @@ enum WeChatChannels {
         guard head.count > 12, String(data: head[4..<8], encoding: .ascii) == "ftyp" else { throw Failure.format }
         try Task.checkCancellation()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let safe = String(title.prefix(60)).components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.newlines)).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = safe.isEmpty ? L("微信视频号") : safe
+        let base = resolveTitle(provided: title, feed: feed, payload: payload)
         var destination = directory.appendingPathComponent(base + ".mp4")
         var suffix = 2
         while FileManager.default.fileExists(atPath: destination.path) { destination = directory.appendingPathComponent("\(base) (\(suffix)).mp4"); suffix += 1 }

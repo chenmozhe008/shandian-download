@@ -1,13 +1,153 @@
 var T = globalThis.T || ((text, values) => text.replace(/\{(\w+)\}/g, (_, key) => values?.[key]));  // 测试环境没有 i18n.js
 // 点扩展图标弹出的小面板：视频网站页面上直接「下载这个视频」；下面是接管下载的开关
-const VIDEO_SITES = ["douyin.com", "xiaohongshu.com", "bilibili.com", "youtube.com", "x.com", "twitter.com", "weibo.com", "ixigua.com", "kuaishou.com", "vimeo.com", "xinpianchang.com"];
+const VIDEO_SITES = ["douyin.com", "xiaohongshu.com", "bilibili.com", "youtube.com", "x.com", "twitter.com", "weibo.com", "ixigua.com", "kuaishou.com", "vimeo.com", "xinpianchang.com", "facebook.com", "fb.watch", "instagram.com"];
 
 const formatSize = (bytes) => {
   if (!bytes || bytes <= 0) return "";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 };
+
+function setupHuggingFace(tabId) {
+  document.body.classList.add("feishu-media-mode");
+  const get = id => document.getElementById(id);
+  for (const id of ["dl", "scan", "capture", "capture-note"]) get(id).hidden = true;
+  const heading = get("feishu-heading");
+  heading.hidden = false;
+  const headingTitle = heading.querySelector("strong") || heading.firstElementChild;
+  if (headingTitle) headingTitle.textContent = T("Hugging Face 模型文件");
+  const rescan = get("feishu-rescan");
+  const title = get("title");
+  const list = get("results");
+  const hint = get("hint");
+  const actions = get("media-batch-actions");
+  const selectAll = get("media-select-all");
+  const count = get("feishu-selected");
+  const download = get("media-download-selected");
+  count.hidden = false;
+
+  let rows = [];
+  let repoName = "HuggingFace";
+  let scanning = false, submitting = false, submitted = false;
+  const selectedRows = () => rows.filter(({ check }) => check.checked);
+  const update = () => {
+    const sel = selectedRows();
+    const totalBytes = sel.reduce((sum, r) => sum + (r.item.size || 0), 0);
+    selectAll.checked = rows.length > 0 && sel.length === rows.length;
+    selectAll.indeterminate = sel.length > 0 && sel.length < rows.length;
+    selectAll.disabled = scanning || submitting;
+    for (const { check } of rows) check.disabled = scanning || submitting;
+    rescan.disabled = scanning || submitting;
+    download.disabled = scanning || submitting || submitted || sel.length === 0;
+    download.textContent = T(submitting ? "正在添加…" : sel.length === 1 ? "下载选中文件" : "批量下载到文件夹");
+    const sizeNote = totalBytes > 0 ? ` · ${formatSize(totalBytes)}` : "";
+    count.textContent = T("已选 {n} / {total}", { n: sel.length, total: rows.length }) + sizeNote;
+  };
+  const selectionChanged = () => { if (submitted) hint.textContent = ""; submitted = false; update(); };
+  selectAll.onchange = () => { for (const { check } of rows) check.checked = selectAll.checked; selectionChanged(); };
+  download.onclick = async () => {
+    if (download.disabled) return;
+    submitting = true; update();
+    try {
+      const items = selectedRows().map((r) => r.item);
+      const r = await chrome.runtime.sendMessage({ type: "downloadHuggingFace", tabId, archiveName: repoName, items });
+      submitted = r?.ok === true;
+      hint.textContent = submitted ? T("已交给闪电全能下载，请在应用中查看进度。") : T("没能交给闪电全能下载，请确认应用已打开后重试。");
+    } catch (_) {
+      hint.textContent = T("没能交给闪电全能下载，请确认应用已打开后重试。");
+    } finally { submitting = false; update(); }
+  };
+  rescan.onclick = async () => {
+    scanning = true; rescan.textContent = T("正在扫描…"); hint.textContent = T("正在读取 Hugging Face 仓库文件树…"); update();
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "scanHuggingFace", tabId });
+      if (!res?.ok || !res.items?.length) {
+        hint.textContent = T("未读取到可下载的模型文件，请确认页面是模型或数据集仓库。");
+        return;
+      }
+      repoName = res.title || "HuggingFace";
+      title.textContent = title.title = res.repo || repoName;
+      list.replaceChildren();
+      rows = [];
+      // 按目录分组渲染，支持按文件夹一键勾选
+      const groups = new Map();
+      for (const item of res.items) {
+        const slash = item.path.lastIndexOf("/");
+        const dir = slash > 0 ? item.path.slice(0, slash) : "";
+        if (!groups.has(dir)) groups.set(dir, []);
+        groups.get(dir).push(item);
+      }
+      for (const [dir, items] of groups) {
+        if (dir) {
+          const folderRow = document.createElement("label");
+          folderRow.className = "media-row";
+          folderRow.style.fontWeight = "600";
+          const folderCheck = document.createElement("input");
+          folderCheck.type = "checkbox";
+          folderCheck.checked = true;
+          const folderLabel = document.createElement("span");
+          folderLabel.textContent = `📁 ${dir}/ (${items.length})`;
+          folderLabel.style.flex = "1";
+          folderRow.append(folderCheck, folderLabel);
+          list.appendChild(folderRow);
+          const childChecks = [];
+          folderCheck.onchange = () => { for (const c of childChecks) c.checked = folderCheck.checked; selectionChanged(); };
+          for (const file of items) {
+            const row = document.createElement("label");
+            row.className = "media-row";
+            row.style.paddingLeft = "22px";
+            row.title = file.path;
+            const check = document.createElement("input");
+            check.type = "checkbox"; check.checked = true;
+            check.onchange = () => {
+              const checkedCount = childChecks.filter((c) => c.checked).length;
+              folderCheck.checked = checkedCount === childChecks.length;
+              folderCheck.indeterminate = checkedCount > 0 && checkedCount < childChecks.length;
+              selectionChanged();
+            };
+            childChecks.push(check);
+            const name = document.createElement("span");
+            name.className = "media-name";
+            name.textContent = file.path.slice(dir.length + 1);
+            const meta = document.createElement("span");
+            meta.className = "media-meta";
+            meta.textContent = formatSize(file.size);
+            row.append(check, name, meta);
+            list.appendChild(row);
+            rows.push({ item: file, check });
+          }
+        } else {
+          for (const file of items) {
+            const row = document.createElement("label");
+            row.className = "media-row";
+            row.title = file.path;
+            const check = document.createElement("input");
+            check.type = "checkbox"; check.checked = true;
+            check.onchange = selectionChanged;
+            const name = document.createElement("span");
+            name.className = "media-name";
+            name.textContent = file.path;
+            const meta = document.createElement("span");
+            meta.className = "media-meta";
+            meta.textContent = formatSize(file.size);
+            row.append(check, name, meta);
+            list.appendChild(row);
+            rows.push({ item: file, check });
+          }
+        }
+      }
+      actions.hidden = false;
+      hint.textContent = T("共 {n} 个文件，可按文件夹勾选后一键下载。", { n: rows.length });
+    } catch (_) {
+      hint.textContent = T("读取仓库文件失败，请检查网络或代理后重试。");
+    } finally {
+      scanning = false; rescan.textContent = T("重新扫描"); update();
+    }
+  };
+  rescan.onclick();
+}
 
 function setupFeishu(tabId) {
   document.body.classList.add("feishu-media-mode");
@@ -137,17 +277,22 @@ async function main() {
     const toggle = document.getElementById("wechat-toggle");
     const panel = document.getElementById("wechat");
     toggle.hidden = false;
+    const dl = document.getElementById("dl");
+    if (dl?.classList) { dl.classList.remove("main"); dl.classList.add("scan"); }
     toggle.onclick = () => { panel.hidden = !panel.hidden; toggle.textContent = panel.hidden ? T("下载视频号 ›") : T("收起视频号下载"); };
     const wechatButton = document.getElementById("wechat-download");
     wechatButton.onclick = async () => {
-      const share = document.getElementById("wechat-link").value.trim();
+      const rawInput = document.getElementById("wechat-link").value.trim();
+      const matched = rawInput.match(/https:\/\/weixin\.qq\.com\/sph\/[^\s]+/);
+      const share = matched ? matched[0] : rawInput;
+      const hintTitle = matched ? rawInput.replace(matched[0], "").replace(/[《》「」【】"'：:]/g, " ").replace(/\s+/g, " ").trim() : "";
       let parsed; try { parsed = new URL(share); } catch (_) {}
       if (!parsed || parsed.protocol !== "https:" || parsed.hostname !== "weixin.qq.com" || !parsed.pathname.startsWith("/sph/")) {
         page.querySelector("#hint").textContent = T("请粘贴完整的视频号分享链接。"); return;
       }
       wechatButton.disabled = true; wechatButton.textContent = T("正在解析…");
       try {
-        const r = await chrome.runtime.sendMessage({ type: "downloadWeChat", tabId: tab.id, share });
+        const r = await chrome.runtime.sendMessage({ type: "downloadWeChat", tabId: tab.id, share, hintTitle });
         page.querySelector("#hint").textContent = r?.ok ? T("已交给闪电全能下载，请在应用中查看进度。") : r?.login ? T("请先登录腾讯元宝，再重新解析。") : T("解析或添加失败，请确认元宝已登录且闪电全能下载已打开。");
       } catch (_) { page.querySelector("#hint").textContent = T("解析失败，请重试。"); }
       finally { wechatButton.disabled = false; wechatButton.textContent = T("解析并下载视频号"); }
@@ -190,7 +335,12 @@ async function main() {
   const scan = document.getElementById("scan");
   const onFeishuDoc = url?.protocol === "https:" && (host === "feishu.cn" || host.endsWith(".feishu.cn")) &&
     /^\/(wiki|docx)\/[a-z0-9]+\/?$/i.test(url.pathname);
+  const hfSegs = (url?.pathname || "").split("/").filter(Boolean);
+  const onHuggingFaceRepo = url?.protocol === "https:" && (host === "huggingface.co" || host.endsWith(".huggingface.co")) &&
+    ((["datasets", "spaces"].includes(hfSegs[0]) && hfSegs.length >= 3) ||
+     (hfSegs.length >= 2 && !["models", "docs", "blog", "posts", "papers", "collections", "settings", "login", "join"].includes(hfSegs[0])));
   if (onFeishuDoc) setupFeishu(tab.id);
+  else if (onHuggingFaceRepo) setupHuggingFace(tab.id);
   const capture = document.getElementById("capture");
   const stopConfirm = document.getElementById("stop-confirm");
   const stopConfirmText = document.getElementById("stop-confirm-text");
@@ -200,7 +350,7 @@ async function main() {
   const mediaBatchBar = document.getElementById("media-batch-actions");
   const mediaSelectAll = document.getElementById("media-select-all");
   const mediaDownloadSelected = document.getElementById("media-download-selected");
-  if (isWebPage && host !== "mypikpak.com" && !onFeishuDoc) {
+  if (isWebPage && host !== "mypikpak.com" && !onFeishuDoc && !onHuggingFaceRepo) {
     let capturing = false;
     let capturedCount = 0;
     let activePreviewBtn = null;
@@ -533,7 +683,7 @@ async function main() {
       } catch (_) { page.querySelector("#hint").textContent = T("读取页面失败，请刷新页面后重试。"); }
       finally { scan.disabled = false; scan.textContent = T("重新扫描"); }
     };
-  } else if (!onFeishuDoc) { scan.style.display = "none"; capture.style.display = "none"; document.getElementById("capture-note").style.display = "none"; }
+  } else if (!onFeishuDoc && !onHuggingFaceRepo) { scan.style.display = "none"; capture.style.display = "none"; document.getElementById("capture-note").style.display = "none"; }
   const box = document.getElementById("takeover");
   const { takeover = true } = await chrome.storage.local.get("takeover");
   box.checked = takeover;

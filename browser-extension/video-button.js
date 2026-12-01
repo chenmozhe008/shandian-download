@@ -9,8 +9,11 @@
     done: zh ? "已交给闪电全能下载" : "Sent to Shandian",
     fail: zh ? "未能添加，可点工具栏图标重试" : "Couldn't add. Retry from the toolbar icon",
   };
-  // 信息流里的小预览不出按钮：点了下的是整页，对不上预览里的那条
-  const MIN_WIDTH = 400, MIN_HEIGHT = 225;
+  const hostName = location.hostname.toLowerCase();
+  const isStockSite = /(^|\.)(vjshi|pixabay)\.com$/.test(hostName);
+  const isPixabay = /(^|\.)pixabay\.com$/.test(hostName);
+  // 信息流里的小预览不出按钮（素材站卡片尺寸较小，允许 ≥ 180×100）
+  const MIN_WIDTH = isStockSite ? 180 : 400, MIN_HEIGHT = isStockSite ? 100 : 225;
   const host = document.createElement("div");
   host.style.cssText = "all: initial; position: fixed; z-index: 2147483647; top: 0; left: 0; display: none; transform: translateX(-100%);";
   const root = host.attachShadow({ mode: "closed" });
@@ -27,20 +30,61 @@
   const idle = () => { button.textContent = "⬇ " + words.idle; button.disabled = false; };
   idle();
 
+  function isHeroBackgroundVideo(v, r) {
+    if (!isStockSite) return false;
+    if (v.closest && v.closest("header, [class*='hero'], [class*='banner'], [class*='bg-video'], [class*='background-video']")) return true;
+    return v.autoplay && v.muted && v.loop && !v.controls && r.top < 120 && r.width > innerWidth * 0.72;
+  }
+
+  function stockCardInfo(v) {
+    const srcs = [v.currentSrc, v.src, ...[...v.querySelectorAll("source")].map((s) => s.src)];
+    const src = srcs.find((x) => x && /^https?:/i.test(x));
+    if (!src) return null;
+    const card = v.closest("article, figure, li, [class*='card'], [class*='item'], [class*='cell'], [class*='video']") || v.parentElement;
+    const titleEl = card?.querySelector?.("[title], h1, h2, h3, [class*='title'], img[alt], a[aria-label]");
+    const rawTitle = (titleEl?.getAttribute?.("title") || titleEl?.getAttribute?.("alt") || titleEl?.getAttribute?.("aria-label") || titleEl?.textContent || document.title || "")
+      .replace(/\s+/g, " ").trim().slice(0, 80);
+    return { src, title: rawTitle };
+  }
+
   function largeVideoAt(x, y) {
     for (const v of document.querySelectorAll("video")) {
       const r = v.getBoundingClientRect();
+      if (isHeroBackgroundVideo(v, r)) continue;
       if (r.width >= MIN_WIDTH && r.height >= MIN_HEIGHT && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return v;
     }
     return null;
   }
 
+  function isCoveredByHeader(x, y) {
+    const prevDisplay = host.style.display;
+    host.style.display = "none";
+    const el = document.elementFromPoint(x, y);
+    host.style.display = prevDisplay;
+    if (!el || el === video || video.contains(el)) return false;
+    if (el.closest && el.closest("ytd-masthead, #masthead-container, header, nav")) return true;
+    let cur = el;
+    for (let i = 0; cur && i < 6; i++, cur = cur.parentElement) {
+      if (cur === document.body || cur === document.documentElement) break;
+      const pos = getComputedStyle(cur).position;
+      if ((pos === "fixed" || pos === "sticky") && !cur.contains(video)) return true;
+    }
+    return false;
+  }
+
   function place() {
     if (!video?.isConnected) return hide(true);
     const r = video.getBoundingClientRect();
-    if (r.width < MIN_WIDTH || r.height < MIN_HEIGHT || r.bottom < 40 || r.top > innerHeight - 40) return hide(true);
-    host.style.top = Math.max(8, r.top + 12) + "px";
-    host.style.left = Math.min(innerWidth - 8, r.right - 12) + "px";
+    const top = r.top + 12;
+    const useLeft = isPixabay && r.width < 560;
+    const anchorX = useLeft ? r.left + 12 : r.right - 12;
+    if (r.width < MIN_WIDTH || r.height < MIN_HEIGHT || r.top < 0 || top > innerHeight - 48 || r.bottom < 60 || anchorX < 0 || anchorX > innerWidth) {
+      return hide(true);
+    }
+    if (isCoveredByHeader(useLeft ? anchorX + 24 : Math.max(0, anchorX - 24), top + 12)) return hide(true);
+    host.style.transform = useLeft ? "none" : "translateX(-100%)";
+    host.style.top = top + "px";
+    host.style.left = anchorX + "px";
     if (!host.isConnected) document.documentElement.appendChild(host);
     host.style.display = "block";
   }
@@ -68,7 +112,17 @@
     if (busy) return;
     busy = true; button.disabled = true; button.textContent = words.busy;
     let ok = false;
-    try { ok = (await chrome.runtime.sendMessage({ type: "downloadPage", requireVideo: false }))?.ok === true; } catch (_) {}
+    try {
+      const card = isStockSite && video ? stockCardInfo(video) : null;
+      if (card) {
+        ok = (await chrome.runtime.sendMessage({
+          type: "downloadMedia",
+          item: { url: card.src, kind: "视频", ext: "mp4", title: card.title, referrer: location.href }
+        }))?.ok === true;
+      } else {
+        ok = (await chrome.runtime.sendMessage({ type: "downloadPage", requireVideo: false }))?.ok === true;
+      }
+    } catch (_) {}
     button.textContent = ok ? "✓ " + words.done : words.fail;
     setTimeout(() => { busy = false; idle(); if (!video) hide(true); }, ok ? 2500 : 4000);
   });

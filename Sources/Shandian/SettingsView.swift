@@ -343,6 +343,10 @@ struct SubtitleSettingsSection: View {
     @State private var manualModel = false
     @State private var testing = false
     @State private var testResult: (ok: Bool, message: String)?
+    @State private var installingWhisper = false
+    @State private var cliStatus: (ok: Bool, message: String)?
+    @State private var hasWhisper = SubtitleTranscriber.whisperPath != nil
+    @ObservedObject private var modelDownloader = WhisperModelDownloader.shared
 
     private var modelChoice: Binding<String> {
         Binding(
@@ -373,21 +377,84 @@ struct SubtitleSettingsSection: View {
             if config.aiEnabled {
                 Text("有可下载的字幕轨时，可为本次任务选择下载原字幕或 AI 翻译。字幕默认不勾选。")
                     .font(.caption).foregroundStyle(Theme.sub)
+                let currentModelExists = !transcriptionModel.isEmpty && FileManager.default.isReadableFile(atPath: transcriptionModel)
                 HStack {
                     Text("本地语音转写模型")
                     Spacer()
-                    Text(transcriptionModel.isEmpty ? L("未选择") : URL(fileURLWithPath: transcriptionModel).lastPathComponent)
+                    Text(currentModelExists ? URL(fileURLWithPath: transcriptionModel).lastPathComponent : L("未选择"))
                         .lineLimit(1).foregroundStyle(Theme.sub)
-                    Button("选择模型…") {
+                        .help(currentModelExists ? transcriptionModel : "")
+                    if currentModelExists {
+                        Button("在访达中显示") {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: transcriptionModel)])
+                        }
+                    }
+                    Button("选择本地文件…") {
                         let panel = NSOpenPanel()
                         panel.canChooseDirectories = false
                         panel.allowsMultipleSelection = false
                         if panel.runModal() == .OK, let model = panel.url { transcriptionModel = model.path }
                     }
                 }
-                Text("从原声生成字幕需要 ffmpeg、whisper-cli 和多语言 GGML 模型。")
-                    .font(.caption).foregroundStyle(Theme.sub)
-                Link("Whisper 本地转写安装说明", destination: SubtitleTranscriber.modelURL).font(.caption)
+                HStack(spacing: 12) {
+                    statusPill("ffmpeg", ready: Thumbnails.ffmpeg != nil)
+                    statusPill("whisper-cli", ready: hasWhisper)
+                    statusPill(L("语音模型"), ready: currentModelExists)
+                    Spacer()
+                    if !hasWhisper && SubtitleTranscriber.brewPath != nil {
+                        Button(installingWhisper ? L("正在安装…") : L("一键安装 whisper-cli")) {
+                            installingWhisper = true
+                            cliStatus = nil
+                            Task {
+                                let res = await SubtitleTranscriber.installWhisperCLI()
+                                await MainActor.run {
+                                    installingWhisper = false
+                                    hasWhisper = SubtitleTranscriber.whisperPath != nil
+                                    cliStatus = res
+                                }
+                            }
+                        }
+                        .disabled(installingWhisper)
+                        .controlSize(.small)
+                    }
+                }
+                HStack(spacing: 8) {
+                    ForEach(SubtitleTranscriber.PresetModel.presets) { preset in
+                        let localFile = SubtitleTranscriber.localURL(for: preset)
+                        let isActive = localFile != nil && localFile?.path == transcriptionModel
+                        let isDownloading = modelDownloader.activeModelID == preset.id
+                        let hasPartial = localFile == nil && SubtitleTranscriber.partialBytes(for: preset) > 0
+                        let label: String = {
+                            if isDownloading { return String(localized: "下载中 \(Int(modelDownloader.progress * 100))%") }
+                            if isActive { return String(localized: "已启用 · \(L(preset.title))") }
+                            if localFile != nil { return String(localized: "使用\(L(preset.title))（已下载）") }
+                            if hasPartial { return String(localized: "继续下载\(L(preset.title))") }
+                            return String(localized: "下载\(L(preset.title))（\(preset.sizeMB) MB）")
+                        }()
+                        Button(label) {
+                            cliStatus = nil
+                            modelDownloader.start(preset)
+                        }
+                        .disabled(isActive || modelDownloader.activeModelID != nil)
+                        .controlSize(.small)
+                    }
+                    if modelDownloader.activeModelID != nil {
+                        Button("暂停") { modelDownloader.cancel() }
+                            .controlSize(.small)
+                    }
+                    Spacer()
+                }
+                if modelDownloader.activeModelID != nil {
+                    ProgressView(value: modelDownloader.progress).progressViewStyle(.linear)
+                }
+                if let st = cliStatus ?? modelDownloader.status {
+                    Text(st.message)
+                        .font(.caption)
+                        .foregroundStyle(st.ok ? Color.secondary : Color.red)
+                } else {
+                    Text("模型保存在应用支持目录，关闭窗口也会继续下载并支持断点续传；已下载的模型可直接切换或点「在访达中显示」定位。")
+                        .font(.caption).foregroundStyle(Theme.sub)
+                }
                 Picker("服务", selection: $config.provider) {
                     ForEach(SubtitlePolishConfig.Provider.allCases) { p in
                         Text(p.displayName).tag(p)
@@ -467,6 +534,12 @@ struct SubtitleSettingsSection: View {
                     .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private func statusPill(_ label: String, ready: Bool) -> some View {
+        Label(label, systemImage: ready ? "checkmark.circle.fill" : "circle")
+            .font(.caption)
+            .foregroundStyle(ready ? Color.green : Theme.sub)
     }
 
     private func saveKey() {

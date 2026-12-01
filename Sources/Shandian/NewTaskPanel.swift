@@ -25,13 +25,13 @@ final class NewTaskPanels {
         panelLinks.removeAll()
     }
 
-    func present(links: [String], headers: [String: String], name: String?, store: DownloadStore, forceVideo: Bool = false) {
+    func present(links: [String], headers: [String: String], name: String?, store: DownloadStore, forceVideo: Bool = false, knownSize: Int64? = nil) {
         if let open = panels.first(where: { $0.isVisible && panelLinks[ObjectIdentifier($0)] == links }) {
             NSApp.activate(ignoringOtherApps: true)
             open.makeKeyAndOrderFront(nil)
             return
         }
-        let model = NewTaskModel(links: links, headers: headers, name: name, store: store, forceVideo: forceVideo)
+        let model = NewTaskModel(links: links, headers: headers, name: name, store: store, forceVideo: forceVideo, knownSize: knownSize)
         let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         panelLinks[ObjectIdentifier(panel)] = links
         model.close = { [weak self, weak panel] in
@@ -86,7 +86,7 @@ final class NewTaskModel: ObservableObject {
     private let nameFromBrowser: String?
     private let defaultDir: URL
 
-    init(links: [String], headers: [String: String], name: String?, store: DownloadStore, forceVideo: Bool = false) {
+    init(links: [String], headers: [String: String], name: String?, store: DownloadStore, forceVideo: Bool = false, knownSize: Int64? = nil) {
         self.links = links
         self.headers = headers
         self.forceVideo = forceVideo
@@ -99,6 +99,7 @@ final class NewTaskModel: ObservableObject {
         // 片名整理只给磁力/种子；普通文件用原文件名——这里的名字会直接当文件名交给内核，整理过会丢掉后缀
         let raw = DownloadStore.displayName(links[0])
         title = links.count > 1 ? "" : (name ?? (kind == .magnet || kind == .torrentFile ? PrettyTitle.clean(raw) : raw))
+        if let knownSize, knownSize > 0 { size = knownSize }
         if links.count == 1, kind != .videoSite { Task { await resolve() } }
     }
 
@@ -134,7 +135,8 @@ final class NewTaskModel: ObservableObject {
             selected = Set(FileSelection.pick(r.files) ?? Array(r.files.indices))
             if !r.name.isEmpty { title = PrettyTitle.clean(r.name) }
         } else {
-            size = r.files.reduce(0) { $0 + $1.size }
+            let resolvedSize = r.files.reduce(0) { $0 + $1.size }
+            if resolvedSize > 0 { size = resolvedSize }
             if nameFromBrowser == nil, let n = r.files.first?.name, !n.isEmpty { title = n }
         }
     }
@@ -271,10 +273,14 @@ struct NewTaskView: View {
                     if model.resolving {
                         ProgressView().controlSize(.mini)
                         Text(model.kind == .magnet ? L("正在获取文件列表，磁力可能需要一会儿，也可以直接下载") : L("正在读取文件信息"))
-                    } else if !model.isTorrent, model.size > 0 {
-                        Text(model.size.bytesText)
-                    } else if model.resolveFailed {
+                    } else if model.resolveFailed && model.selectedSize == 0 {
                         Text("暂时读不到文件信息，可以直接下载")
+                    }
+                    Spacer(minLength: 8)
+                    if model.selectedSize > 0 {
+                        Text(model.selectedSize.bytesText)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.text.opacity(0.75))
                     }
                 }
                 .font(.system(size: 12.5)).foregroundStyle(Theme.sub).lineLimit(1)
