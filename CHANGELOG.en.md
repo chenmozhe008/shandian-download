@@ -1,9 +1,20 @@
 # What's New
 
-## 0.22.9 · 2026-11-29（开发版）
+## 0.22.20 · 2026-12-01
 
-- Subtitles start unchecked for every new video task. Choose original subtitles or AI translation for the current task once a downloadable track is found.
-- Videos without a downloadable subtitle track can generate Chinese–English subtitles with local Whisper transcription and the configured translation service. Chinese speech is skipped.
+- **Broader video & stock site support**: Add Facebook (`fb.watch`, videos, Reels, `share/v`, `share/r`) and Instagram (Reels, posts, IGTV) recognition; prefer H.264 / HEVC + AAC (with macOS VideoToolbox hardware fallback) so MP4 downloads always show Finder thumbnails and play in QuickTime; improve WeChat Channels title extraction and window activation.
+- **Upgraded AI bilingual subtitles & local Whisper transcription**:
+  - Subtitles start unchecked for every new video task; any completed video supports one-click **AI Translate** from its context menu (automatically extracting embedded tracks or running local Whisper speech recognition).
+  - Settings › Downloads now checks `ffmpeg`, `whisper-cli`, and local models with one-click `whisper-cli` install and background-persistent, resumable model downloads (plus instant switching and Show in Finder).
+  - Upgraded translation pipeline: 3-way concurrency, full-video glossary sampling, 12-item strict JSON alignment with automatic half-split retry, Whisper anti-hallucination flags (`-mc 0 -sns`) and duration clamping, unpunctuated pause/boundary repair, low-thinking options across providers, and real-request model verification in Test Connection.
+  - Losslessly embeds clean plain-text default Chinese subtitles into MP4/MOV for crisp native QuickTime sizing while keeping styled bilingual `.ass` (`PingFang SC` Bold 38px + `Helvetica Neue` 23px) for IINA / VLC.
+- **UI & download reliability**:
+  - Distinct file-type thumbnail cards for DMG/PKG, archives, audio, folders, and documents, plus real thumbnails for local images.
+  - Fixed completed-list dual-row highlight and stale selection; show known file size on the right of the source row in New Task; automatic background link refresh and resume for expired Baidu Netdisk single-file direct links.
+- **Browser extension updated to `1.12.6`**:
+  - Safe pause-first browser takeover (cancels Chrome/Edge download only after Shandian receives bytes, auto-resumes on failure) and bypasses GitHub 2FA recovery codes.
+  - Add Hugging Face model / dataset / Space repository folder-tree batch selection.
+  - Fix floating video Download button overlapping sticky headers on scroll; refine VJshi & Pixabay card downloads and lock VJshi watch pages to the main player.
 
 ## 0.22.8 · 2026-11-27
 

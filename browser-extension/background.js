@@ -181,13 +181,49 @@ function collectPageMedia() {
       result.push({ url: url.href, referrer: location.href, kind, label, ext, title: document.title, ...(filename ? { filename } : {}) });
     } catch (_) {}
   };
+  // 光厂单作品详情页（vjshi.com/watch/*.html）：只锁定主播放器视频，排除下方「相关推荐」卡片（.video-card__item）与 lmp4.vjshi.com 小预览
+  const isVjshiWatch = /(^|\.)vjshi\.com$/i.test(location.hostname) && /^\/watch\/\d+\.html/i.test(location.pathname);
+  if (isVjshiWatch) {
+    const mainVideos = [...document.querySelectorAll("video")]
+      .filter((v) => !v.closest(".video-card__item"))
+      .sort((a, b) => {
+        const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+        return (rb.width * rb.height) - (ra.width * ra.height);
+      });
+    const workTitle = document.querySelector("h1")?.textContent?.trim() || document.title;
+    for (const element of mainVideos) {
+      const sources = [...element.querySelectorAll("source")];
+      const candidates = [
+        { src: element.currentSrc, mime: "" },
+        { src: element.src, mime: "" },
+        ...sources.map((s) => ({ src: s.src, mime: s.type || "" })),
+      ];
+      const picked = candidates.find((c) => c.src && /^https?:/i.test(c.src));
+      if (picked) {
+        const size = element.videoHeight ? `${element.videoWidth}×${element.videoHeight}` : "";
+        const label = ["视频", size].filter(Boolean).join(" · ");
+        add(picked.src, "视频", label, picked.mime, true);
+        if (result.length) {
+          result[0].title = workTitle;
+          result[0].trackTitle = workTitle;
+          return result.slice(0, 1);
+        }
+      }
+    }
+  }
   for (const element of document.querySelectorAll("video, audio")) {
     const kind = element.tagName.toLowerCase() === "audio" ? "音频" : "视频";
     const size = element.videoHeight ? `${element.videoWidth}×${element.videoHeight}` : "";
     const label = [kind, size].filter(Boolean).join(" · ");
-    add(element.currentSrc, kind, label, "", true);
-    add(element.src, kind, label, "", true);
-    for (const source of element.querySelectorAll("source")) add(source.src, kind, label, source.type, true);
+    // 同一个 <video>/<audio> 元素只取最优的一条有效地址，不再把备用 <source> 全部重复塞进列表
+    const sources = [...element.querySelectorAll("source")];
+    const candidates = [
+      { src: element.currentSrc, mime: "" },
+      { src: element.src, mime: "" },
+      ...sources.map((s) => ({ src: s.src, mime: s.type || "" })),
+    ];
+    const picked = candidates.find((c) => c.src && /^https?:/i.test(c.src));
+    if (picked) add(picked.src, kind, label, picked.mime, true);
     for (const track of element.querySelectorAll("track[src]")) {
       add(track.src, "字幕", ["字幕", track.label || track.srclang || ""].filter(Boolean).join(" · "));
     }
@@ -196,6 +232,7 @@ function collectPageMedia() {
   for (const entry of performance.getEntriesByType("resource")) {
     try {
       const url = new URL(entry.name, location.href);
+      if (isVjshiWatch && url.hostname.toLowerCase() === "lmp4.vjshi.com") continue;
       if (/\.(m3u8|mpd)$/i.test(url.pathname)) add(url.href, "视频", "视频 · 分片流");
       else if (/\.(mp3|m4a|wav|aac|ogg|flac)$/i.test(url.pathname)) add(url.href, "音频", "音频 · 页面资源");
       else if (/\.(mp4|m4v|webm|mov)$/i.test(url.pathname)) add(url.href, "视频", "视频 · 页面资源");
@@ -220,9 +257,21 @@ async function scanPageMedia(tabId, pageURL = "") {
       // 部分嵌入页面可能禁止扩展访问，至少尝试主页面。
       frames = await chrome.scripting.executeScript({ target: { tabId }, func: collectPageMedia });
     }
+    // 去重键：普通直链音视频按「去协议 + 去查询参数」的 host+pathname 归一，防止同一文件因 ?auth_key / ?t 等签名参数不同被扫出两条
+    const dedupeKey = (item) => {
+      try {
+        const u = new URL(item.url);
+        const path = u.pathname.toLowerCase();
+        if (/\.(mp4|m4v|webm|mov|mp3|m4a|aac|ogg|wav|flac|m3u8|mpd)$/.test(path)) {
+          return `${item.kind}:${u.hostname.toLowerCase()}${path}`;
+        }
+      } catch (_) {}
+      return item.url;
+    };
     const unique = new Map();
     for (const frame of frames) for (const item of frame.result || []) {
-      if (!unique.has(item.url)) unique.set(item.url, item);
+      const key = dedupeKey(item);
+      if (!unique.has(key)) unique.set(key, item);
     }
     return [...unique.values()].slice(0, 100);
   } catch (_) { return []; }
@@ -364,13 +413,15 @@ async function launchApp(tabId) {
 }
 
 // tabId：传了就表示是用户主动点的，App 没开时自动打开它；浏览器自动接管的下载不传，App 没开就让浏览器自己下
-async function sendToApp(url, referrer, name, tabId, mediaType) {
+async function sendToApp(url, referrer, name, tabId, mediaType, size) {
   const headers = url.startsWith("http") ? await headersFor(url, referrer) : {};
   const cookies = url.startsWith("http") ? await loginCookies(referrer || url) : undefined;
+  const body = { url, headers, cookies, name, mediaType };
+  if (Number.isSafeInteger(size) && size > 0) body.size = size;
   const post = () => fetch(APP, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url, headers, cookies, name, mediaType }),
+    body: JSON.stringify(body),
   }).then((r) => r.ok);
   try {
     return await post();
@@ -381,14 +432,22 @@ async function sendToApp(url, referrer, name, tabId, mediaType) {
   }
 }
 
-// 图片、网页、文本和已知很小的文件留给浏览器：多连接快不了，交出去反而多一个出错环节（参照 IDM 默认不接图片）
+// 图片、网页、文本、GitHub 2FA 恢复码和已知很小的文件留给浏览器：多连接快不了，一次性敏感文件也不应被拦截
 const SMALL = 5 * 1024 * 1024;
+function isSensitiveBrowserOnlyDownload(item) {
+  const rawUrl = (item.finalUrl || item.url || "").toLowerCase();
+  const filename = (item.filename || "").toLowerCase();
+  return filename.includes("github-recovery-codes")
+    || rawUrl.includes("github-recovery-codes")
+    || /github\.com\/settings\/auth\/recovery-codes/i.test(rawUrl);
+}
 // 种子文件只有几十 KB，但点了就该交给 App（照迅雷：点种子弹软件），不受 5 MB 门槛限制
 function isTorrent(item) {
   const path = (() => { try { return new URL(item.finalUrl || item.url).pathname; } catch (_) { return ""; } })();
   return /\.torrent$/i.test(path) || /\.torrent$/i.test(item.filename || "") || (item.mime || "").toLowerCase() === "application/x-bittorrent";
 }
 function worthTakingOver(item) {
+  if (isSensitiveBrowserOnlyDownload(item)) return false;
   if (isTorrent(item)) return true;
   const mime = (item.mime || "").toLowerCase();
   if (/^(image|text)\//.test(mime) || mime === "application/xhtml+xml") return false;
@@ -415,25 +474,54 @@ function firstTakeover(url, now) {
   return true;
 }
 
-// 交给 App 后盯 5 分钟：App 那边失败了（会自己移除任务）就用浏览器重新下，不让这次下载丢掉
-async function watchHandOver(url) {
-  for (let i = 0; i < 60; i++) {
-    await new Promise((r) => setTimeout(r, 5000));
+async function restoreBrowserDownload(downloadId, url) {
+  if (downloadId !== undefined) {
+    try {
+      await chrome.downloads.resume(downloadId);
+      return;
+    } catch (_) {}
+  }
+  handedBack.add(url);
+  try { chrome.downloads.download({ url }); } catch (_) {}
+}
+
+async function cancelBrowserDownload(downloadId) {
+  if (downloadId === undefined) return;
+  try { await chrome.downloads.cancel(downloadId); } catch (_) {}
+  try { await chrome.downloads.erase({ id: downloadId }); } catch (_) {}
+}
+
+// 后台无感防丢接管：先暂停浏览器原任务，等闪电真正收到字节（receiving / done）后才取消浏览器原任务；
+// 若闪电失败则优先恢复浏览器原任务，保底重新交给浏览器下。
+async function watchHandOver(url, downloadId) {
+  let browserCancelled = false;
+  for (let i = 0; i < 70; i++) {
+    await new Promise((r) => setTimeout(r, i < 15 ? 1000 : 5000));
     await chrome.runtime.getPlatformInfo(); // 调一次扩展接口，后台脚本不会因空闲 30 秒被回收
     let state;
     try {
       const r = await fetch(STATUS, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
       state = (await r.json()).state;
     } catch (_) {
-      return; // App 关了：不再管
-    }
-    if (state === "failed") {
-      handedBack.add(url);
-      chrome.downloads.download({ url });
+      if (!browserCancelled) await restoreBrowserDownload(downloadId, url);
       return;
     }
-    if (state === "done" || state === "none") return;
+    if ((state === "receiving" || state === "done") && !browserCancelled) {
+      browserCancelled = true;
+      await cancelBrowserDownload(downloadId);
+    }
+    if (state === "failed") {
+      await restoreBrowserDownload(browserCancelled ? undefined : downloadId, url);
+      return;
+    }
+    if (state === "done") return;
+    if (state === "none" && i >= 12) {
+      // 用户在确认框取消或超时未建任务：安全清理浏览器暂停项，不误恢复
+      if (!browserCancelled) await cancelBrowserDownload(downloadId);
+      return;
+    }
   }
+  if (!browserCancelled) await cancelBrowserDownload(downloadId);
 }
 
 chrome.downloads.onCreated.addListener(async (item) => {
@@ -441,11 +529,15 @@ chrome.downloads.onCreated.addListener(async (item) => {
   if (handedBack.delete(url) || handedBack.delete(item.url)) return;
   if (!/^https?:/i.test(url) || !worthTakingOver(item) || !isUserDownload(item, chrome.runtime.id) || !(await enabled())) return;
   if (!firstTakeover(url, Date.now())) return;
-  if (await sendToApp(url, item.referrer)) {
-    // App 接下了才取消浏览器这边的，避免两边都没下
-    try { await chrome.downloads.cancel(item.id); } catch (_) {}
-    try { await chrome.downloads.erase({ id: item.id }); } catch (_) {}
-    watchHandOver(url);
+  const knownSize = item.totalBytes > 0 ? item.totalBytes : (item.fileSize > 0 ? item.fileSize : undefined);
+  const name = item.filename ? item.filename.split(/[\\/]/).pop() : undefined;
+  let paused = false;
+  try { await chrome.downloads.pause(item.id); paused = true; } catch (_) {}
+  if (await sendToApp(url, item.referrer, name, undefined, undefined, knownSize)) {
+    watchHandOver(url, paused ? item.id : undefined);
+    if (!paused) await cancelBrowserDownload(item.id);
+  } else if (paused) {
+    try { await chrome.downloads.resume(item.id); } catch (_) {}
   }
 });
 
@@ -476,11 +568,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
         if (response.status === 401) return { login: true };
         if (!response.ok) return {};
         const result = await response.json();
-        return { playable: result?.data?.playable_url, title: result?.data?.desc || "微信视频号" };
+        const d = result?.data || {};
+        const rawTitle = [d.title, d.desc, d.description, d.feed_desc, d.nickname].find((x) => typeof x === "string" && x.trim()) || "";
+        return { playable: d.playable_url, title: rawTitle.trim() };
       }});
       const parsed = result?.[0]?.result;
       if (!parsed?.playable) return { ok: false, login: !!parsed?.login };
-      return await extensionBatchRequest("wechat", { share: msg.share, playable: parsed.playable, title: parsed.title });
+      const title = parsed.title || (typeof msg.hintTitle === "string" ? msg.hintTitle.trim() : "") || "";
+      return await extensionBatchRequest("wechat", { share: msg.share, playable: parsed.playable, title });
     })().then(reply).catch(() => reply({ ok: false }));
     return true;
   }
@@ -637,6 +732,73 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     const stream = item.stream === true || ["m3u8", "mpd"].includes(item.ext);
     const name = stream ? undefined : mediaDownloadName(item);
     sendToApp(item.url, item.referrer, name, msg.tabId, stream ? "stream" : undefined).then(ok => reply({ ok })).catch(() => reply({ ok: false }));
+    return true;
+  }
+  if (msg.type === "scanHuggingFace") {
+    (async () => {
+      const tab = await chrome.tabs.get(msg.tabId);
+      const u = new URL(tab.url);
+      if (!/(^|\.)huggingface\.co$/i.test(u.hostname)) return { ok: false };
+      const segs = u.pathname.split("/").filter(Boolean);
+      let apiType = "models", urlPrefix = "", repo = "", rest = [];
+      if (["datasets", "spaces"].includes(segs[0]) && segs.length >= 3) {
+        apiType = segs[0]; urlPrefix = `${segs[0]}/`; repo = `${segs[1]}/${segs[2]}`; rest = segs.slice(3);
+      } else if (segs.length >= 2 && !["models", "docs", "blog", "posts", "papers", "collections", "settings", "login", "join"].includes(segs[0])) {
+        repo = `${segs[0]}/${segs[1]}`; rest = segs.slice(2);
+      } else {
+        return { ok: false };
+      }
+      const rev = (rest[0] === "tree" || rest[0] === "blob") && rest[1] ? rest[1] : "main";
+      const subPath = rest[0] === "tree" && rest.length > 2 ? rest.slice(2).join("/") : "";
+      const apiPath = subPath ? `/${subPath}` : "";
+      const res = await fetch(`https://huggingface.co/api/${apiType}/${repo}/tree/${encodeURIComponent(rev)}${apiPath}?recursive=true`);
+      if (!res.ok) return { ok: false };
+      const list = await res.json();
+      if (!Array.isArray(list)) return { ok: false };
+      const items = list
+        .filter((x) => x && x.type === "file" && typeof x.path === "string")
+        .map((x) => {
+          const encoded = x.path.split("/").map(encodeURIComponent).join("/");
+          return {
+            path: x.path,
+            size: Number.isSafeInteger(x.lfs?.size) ? x.lfs.size : (Number.isSafeInteger(x.size) ? x.size : 0),
+            url: `https://huggingface.co/${urlPrefix}${repo}/resolve/${encodeURIComponent(rev)}/${encoded}`,
+          };
+        })
+        .sort((a, b) => a.path.localeCompare(b.path));
+      return { ok: true, title: repo.split("/").pop() || repo, repo, items };
+    })().then(reply).catch(() => reply({ ok: false }));
+    return true;
+  }
+  if (msg.type === "downloadHuggingFace") {
+    (async () => {
+      const files = Array.isArray(msg.items) ? msg.items.filter((f) => f && /^https:\/\/huggingface\.co\//i.test(f.url)) : [];
+      if (!files.length) return { ok: false };
+      const tab = msg.tabId ? await chrome.tabs.get(msg.tabId).catch(() => null) : null;
+      if (files.length === 1) {
+        const f = files[0];
+        const ok = await sendToApp(f.url, tab?.url, f.path.split("/").pop(), msg.tabId, undefined, f.size);
+        return { ok };
+      }
+      const payloadItems = [];
+      for (const f of files.slice(0, 100)) {
+        const headers = await headersFor(f.url, tab?.url);
+        const entry = { url: f.url, name: f.path, headers };
+        if (Number.isSafeInteger(f.size) && f.size > 0) entry.expectedBytes = f.size;
+        payloadItems.push(entry);
+      }
+      const post = () => fetch("http://127.0.0.1:6800/extension/zip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ archiveName: msg.archiveName || "HuggingFace", items: payloadItems }),
+      }).then((r) => r.ok);
+      try {
+        return { ok: await post() };
+      } catch (_) {
+        if (msg.tabId === undefined || !(await launchApp(msg.tabId))) return { ok: false };
+        return { ok: await post().catch(() => false) };
+      }
+    })().then(reply).catch(() => reply({ ok: false }));
     return true;
   }
   if (msg.type === "refreshBadge") refreshBadge();

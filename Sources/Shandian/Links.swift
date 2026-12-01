@@ -15,6 +15,28 @@ enum LinkKind: Equatable {
         return path.count == 2 && path[0].lowercased() == "sph" && !path[1].isEmpty
     }
 
+    private static func isFacebookVideo(host: String, path: [Substring], query: String?) -> Bool {
+        if host == "fb.watch" || host.hasSuffix(".fb.watch") { return !path.isEmpty }
+        guard host == "facebook.com" || host.hasSuffix(".facebook.com") else { return false }
+        let segs = path.map { $0.lowercased() }
+        guard let first = segs.first else { return false }
+        if first == "watch" || first == "video.php" { return true }
+        if (first == "reel" || first == "reels" || first == "videos") && segs.count >= 2 { return true }
+        if first == "share", segs.count >= 3, ["v", "r"].contains(segs[1]) { return true }
+        if segs.count >= 3 && (segs[1] == "videos" || segs[1] == "reel" || segs[1] == "reels") { return true }
+        if first == "story.php", (query ?? "").contains("story_fbid=") { return true }
+        return false
+    }
+
+    private static func isInstagramVideo(host: String, path: [Substring]) -> Bool {
+        guard host == "instagram.com" || host.hasSuffix(".instagram.com") else { return false }
+        let segs = path.map { $0.lowercased() }
+        guard segs.count >= 2 else { return false }
+        if ["reel", "reels", "p", "tv"].contains(segs[0]) { return true }
+        if segs.count >= 3 && ["reel", "reels", "p", "tv"].contains(segs[1]) { return true }
+        return false
+    }
+
     static func baiduShareURL(_ raw: String) -> URL? {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
@@ -39,6 +61,9 @@ enum LinkKind: Equatable {
         let path = url.path.split(separator: "/")
         if host == "movie.douban.com", path.count == 2, path[0].lowercased() == "trailer",
            !path[1].isEmpty, path[1].allSatisfy({ $0.isASCII && $0.isNumber }) { return .videoSite }
+        if isFacebookVideo(host: host, path: path, query: url.query) || isInstagramVideo(host: host, path: path) {
+            return .videoSite
+        }
         if videoHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return .videoSite }
         if url.path.lowercased().hasSuffix(".torrent") { return .torrentFile }  // 网页上的种子链接，按种子处理（存影片目录、只选正片）
         return .http

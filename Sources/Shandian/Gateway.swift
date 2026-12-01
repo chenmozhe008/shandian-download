@@ -262,7 +262,14 @@ final class Gateway: @unchecked Sendable {
             }
             return accepted ? (200, json(["ok": true])) : (503, json(["ok": false]))
         }
-        await MainActor.run { store?.add(link: url, headers: headers, name: obj["name"] as? String, forceVideo: forceVideo); store?.section = .active }
+        let knownSize: Int64? = (obj["size"] as? Int64)
+            ?? (obj["size"] as? Int).map(Int64.init)
+            ?? (obj["totalBytes"] as? Int64)
+            ?? (obj["totalBytes"] as? Int).map(Int64.init)
+        await MainActor.run {
+            store?.add(link: url, headers: headers, name: obj["name"] as? String, forceVideo: forceVideo, knownSize: knownSize)
+            store?.section = .active
+        }
         return (200, json(["ok": true]))
     }
 

@@ -200,13 +200,16 @@ private struct DetailPane: View {
         // 提示条浮在内容上，不占位：占位的话出现和消失都会把下面整块顶上顶下（11-05 用户反馈）
         .overlay(alignment: .bottom) { Banners(store: store).padding(.horizontal, 24).padding(.bottom, 16) }   // 放底部：不挡速度区和工具栏（11-05 用户）
         .focusable().focusEffectDisabled()
-        .onKeyPress(keys: [.upArrow, .downArrow, .space, .return, .delete, .deleteForward]) { press in
-            store.handleKey(press.key) ? .handled : .ignored
+        .onKeyPress(keys: [.upArrow, .downArrow, .space, .return, .delete, .deleteForward, .escape]) { press in
+            if press.key == .escape { store.clearSelection(); return .handled }
+            return store.handleKey(press.key) ? .handled : .ignored
         }
         .onChange(of: store.section) {
-            // 切页时清掉选中；但重复添加会主动切页并选中那条，别把这时的选中也清掉
-            if let id = store.selectedID, !store.visibleItems.contains(where: { $0.id == id }) {
-                store.selectedID = nil
+            // 切页时清掉选中；但重复添加会主动切页并定位那条，别把这时的选中也清掉
+            if store.scrollTarget == nil {
+                store.clearSelection()
+            } else if let id = store.selectedID, !store.visibleItems.contains(where: { $0.id == id }) {
+                store.clearSelection()
             }
         }
     }
@@ -630,6 +633,61 @@ private struct Thumb: View {
     @ObservedObject var thumbs: Thumbnails
     let item: Item
     var width: CGFloat = 112
+
+    private struct VisualStyle {
+        let colors: [Color]
+        let symbol: String
+        let badge: String
+    }
+
+    private var isFolder: Bool {
+        guard let loc = item.location else { return false }
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: loc.path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    private var fileExtension: String {
+        let ext = (item.file?.pathExtension ?? "").lowercased()
+        if !ext.isEmpty { return ext }
+        return (item.rawTitle as NSString).pathExtension.lowercased()
+    }
+
+    private var localImage: NSImage? {
+        guard !item.fileGone, let f = item.file,
+              ["jpg", "jpeg", "png", "webp", "heic", "gif", "bmp", "tiff"].contains(fileExtension) else { return nil }
+        return NSImage(contentsOf: f)
+    }
+
+    private var visualStyle: VisualStyle {
+        if isFolder {
+            return VisualStyle(colors: [Color(red: 0.24, green: 0.56, blue: 0.94), Color(red: 0.16, green: 0.42, blue: 0.82)], symbol: "folder.fill", badge: L("文件夹"))
+        }
+        let ext = fileExtension
+        let upper = ext.isEmpty ? "" : ext.uppercased()
+        if ["dmg", "pkg", "iso", "app", "msi", "exe"].contains(ext) {
+            return VisualStyle(colors: [Color(red: 0.36, green: 0.48, blue: 0.62), Color(red: 0.24, green: 0.34, blue: 0.47)], symbol: ext == "dmg" || ext == "iso" ? "opticaldiscdrive.fill" : "shippingbox.fill", badge: upper)
+        }
+        if ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"].contains(ext) {
+            return VisualStyle(colors: [Color(red: 0.24, green: 0.56, blue: 0.60), Color(red: 0.16, green: 0.40, blue: 0.46)], symbol: "doc.zipper", badge: upper)
+        }
+        if ["mp3", "wav", "m4a", "flac", "aac", "ogg", "opus", "aiff"].contains(ext) {
+            return VisualStyle(colors: [Color(red: 0.78, green: 0.34, blue: 0.52), Color(red: 0.54, green: 0.24, blue: 0.56)], symbol: "waveform", badge: upper)
+        }
+        if ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "md", "txt", "epub", "pages", "key", "numbers"].contains(ext) {
+            return VisualStyle(colors: [Color(red: 0.76, green: 0.34, blue: 0.30), Color(red: 0.56, green: 0.22, blue: 0.22)], symbol: "doc.text.fill", badge: upper)
+        }
+        if ["jpg", "jpeg", "png", "webp", "heic", "gif", "bmp", "svg"].contains(ext) {
+            return VisualStyle(colors: [Color(red: 0.22, green: 0.64, blue: 0.54), Color(red: 0.14, green: 0.48, blue: 0.42)], symbol: "photo.fill", badge: upper)
+        }
+        if item.category == .movie || item.category == .video || FileSelection.videoExt.contains(ext) {
+            return VisualStyle(colors: [Theme.tint.opacity(0.90), Theme.tint.opacity(0.62)], symbol: "film.fill", badge: upper.isEmpty ? L("视频") : upper)
+        }
+        if ext == "torrent" || item.origin == "磁力" || item.origin == "种子文件" {
+            return VisualStyle(colors: [Color(red: 0.38, green: 0.46, blue: 0.74), Color(red: 0.26, green: 0.32, blue: 0.56)], symbol: "arrow.down.circle.fill", badge: upper.isEmpty ? "BT" : upper)
+        }
+        return VisualStyle(colors: [Color(red: 0.44, green: 0.48, blue: 0.54), Color(red: 0.32, green: 0.36, blue: 0.42)], symbol: "doc.fill", badge: upper)
+    }
+
     var body: some View {
         let h = width * 9 / 16
         ZStack {
@@ -639,19 +697,25 @@ private struct Thumb: View {
                 Image(nsImage: poster).resizable().aspectRatio(contentMode: .fit)
                     .shadow(color: .black.opacity(0.35), radius: 4)
                     .padding(.vertical, h * 0.06)
-            } else if let img = thumbs.image(for: item.id) {
+            } else if let img = thumbs.image(for: item.id) ?? localImage {
                 Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
             } else {
-                // 标题卡：琥珀渐变 + 片名，和有图的卡片一样有内容，不是一个空图标
-                LinearGradient(colors: [Theme.tint.opacity(0.85), Theme.tint.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                VStack(alignment: .leading, spacing: 4) {
-                    Image(systemName: item.category.symbol).font(.system(size: max(10, width / 14), weight: .semibold))
-                    Text(item.title).font(.system(size: max(10, width / 11), weight: .bold)).lineLimit(width > 150 ? 3 : 2)
-                        .multilineTextAlignment(.leading)
+                let style = visualStyle
+                LinearGradient(colors: style.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                Image(systemName: style.symbol)
+                    .font(.system(size: max(18, width * 0.24), weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .offset(y: style.badge.isEmpty ? 0 : -4)
+                if !style.badge.isEmpty {
+                    Text(style.badge)
+                        .font(.system(size: max(9, width * 0.095), weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.95))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.black.opacity(0.24)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .padding(6)
                 }
-                .foregroundStyle(.white.opacity(0.95))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                .padding(width > 150 ? 14 : 8)
             }
         }
         .frame(width: width, height: h)
@@ -760,7 +824,12 @@ struct TaskRow: View {
         // 单击立即选中（不等双击判定），双击暂停 / 继续
         .onTapGesture(count: 2) { store.primaryAction(item) }
         .simultaneousGesture(TapGesture().onEnded { store.selectedID = item.id })
-        .contextMenu { ItemMenu(store: store, item: item) }
+        .contextMenu {
+            ItemMenu(store: store, item: item)
+                .onAppear {
+                    if !store.isSelected(item.id) { store.clearSelection() }
+                }
+        }
     }
 
     private var selected: Bool { store.selectedID == item.id }
@@ -941,10 +1010,14 @@ private struct ItemMenu: View {
             if let folder = item.location, Self.isDirectory(folder) {
                 Button("查看文件列表…") { store.folderDrawerTarget = item }
             }
-            if !item.isActive, let file = item.file, SubtitlePolisher.findSubtitle(for: file) != nil {
-                SubtitleActions(store: store, videoURL: file)
-                if SubtitlePolisher.hasBackup(for: file) {
-                    Button("恢复原字幕") { store.restoreSubtitles(for: file) }
+            if !item.isActive, !item.fileGone, let file = item.file {
+                let hasSub = SubtitlePolisher.findSubtitle(for: file) != nil
+                let isVideo = FileSelection.videoExt.contains(file.pathExtension.lowercased())
+                if hasSub || isVideo {
+                    SubtitleActions(store: store, videoURL: file, hasExternalSubtitle: hasSub)
+                    if SubtitlePolisher.hasBackup(for: file) {
+                        Button("恢复原字幕") { store.restoreSubtitles(for: file) }
+                    }
                 }
             }
             if item.isFailed {
@@ -984,9 +1057,9 @@ private struct ItemMenu: View {
 private struct SubtitleActions: View {
     let store: DownloadStore
     let videoURL: URL
+    var hasExternalSubtitle = true
 
     var body: some View {
-        Button(L("修整字幕结构")) { store.polishSubtitles(for: videoURL, mode: .original) }
         let config = SubtitlePolishConfig.current
         let mode = SubtitleMode.translate
         let title = config.isConfiguredForAI ? mode.label + " · " + config.usageLabel : mode.label
@@ -1000,6 +1073,7 @@ struct DonePage: View {
     let items: [Item]
     var subtitle: String?       // 分类页里「已完成」小标题；页面标题在窗口工具栏
     var rowLayout = true
+    @State private var hoveredID: String?
     private var selectedItems: [Item] { items.filter { store.selectedIDs.contains($0.id) } }
 
     var body: some View {
@@ -1033,19 +1107,26 @@ struct DonePage: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        if rowLayout {
-                            LazyVStack(spacing: 4) {
-                                ForEach(items) { DoneRow(store: store, item: $0, siblings: items).id($0.id) }
+                        ZStack(alignment: .topLeading) {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .onTapGesture { store.clearSelection() }
+                            if rowLayout {
+                                LazyVStack(spacing: 4) {
+                                    ForEach(items) { DoneRow(store: store, item: $0, siblings: items, hoveredID: $hoveredID).id($0.id) }
+                                }
+                                .padding(.bottom, 24)
+                            } else {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 196, maximum: 240), spacing: 18, alignment: .top)], spacing: 22) {
+                                    ForEach(items) { DoneCard(store: store, item: $0, siblings: items).id($0.id) }
+                                }
+                                .padding(.bottom, 24)
                             }
-                            .padding(.bottom, 24)
-                        } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 196, maximum: 240), spacing: 18, alignment: .top)], spacing: 22) {
-                                ForEach(items) { DoneCard(store: store, item: $0, siblings: items).id($0.id) }
-                            }
-                            .padding(.bottom, 24)
                         }
+                        .frame(maxWidth: .infinity, minHeight: 500, alignment: .topLeading)
                     }
-                    .background(Color.clear.contentShape(Rectangle()).onTapGesture { store.clearSelection() })
+                    .onHover { if !$0 { hoveredID = nil } }
+                    .onDisappear { hoveredID = nil }
                     .modifier(ScrollToTask(store: store, ids: items.map(\.id), proxy: proxy))
                 }
             }
@@ -1062,7 +1143,8 @@ private struct DoneRow: View {
     @ObservedObject var store: DownloadStore
     let item: Item
     let siblings: [Item]
-    @State private var hovering = false
+    @Binding var hoveredID: String?
+    private var hovering: Bool { hoveredID == item.id }
     private var selected: Bool { store.isSelected(item.id) }
     var body: some View {
         HStack(spacing: 14) {
@@ -1075,9 +1157,9 @@ private struct DoneRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     HStack(spacing: 6) {
                         if !item.fileGone {
-                            CircleIconButton(symbol: "folder", help: L("在访达中显示")) { store.reveal(item) }
+                            CircleIconButton(symbol: "folder", help: L("在访达中显示")) { store.clearSelection(); store.reveal(item) }
                         }
-                        CircleIconButton(symbol: "trash", help: L("移除")) { store.removalTarget = item }
+                        CircleIconButton(symbol: "trash", help: L("移除")) { store.clearSelection(); store.removalTarget = item }
                     }
                     .frame(width: 66, alignment: .trailing)
                     .opacity(hovering || selected ? 1 : 0)
@@ -1103,13 +1185,21 @@ private struct DoneRow: View {
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.tint.opacity(selected ? 0.12 : (hovering ? 0.04 : 0))))
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        .onHover { isOver in
+            if isOver { hoveredID = item.id }
+            else if hoveredID == item.id { hoveredID = nil }
+        }
         .onTapGesture(count: 2) { store.primaryAction(item) }
         .simultaneousGesture(TapGesture().onEnded {
             let flags = NSEvent.modifierFlags
             store.selectItem(item.id, in: siblings, command: flags.contains(.command), shift: flags.contains(.shift))
         })
-        .contextMenu { ItemMenu(store: store, item: item) }
+        .contextMenu {
+            ItemMenu(store: store, item: item)
+                .onAppear {
+                    if !store.isSelected(item.id) { store.clearSelection() }
+                }
+        }
         .help(item.fileGone ? L("文件已不在原位置，可右键从列表移除") : L("双击打开（支持 ⌘ / Shift 多选）"))
     }
 
@@ -1151,7 +1241,12 @@ private struct DoneCard: View {
             let flags = NSEvent.modifierFlags
             store.selectItem(item.id, in: siblings, command: flags.contains(.command), shift: flags.contains(.shift))
         })
-        .contextMenu { ItemMenu(store: store, item: item) }
+        .contextMenu {
+            ItemMenu(store: store, item: item)
+                .onAppear {
+                    if !store.isSelected(item.id) { store.clearSelection() }
+                }
+        }
         .help(item.fileGone ? L("文件已不在原位置，可右键从列表移除") : L("双击打开（支持 ⌘ / Shift 多选）"))
     }
 }

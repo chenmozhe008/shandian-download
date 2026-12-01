@@ -6,7 +6,7 @@
 
 **Free, ad-free, open-source download manager for macOS & Windows**
 
-Built to be **fast** (multi-connection HTTP, mirror racing, stalled-BT auto-rescue) and **versatile** (torrents, 4K video with bilingual subtitles, 4 cloud drives, Feishu Docs, and web media — all in one app).
+Built to be **fast** (multi-connection HTTP, mirror racing, stalled-BT auto-rescue) and **versatile** (**YouTube, X, Bilibili, Douyin, Facebook, Instagram, Xiaohongshu, Xinpianchang, WeChat Channels**, **Baidu / Aliyun / Quark / UC Drives**, **torrents & magnets**, **Hugging Face model repos**, **Feishu Docs batch media**, and **web audio/video sniffing** — all in one app).
 
 [Download for Mac](https://github.com/chenmozhe008/shandian-download/releases/latest) · [Download for Windows](https://github.com/cgeek-dev/shandian-download/releases/latest) · [Quick Install](#quick-install) · [简体中文](README.md)
 
@@ -26,7 +26,7 @@ Built to be **fast** (multi-connection HTTP, mirror racing, stalled-BT auto-resc
 
 ## Features
 
-- **Downloads almost everything — including the hard ones**: Alongside magnet links, `.torrent` files, ed2k, and HTTP direct links, Shandian handles **YouTube, Bilibili, Douyin, Xiaohongshu (watermark-free), WeChat Channels**, **Baidu / Aliyun / Quark / UC Drives**, **Feishu & Qingque Docs original media**, and **hidden web audio/video sniffing** — all managed in one app.
+- **Downloads almost everything — including the hard ones**: Alongside magnet links, `.torrent` files, ed2k, and HTTP direct links, Shandian handles **YouTube, X, Bilibili, Douyin, Facebook, Instagram, Xiaohongshu (watermark-free), Xinpianchang, WeChat Channels**, **Baidu / Aliyun / Quark / UC Drives**, **Hugging Face model repository batch downloads**, **Feishu & Qingque Docs original media**, and **sound-effect / hidden web audio & video sniffing** — all managed in one app.
 - **Fast by default, even on stalled torrents**: Multi-connection HTTP chunking, 4-way concurrent video fragments, automatic mirror racing for **GitHub & Hugging Face** with failover resume, fresh BitTorrent trackers with a fixed port, and automatic route switching to local Thunder or PikPak cloud offline when a torrent stalls at 0%.
 - **4K video with clean bilingual ASS subtitles**: Automatically saves video and subtitles into a dedicated folder. AI mode re-segments fragmented YouTube captions, keeps terminology consistent across the video, and writes a single styled bilingual `.ass` file ready to play without track conflicts.
 - **One-click browser extension**: Click once in Chrome or Edge to send videos, cloud drive files, Feishu/Qingque attachments, sniffed web audio (with waveform preview), or bulk page links straight to Shandian.
@@ -83,8 +83,9 @@ Install the browser extension when you want to download videos, cloud-drive file
 | Right-click send & auto-takeover for web downloads (5 MB+) | ✓ | ✓ |
 | Clicked `.torrent` files sent straight to Shandian | ✓ | ✓ |
 | Magnet & ed2k link takeover | ✓ | — |
-| Video page Download button (YouTube, Douyin, Xiaohongshu, Xinpianchang, WeChat Channels) | ✓ | — |
+| Video page Download button (YouTube, Douyin, Xiaohongshu, Xinpianchang, WeChat Channels, Facebook, Instagram, VJshi, Pixabay) | ✓ | — |
 | Aliyun / Quark / UC Drive toolbar download button | ✓ | — |
+| Hugging Face model / dataset repository folder-tree batch selection | ✓ | — |
 | Web audio/video sniffing, waveform preview & bulk saving | ✓ | — |
 | Feishu & Qingque Docs original media scan & batch download | ✓ | — |
 | Bulk page link extraction | ✓ | — |

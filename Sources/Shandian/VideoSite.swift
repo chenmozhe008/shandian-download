@@ -33,8 +33,10 @@ struct VideoOptions: Codable, Equatable {
 
     func arguments(for rawURL: String) -> [String] {
         if audioOnly { return ["-f", "ba/b", "-x", "--audio-format", "m4a"] }
-        // 先比分辨率，同分辨率优先 H.264/AAC。
-        var args = ["-f", "bv*+ba/b", "-S", (maxHeight > 0 ? "res:\(maxHeight)" : "res") + ",vcodec:h264,acodec:aac", "--merge-output-format", "mp4"]
+        // 优先选择 macOS 原生兼容的 H.264 / HEVC + AAC，避免把 VP9 / AV1 硬封进 MP4 导致访达无缩略图、QuickTime 播不了。
+        let hLimit = maxHeight > 0 ? "[height<=\(maxHeight)]" : ""
+        let format = "bv*\(hLimit)[vcodec^=avc1]+ba[acodec^=mp4a]/bv*\(hLimit)[vcodec^=hvc1]+ba[acodec^=mp4a]/bv*\(hLimit)+ba/b"
+        var args = ["-f", format, "-S", (maxHeight > 0 ? "res:\(maxHeight)" : "res") + ",vcodec:h264,acodec:aac", "--merge-output-format", "mp4"]
         if subtitles && !VideoSiteRunner.isYouTube(rawURL) {
             args += ["--write-subs", "--write-auto-subs", "--sub-format", "srt/vtt/best", "--sub-langs", Self.subtitleLanguages.joined(separator: ",")]
             if subtitleMode != .translate { args += ["--embed-subs"] }
@@ -205,7 +207,8 @@ final class VideoSiteRunner: @unchecked Sendable {
         let host = URL(string: url)?.host?.lowercased() ?? ""
         let names: [(String, String)] = [("movie.douban.com", "豆瓣"), ("bilibili", "B 站"), ("b23.tv", "B 站"), ("youtu", "YouTube"), ("douyin", "抖音"),
                                          ("xiaohongshu", "小红书"), ("xhslink", "小红书"), ("kuaishou", "快手"), ("weibo", "微博"),
-                                         ("ixigua", "西瓜视频"), ("vimeo", "Vimeo"), ("x.com", "X"), ("twitter", "X")]
+                                         ("ixigua", "西瓜视频"), ("vimeo", "Vimeo"), ("x.com", "X"), ("twitter", "X"),
+                                         ("facebook.com", "Facebook"), ("fb.watch", "Facebook"), ("instagram.com", "Instagram")]
         return names.first { host.contains($0.0) }?.1 ?? host
     }
 
@@ -394,6 +397,13 @@ final class VideoSiteRunner: @unchecked Sendable {
         })
         if result.code != 0 && canRetry && state.shouldRetryYouTube { return false }
         var finished = state.finish(ok: result.code == 0)
+        if finished.state == .done, finished.options?.audioOnly != true, let path = finished.filePath {
+            ensureMacCompatibleMP4(video: URL(fileURLWithPath: path), id: id, state: state, finished: finished, update: update)
+            if let size = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
+                finished.total = Int64(size)
+                finished.downloaded = Int64(size)
+            }
+        }
         let transcribe = finished.options?.transcribeForBilingual == true
         guard finished.state == .done, finished.options?.subtitles == true || transcribe,
               finished.options?.audioOnly == false, let path = finished.filePath else {
@@ -478,6 +488,44 @@ final class VideoSiteRunner: @unchecked Sendable {
             }
         }
         return true
+    }
+
+    /// 兜底检查：若平台确实只提供了 VP9 / AV1 并被封装进 MP4，用 Mac 硬件编码转为标准 H.264 MP4，保证访达出缩略图、QuickTime 直接播。
+    private func ensureMacCompatibleMP4(video: URL, id: UUID, state: JobState, finished: VideoJob, update: @escaping @Sendable (VideoJob) -> Void) {
+        guard video.pathExtension.lowercased() == "mp4", let ffmpeg = Thumbnails.ffmpeg else { return }
+        let fm = FileManager.default
+        let ffprobeCandidates = [
+            URL(fileURLWithPath: ffmpeg).deletingLastPathComponent().appendingPathComponent("ffprobe").path,
+            "/opt/homebrew/bin/ffprobe",
+            "/usr/local/bin/ffprobe",
+        ]
+        guard let ffprobe = ffprobeCandidates.first(where: fm.isExecutableFile(atPath:)),
+              let origSize = try? video.resourceValues(forKeys: [.fileSizeKey]).fileSize, origSize >= 65_536 else { return }
+        guard let probe = try? run(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", video.path],
+                                   id: id, state: state, output: nil),
+              probe.code == 0,
+              let codec = String(data: probe.data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              codec == "vp9" || codec == "av1" else { return }
+
+        var converting = finished
+        converting.state = .running
+        converting.stage = .converting
+        converting.speed = 0
+        update(converting)
+
+        let tmp = video.deletingLastPathComponent().appendingPathComponent(".\(video.deletingPathExtension().lastPathComponent).h264.\(UUID().uuidString.prefix(8)).mp4")
+        defer { try? fm.removeItem(at: tmp) }
+        let hwArgs = ["-y", "-nostdin", "-v", "error", "-i", video.path, "-map", "0:v:0", "-map", "0:a?",
+                      "-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", tmp.path]
+        var ok = (try? run(ffmpeg, hwArgs, id: id, state: state, output: nil).code) == 0
+        if !ok {
+            let swArgs = ["-y", "-nostdin", "-v", "error", "-i", video.path, "-map", "0:v:0", "-map", "0:a?",
+                          "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", tmp.path]
+            ok = (try? run(ffmpeg, swArgs, id: id, state: state, output: nil).code) == 0
+        }
+        if ok, let newSize = try? tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize, newSize >= 65_536 {
+            _ = try? fm.replaceItemAt(video, withItemAt: tmp)
+        }
     }
 
     private func run(_ bin: String, _ args: [String], id: UUID, state: JobState,

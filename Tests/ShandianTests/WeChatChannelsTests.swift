@@ -15,4 +15,27 @@ final class WeChatChannelsTests: XCTestCase {
             XCTFail("should reject an unexpected host")
         } catch { XCTAssertTrue(error is WeChatChannels.Failure) }
     }
+    func testResolveTitleExtractsFeedDescriptionAuthorOrTimestamp() {
+        let fromFeed = WeChatChannels.resolveTitle(
+            provided: "微信视频号",
+            feed: ["description": "三分钟学会调色 #剪辑 #教程"],
+            payload: [:]
+        )
+        XCTAssertEqual(fromFeed, "三分钟学会调色")
+
+        let fromAuthor = WeChatChannels.resolveTitle(
+            provided: "",
+            feed: ["nickname": "摄影师老王"],
+            payload: [:]
+        )
+        XCTAssertEqual(fromAuthor, "摄影师老王 - \(L("微信视频号"))")
+
+        let fallback = WeChatChannels.resolveTitle(
+            provided: "微信视频号",
+            feed: [:],
+            payload: [:],
+            now: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        XCTAssertTrue(fallback.hasPrefix("\(L("微信视频号"))_20"))
+    }
 }
