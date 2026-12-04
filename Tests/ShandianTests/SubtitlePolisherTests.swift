@@ -454,7 +454,7 @@ struct SubtitlePolisherTests {
         #expect(repaired[3].text == "Codex Cloud now supports GitLab")
     }
 
-    @Test func appliesLowThinkingOptionsAndRecognizesFacebookInstagramVideos() {
+    @MainActor @Test func appliesLowThinkingOptionsAndRecognizesFacebookInstagramVideos() {
         var ds: [String: Any] = ["model": "deepseek-flash"]
         SubtitlePolisher.applyLowThinkingOptions(to: &ds, provider: .deepseek, model: "deepseek-flash")
         #expect((ds["thinking"] as? [String: String])?["type"] == "disabled")
@@ -475,5 +475,75 @@ struct SubtitlePolisherTests {
         #expect(LinkKind.of("https://www.facebook.com/NASA") == .http)
         #expect(VideoSiteRunner.siteName("https://fb.watch/abc123/") == "Facebook")
         #expect(VideoSiteRunner.siteName("https://www.instagram.com/reel/abc/") == "Instagram")
+
+        // X 链接仅识别具体帖子，并准确分辨纯文字帖与含视频帖
+        #expect(LinkKind.of("https://x.com/GoogleDeepMind") == .http)
+        #expect(LinkKind.of("https://x.com/GoogleDeepMind/status/2128537845342130452") == .videoSite)
+        #expect(LinkKind.xStatusID("https://x.com/GoogleDeepMind/status/2128537845342130452") == "2128537845342130452")
+        let textOnlyJSON = Data(#"{"__typename":"Tweet","id_str":"2128537845342130452","text":"Hello","entities":{}}"#.utf8)
+        let videoJSON = Data(#"{"__typename":"Tweet","id_str":"123","mediaDetails":[{"type":"video"}]}"#.utf8)
+        #expect(VideoSiteRunner.xTweetJSONHasVideo(textOnlyJSON) == false)
+        #expect(VideoSiteRunner.xTweetJSONHasVideo(videoJSON) == true)
+        #expect(JobState.readableError("[twitter] 2128537845342130452: No video could be found in this tweet") == L("这条帖子没有可下载的视频"))
+
+        // 视频号交接优先使用系统默认浏览器和正在运行的浏览器，而非冷启动另一个浏览器
+        let now = Date()
+        let order = WeChatHandoff.preferredBrowserOrder(
+            frontBundleID: "com.tencent.xinWeChat",
+            defaultBundleID: "com.microsoft.edgemac",
+            runningBundleIDs: ["com.microsoft.edgemac"],
+            seen: ["Chrome.full": now, "Edge.full": now.addingTimeInterval(-3600)]
+        )
+        #expect(order.first?.bundleID == "com.microsoft.edgemac")
+
+        // X 链接可读标题与无字幕站点即时跳过、YouTube 快速字幕检测
+        #expect(LinkKind.xHandle("https://x.com/egebese/status/2128501624524157120") == "egebese")
+        #expect(LinkKind.xHandle("https://x.com/i/status/2128501624524157120") == nil)
+        let richXJSON = Data(#"{"__typename":"Tweet","user":{"name":"Ege Beşe","screen_name":"egebese"},"text":"relight a video\nhttps://t.co/abc123","mediaDetails":[{"type":"video"}]}"#.utf8)
+        let probe = VideoSiteRunner.xTweetProbe(from: richXJSON)
+        #expect(probe?.hasVideo == true)
+        #expect(probe?.displayTitle == "Ege Beşe：relight a video")
+        #expect(DownloadStore.displayName("https://x.com/egebese/status/999999999999999999") == "X 视频 · @egebese")
+
+        #expect(VideoSiteRunner.mayHaveDownloadableSubtitles("https://x.com/egebese/status/2128501624524157120") == false)
+        #expect(VideoSiteRunner.mayHaveDownloadableSubtitles("https://www.douyin.com/video/123456") == false)
+        #expect(VideoSiteRunner.mayHaveDownloadableSubtitles("https://www.xiaohongshu.com/explore/123") == false)
+        #expect(VideoSiteRunner.mayHaveDownloadableSubtitles("https://example.com/stream.m3u8") == false)
+        #expect(VideoSiteRunner.mayHaveDownloadableSubtitles("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == true)
+        #expect(VideoSiteRunner.mayHaveDownloadableSubtitles("https://www.bilibili.com/video/BV1xx411c7mD") == true)
+
+        #expect(VideoSiteRunner.youtubeVideoID("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == "dQw4w9WgXcQ")
+        #expect(VideoSiteRunner.youtubeVideoID("https://youtu.be/dQw4w9WgXcQ?t=10") == "dQw4w9WgXcQ")
+        #expect(VideoSiteRunner.youtubeVideoID("https://www.youtube.com/shorts/dQw4w9WgXcQ") == "dQw4w9WgXcQ")
+        #expect(VideoSiteRunner.youtubeHTMLHasCaptionTracks(#"var ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"},"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{"languageCode":"en"}]}}};"#) == true)
+        #expect(VideoSiteRunner.youtubeHTMLHasCaptionTracks(#"var ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"}};"#) == false)
+        #expect(VideoSiteRunner.youtubeHTMLHasCaptionTracks(#"<html>consent wall</html>"#) == nil)
+
+        // 腾讯元宝直连会话：Cookie 过滤、持久化与解析结果判断
+        #expect(YuanbaoSession.isYuanbaoCookieDomain(".yuanbao.tencent.com") == true)
+        #expect(YuanbaoSession.isYuanbaoCookieDomain(".tencent.com") == true)
+        #expect(YuanbaoSession.isYuanbaoCookieDomain("evil-tencent.com") == false)
+        let okData = Data(#"{"code":0,"data":{"playable_url":"https://channels.weixin.qq.com/test?token=a&eid=b","desc":"测试视频号"}}"#.utf8)
+        #expect(YuanbaoSession.parseResponse(statusCode: 200, data: okData, redirected: false) == .parsed(playable: "https://channels.weixin.qq.com/test?token=a&eid=b", title: "测试视频号"))
+        let authData = Data(#"{"code":401}"#.utf8)
+        #expect(YuanbaoSession.parseResponse(statusCode: 200, data: authData, redirected: false) == .needsLogin)
+        #expect(YuanbaoSession.parseResponse(statusCode: 401, data: Data(), redirected: false) == .needsLogin)
+        #expect(YuanbaoSession.parseResponse(statusCode: 200, data: okData, redirected: true) == .needsLogin)
+
+        let tmpSessionFile = FileManager.default.temporaryDirectory.appendingPathComponent("yuanbao-test-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpSessionFile) }
+        let session = YuanbaoSession(fileURL: tmpSessionFile)
+        session.save([
+            YuanbaoSession.StoredCookie(name: "hy_token", value: "abc", domain: ".yuanbao.tencent.com", path: "/", expires: Date().addingTimeInterval(3600)),
+            YuanbaoSession.StoredCookie(name: "old", value: "expired", domain: ".yuanbao.tencent.com", path: "/", expires: Date().addingTimeInterval(-60))
+        ])
+        #expect(session.cookieHeader() == "hy_token=abc")
+        session.clear()
+        #expect(session.hasSession == false)
+
+        // 视频号封面地址提取
+        #expect(WeChatChannels.resolveCoverURL(feed: ["coverUrl": "https://finder.video.qq.com/cover.jpg"], payload: [:]) == "https://finder.video.qq.com/cover.jpg")
+        #expect(WeChatChannels.resolveCoverURL(feed: ["media": [["thumbUrl": "https://finder.video.qq.com/thumb.jpg"]]], payload: [:]) == "https://finder.video.qq.com/thumb.jpg")
+        #expect(WeChatChannels.resolveCoverURL(feed: ["coverUrl": "not-a-url"], payload: [:]) == nil)
     }
 }

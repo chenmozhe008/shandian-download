@@ -100,6 +100,9 @@ final class NewTaskModel: ObservableObject {
         let raw = DownloadStore.displayName(links[0])
         title = links.count > 1 ? "" : (name ?? (kind == .magnet || kind == .torrentFile ? PrettyTitle.clean(raw) : raw))
         if let knownSize, knownSize > 0 { size = knownSize }
+        if links.count == 1, kind == .videoSite, !VideoSiteRunner.mayHaveDownloadableSubtitles(links[0]) {
+            subtitleAvailability = .unavailable
+        }
         if links.count == 1, kind != .videoSite { Task { await resolve() } }
     }
 

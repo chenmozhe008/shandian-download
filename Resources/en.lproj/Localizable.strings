@@ -704,6 +704,9 @@
 
 "闪电会先转存分享，再下载到本机。本地下载成功后会自动清理本次转存。网盘目录可在「我的应用数据 → bdpan → Shandian」查看或手动清理。" = "Shandian saves a cloud copy before downloading and cleans it up after a successful local download. Find or remove transfer folders in Baidu Netdisk under My App Data → bdpan → Shandian.";
 "网盘转存目录可在「我的应用数据 → bdpan → %@」手动清理。" = "You can manually clean up the cloud transfer folder under My App Data → bdpan → %@.";
+"正在清理网盘转存" = "Cleaning up the cloud copy";
+"网盘转存已清理" = "Cloud copy removed";
+"暂时无法核对网盘转存，已保留本地临时文件。请检查百度网盘授权后重试。" = "The cloud copy could not be verified. Local temporary files were kept. Check Baidu Netdisk authorization and try again.";
 
 "视频已下载，字幕下载失败" = "Video saved. Subtitle download failed.";
 "视频已下载，未获取到原文字幕轨" = "Video saved. No original subtitle track was available.";
@@ -824,3 +827,18 @@
 "接口已连通，但模型「%@」响应超时，请稍后重试或换更轻量的模型" = "Endpoint reachable, but model \"%@\" timed out. Retry later or choose a faster model";
 "已为「%@」后台换链并继续断点续传" = "Refreshed link in background and resumed \"%@\"";
 "百度网盘后台换链失败，请重试下载" = "Failed to refresh Baidu link in background. Please retry.";
+
+"小红书、新片场、抖音：在浏览器里打开视频页，点扩展里的「下载这个视频」。视频号：复制分享链接后点「下载视频号」，由已登录的腾讯元宝解析。" = "Xiaohongshu, Xinpianchang, Douyin: open the video page and choose “Download This Video” in the browser extension. WeChat Channels: copy the share link and click “Download WeChat Channels”. The extension uses your signed-in Yuanbao session.";
+"由已登录的腾讯元宝解析" = "Uses your signed-in Tencent Yuanbao session";
+"下载视频号" = "Download WeChat Channels";
+"继续下载视频号" = "Continue WeChat Channels Download";
+"视频号分享链接无效" = "Invalid WeChat Channels share link";
+"视频号链接请逐个下载" = "Download WeChat Channels links one at a time.";
+"正在通过腾讯元宝解析视频号…" = "Resolving the WeChat Channels video through Tencent Yuanbao…";
+"未连接到闪电完整版扩展。请在 Edge 或 Chrome 启用或重新加载扩展。" = "Could not connect to the full Shandian extension. Enable or reload it in Edge or Chrome.";
+"请登录腾讯元宝，再点击「继续下载视频号」。" = "Sign in to Tencent Yuanbao, then click “Continue WeChat Channels Download”.";
+"腾讯元宝暂时未能解析此视频，可继续下载重试。" = "Tencent Yuanbao could not resolve this video. Continue the download to retry.";
+"视频号解析超时，可继续下载重试。" = "The WeChat Channels request timed out. Continue the download to retry.";
+"正在连接闪电完整版扩展。如果页面没有变化，请确认扩展已启用或重新加载扩展。" = "Connecting to the full Shandian extension. If this page does not change, make sure the extension is enabled or reload it.";
+"视频下载失败，请重试" = "Video download failed. Please try again.";
+"这条帖子没有可下载的视频" = "No downloadable video found in this post";

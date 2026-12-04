@@ -161,7 +161,7 @@ In this Quark Drive example, select two files and click **Download with Shandian
 | --- | --- |
 | YouTube, Bilibili, X, Weibo, Douban trailers, Xigua, Kuaishou, Vimeo | Copy & paste or send via the browser extension; highest quality by default (H.264 / AAC preferred) |
 | Douyin, Xiaohongshu, Xinpianchang | Open the video page and click **Download this video** in the full extension (watermark-free where available) |
-| WeChat Channels | Paste the share link and follow the prompt to parse via the full extension on a signed-in Tencent Yuanbao page |
+| WeChat Channels | Copy the share link and click Download. The full extension resolves the video in the background using your signed-in Tencent Yuanbao session |
 
 ### Cloud Drives (No Desktop Client Needed)
 

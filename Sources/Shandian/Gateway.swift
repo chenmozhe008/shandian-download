@@ -63,7 +63,10 @@ final class Gateway: @unchecked Sendable {
             var buf = buffer
             if let data { buf.append(data) }
             if let req = Request(buf) {
-                Task { let (status, body) = await self.handle(req); self.reply(c, status: status, body: body) }
+                Task {
+                    let (status, body) = await self.handle(req)
+                    self.reply(c, status: status, body: body, html: status == 200 && req.path == WeChatHandoff.pagePath)
+                }
             } else if done || err != nil || buf.count > 8 << 20 {
                 c.cancel()
             } else {
@@ -72,9 +75,13 @@ final class Gateway: @unchecked Sendable {
         }
     }
 
-    private func reply(_ c: NWConnection, status: Int, body: Data) {
-        let head = "HTTP/1.1 \(status) \(status == 200 ? "OK" : "Error")\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n"
-            + "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nConnection: close\r\n\r\n"
+    private func reply(_ c: NWConnection, status: Int, body: Data, html: Bool) {
+        let contentType = html ? "text/html; charset=utf-8" : "application/json"
+        let headers = html
+            ? "Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n"
+            : "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
+        let head = "HTTP/1.1 \(status) \(status == 200 ? "OK" : "Error")\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\n"
+            + headers + "Connection: close\r\n\r\n"
         c.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in c.cancel() })
     }
 
@@ -101,6 +108,13 @@ final class Gateway: @unchecked Sendable {
 
     private func handle(_ r: Request) async -> (Int, Data) {
         if r.method == "OPTIONS" { return (200, Data()) }
+        if r.method == "GET", r.path == WeChatHandoff.pagePath, r.headers["host"] == "127.0.0.1:\(Self.port)" {
+            let status = L("正在连接闪电完整版扩展。如果页面没有变化，请确认扩展已启用或重新加载扩展。")
+            return (200, Data("""
+                <!doctype html><meta charset="utf-8"><title>Shandian</title>
+                <main><p id="channel-status" role="status">\(status)</p><button id="channel-retry" hidden></button></main>
+                """.utf8))
+        }
         if r.path.hasPrefix("/jsonrpc") { return (200, await aria2(r.body)) }
         if r.path.hasPrefix("/extension/") { return await fromExtension(r) }
         if r.path.hasPrefix("/api/v1/") { return await gopeed(r) }
@@ -204,11 +218,32 @@ final class Gateway: @unchecked Sendable {
             }
             return (200, json(["ok": true, "title": document.title, "items": items]))
         }
+        if r.path == "/extension/wechat-handoff" {
+            guard let raw = obj["ticket"] as? String, let ticket = UUID(uuidString: raw),
+                  let action = obj["action"] as? String else { return (400, json(["ok": false])) }
+            switch action {
+            case "claim":
+                guard let share = await MainActor.run(body: { store?.claimWeChatHandoff(ticket) }) else {
+                    return (409, json(["ok": false]))
+                }
+                return (200, json(["ok": true, "share": share]))
+            case "login", "retry":
+                let accepted = await MainActor.run { store?.retryWeChatHandoff(ticket, needsLogin: action == "login") == true }
+                return (accepted ? 200 : 409, json(["ok": accepted]))
+            default: return (400, json(["ok": false]))
+            }
+        }
         if r.path == "/extension/wechat" {
-            guard let share = obj["share"] as? String, share.utf8.count <= 8192, LinkKind.isWeChatChannelShare(share),
+            guard let raw = obj["share"] as? String, raw.utf8.count <= 8192,
+                  let share = WeChatHandoff.canonicalShare(raw),
                   let playable = obj["playable"] as? String, playable.utf8.count <= 16384,
                   let url = URL(string: playable), WeChatChannels.trusted(url, exact: "channels.weixin.qq.com") else { return (400, json(["ok": false])) }
             let title = String((obj["title"] as? String ?? L("微信视频号")).prefix(100))
+            if let raw = obj["ticket"] {
+                guard let raw = raw as? String, let ticket = UUID(uuidString: raw) else { return (400, json(["ok": false])) }
+                let accepted = await MainActor.run { store?.acceptWeChatHandoff(ticket, share: share, playable: playable, title: title) == true }
+                return (accepted ? 200 : 409, json(["ok": accepted]))
+            }
             await MainActor.run { store?.startWeChat(share: share, playable: playable, title: title); store?.section = .active }
             return (200, json(["ok": true]))
         }

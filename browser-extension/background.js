@@ -1,5 +1,5 @@
 var T = globalThis.T || ((text, values) => text.replace(/\{(\w+)\}/g, (_, key) => values?.[key]));  // 测试环境没有 i18n.js
-importScripts("i18n.js", "network-capture.js", "qingque-media.js", "ali.js", "quark.js");
+importScripts("i18n.js", "network-capture.js", "qingque-media.js", "ali.js", "quark.js", "wechat-channel.js");
 
 async function cloudDownloadTab(sender, tabId) {
   if (sender?.tab?.id) return sender.tab;
@@ -458,15 +458,52 @@ function worthTakingOver(item) {
 // 失败后交回浏览器重下的链接：浏览器再建下载时不再拦
 const handedBack = new Set();
 
-// 只接用户在网页上点的下载。别的扩展在后台发起的（如新标签页扩展下壁纸）不接：
-// 接过去会取消它的下载，它一重试又被接，App 弹出几十个确认框（11-06 用户打开 Chrome 时遇到）。
+// 浏览器的下载项没有用户手势字段。只接管能与页面的真实链接点击相匹配的下载。
+const downloadClicks = new Map();
+const CLICK_WINDOW = 10_000;
+
+function httpDownloadURL(value) {
+  try {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return null;
+    url.hash = "";
+    return url.href;
+  } catch (_) { return null; }
+}
+
+function rememberDownloadClick(msg, sender) {
+  const now = Date.now();
+  const url = httpDownloadURL(msg.url);
+  const page = httpDownloadURL(sender.url);
+  if (!sender.tab || !url || !page || !Number.isFinite(msg.time) || msg.time > now || now - msg.time > CLICK_WINDOW) return;
+  for (const [key, click] of downloadClicks) if (now - click.time > CLICK_WINDOW) downloadClicks.delete(key);
+  downloadClicks.set(JSON.stringify([url, page, sender.tab.incognito]), { url, page, incognito: sender.tab.incognito, time: msg.time });
+}
+
+function consumeDownloadClick(item) {
+  const url = httpDownloadURL(item.url); // 跳转下载匹配用户点击的原始链接
+  const referrer = httpDownloadURL(item.referrer);
+  const start = Date.parse(item.startTime);
+  const now = Date.now();
+  if (!url || !referrer || !Number.isFinite(start) || item.byExtensionId) return false;
+  const clicks = [...downloadClicks].reverse();
+  for (const [key, click] of clicks) {
+    if (now - click.time > CLICK_WINDOW) {
+      downloadClicks.delete(key);
+      continue;
+    }
+    if (click.time <= start && click.url === url && click.incognito === item.incognito &&
+        (click.page === referrer || new URL(click.page).origin + "/" === referrer)) {
+      downloadClicks.delete(key);
+      return true;
+    }
+  }
+  return false;
+}
+
 // 同一链接 2 分钟内只接一次，第二次交给浏览器自己下，任何来源都不会再循环。
 const recentTakeovers = new Map();
 const REPEAT_WINDOW = 2 * 60 * 1000;
-function isUserDownload(item, ownId) {
-  if (item.byExtensionId && item.byExtensionId !== ownId) return false;
-  return !/^(chrome|edge)-extension:/i.test(item.referrer || "");
-}
 function firstTakeover(url, now) {
   for (const [key, time] of recentTakeovers) if (now - time > REPEAT_WINDOW) recentTakeovers.delete(key);
   if (recentTakeovers.has(url)) return false;
@@ -527,7 +564,8 @@ async function watchHandOver(url, downloadId) {
 chrome.downloads.onCreated.addListener(async (item) => {
   const url = item.finalUrl || item.url;
   if (handedBack.delete(url) || handedBack.delete(item.url)) return;
-  if (!/^https?:/i.test(url) || !worthTakingOver(item) || !isUserDownload(item, chrome.runtime.id) || !(await enabled())) return;
+  if (!httpDownloadURL(url) || item.byExtensionId || !worthTakingOver(item) || !(await enabled())) return;
+  if (!consumeDownloadClick(item)) return;
   if (!firstTakeover(url, Date.now())) return;
   const knownSize = item.totalBytes > 0 ? item.totalBytes : (item.fileSize > 0 ? item.fileSize : undefined);
   const name = item.filename ? item.filename.split(/[\\/]/).pop() : undefined;
@@ -559,24 +597,16 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
 // 弹出面板发来的请求
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  if (msg.type === "downloadLinkClick") {
+    rememberDownloadClick(msg, _sender);
+    return;
+  }
+  if (msg.type === "startWeChatHandoff" || msg.type === "continueWeChatHandoff") {
+    return handleWeChatHandoff(msg, _sender, reply);
+  }
   if (msg.type === "downloadWeChat") {
-    (async () => {
-      const tab = await chrome.tabs.get(msg.tabId);
-      if (new URL(tab.url).origin !== "https://yuanbao.tencent.com") return { ok: false };
-      const result = await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: "MAIN", args: [msg.share], func: async (share) => {
-        const response = await fetch("/api/weixin/get_parse_result", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "video_channel_url", url: share, scene: 1 }) });
-        if (response.status === 401) return { login: true };
-        if (!response.ok) return {};
-        const result = await response.json();
-        const d = result?.data || {};
-        const rawTitle = [d.title, d.desc, d.description, d.feed_desc, d.nickname].find((x) => typeof x === "string" && x.trim()) || "";
-        return { playable: d.playable_url, title: rawTitle.trim() };
-      }});
-      const parsed = result?.[0]?.result;
-      if (!parsed?.playable) return { ok: false, login: !!parsed?.login };
-      const title = parsed.title || (typeof msg.hintTitle === "string" ? msg.hintTitle.trim() : "") || "";
-      return await extensionBatchRequest("wechat", { share: msg.share, playable: parsed.playable, title });
-    })().then(reply).catch(() => reply({ ok: false }));
+    if (_sender.url !== chrome.runtime.getURL("popup.html")) return false;
+    manualWeChatDownload(msg).then(reply, () => reply({ ok: false }));
     return true;
   }
   if (msg.type === "downloadPage") {

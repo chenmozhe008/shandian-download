@@ -33,11 +33,29 @@ final class ClipboardWatcher {
         let links = store.newClipboardLinks(in: text).filter(LinkKind.worthPopup)
         guard !links.isEmpty else { return }
         store.markSeen(links)
-        show(links)
+        if links.contains(where: { LinkKind.xStatusID($0) != nil }) {
+            Task { [weak self] in
+                var verified: [String] = []
+                for link in links {
+                    if let tweetID = LinkKind.xStatusID(link),
+                       await VideoSiteRunner.probeXTweet(id: tweetID)?.hasVideo == false {
+                        continue
+                    }
+                    verified.append(link)
+                }
+                guard !verified.isEmpty, !NSApp.isActive else { return }
+                self?.show(verified)
+            }
+        } else {
+            show(links)
+        }
     }
 
     private func show(_ links: [String]) {
         close()
+        if links.count == 1, LinkKind.of(links[0]) == .videoSite {
+            VideoSiteRunner.prefetchSubtitles(for: links[0])
+        }
         let view = ClipboardPopup(links: links,
                                   onAccept: { [weak self] in self?.close(); self?.store?.addFromPopup(links) },
                                   onIgnore: { [weak self] in self?.close() })
@@ -79,32 +97,38 @@ private struct ClipboardPopup: View {
         let kind = LinkKind.of(first)
         let hasBaiduShare = links.contains { LinkKind.baiduShareURL($0) != nil }
         let isWeChatShare = LinkKind.isWeChatChannelShare(first)
+        let isXVideo = LinkKind.xStatusID(first) != nil
         HStack(alignment: .top, spacing: 12) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 52, height: 52)
             VStack(alignment: .leading, spacing: 4) {
                 Text(links.count > 1 ? String(localized: "剪贴板中有 \(links.count) 个链接") :
                        hasBaiduShare ? L("检测到百度网盘分享链接") :
-                       isWeChatShare ? L("检测到视频号链接") : L("检测到下载链接"))
+                       isWeChatShare ? L("检测到视频号链接") :
+                       isXVideo ? L("检测到 X 视频") : L("检测到下载链接"))
                     .font(.system(size: 15, weight: .semibold))
-                if !hasBaiduShare {
-                    Text(PrettyTitle.clean(DownloadStore.displayName(first)))
-                        .font(.system(size: 14)).lineLimit(1).truncationMode(.middle)
+                if !hasBaiduShare && !isWeChatShare {
+                    let rawName = DownloadStore.displayName(first)
+                    let displayText = (kind == .magnet || kind == .torrentFile) ? PrettyTitle.clean(rawName) : rawName
+                    Text(displayText)
+                        .font(.system(size: 14)).lineLimit(1)
+                        .truncationMode(kind == .videoSite ? .tail : .middle)
                 }
                 if hasBaiduShare {
                     Text(L("可用闪电下载，或打开百度网盘分享页"))
                         .font(.system(size: 12.5)).foregroundStyle(.secondary)
                 } else if isWeChatShare {
-                    Text("需要登录腾讯元宝，并通过浏览器扩展下载")
+                    Text("直接解析下载")
                         .font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(1)
                 } else if let kind {
-                    Text("\(kind.label)　存到「\(Folders.displayName(Folders.directory(for: kind)))」")
+                    let sourceLabel = kind == .videoSite ? VideoSiteRunner.siteName(first) : kind.label
+                    Text("\(sourceLabel)　存到「\(Folders.displayName(Folders.directory(for: kind)))」")
                         .font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 HStack(spacing: 8) {
                     // 浮窗不是活动窗口，系统按钮会变灰；自己画琥珀色，始终醒目
                     Button(action: onAccept) {
                         Text(hasBaiduShare ? L("查看下载方式") :
-                             isWeChatShare ? L("查看方法") : links.count > 1 ? L("全部下载") : L("下载"))
+                             isWeChatShare ? L("下载视频号") : links.count > 1 ? L("全部下载") : L("下载"))
                             .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
                             .frame(minWidth: 72).padding(.horizontal, 12).frame(height: 30)
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.tint))

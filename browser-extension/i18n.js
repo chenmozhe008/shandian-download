@@ -158,7 +158,12 @@ const SHANDIAN_EN = {
   "全选": "Select All",
   "下载所选": "Download Selected",
   "接管浏览器下载": "Take Over Browser Downloads",
-  "网页上点下载时交给闪电全能下载": "Send downloads you start on web pages to Shandian"
+  "网页上点下载时交给闪电全能下载": "Send downloads you start on web pages to Shandian",
+  "请登录腾讯元宝，然后继续下载这个视频。": "Sign in to Tencent Yuanbao, then continue this download.",
+  "继续下载视频号": "Continue WeChat Channels Download",
+  "正在通过腾讯元宝解析视频号…": "Resolving the WeChat Channels video through Tencent Yuanbao…",
+  "腾讯元宝暂时未能解析此视频，可继续下载重试。": "Tencent Yuanbao couldn't resolve this video. Continue the download to retry.",
+  "请求已过期，请回到闪电重新点击下载。": "This request has expired. Return to Shandian and click Download again."
 };
 
 function T(text, values) {
