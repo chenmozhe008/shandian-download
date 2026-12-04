@@ -314,7 +314,7 @@ private struct Banners: View {
                     hasBaiduShare ? L("检测到百度网盘分享链接") :
                     isWeChatShare ? L("检测到视频号分享链接") : L("剪贴板中有链接：") + DownloadStore.displayName(first)
                 let action = hasBaiduShare ? L("查看下载方式") :
-                    links.count == 1 && isWeChatShare ? L("查看方法") : L("下载")
+                    links.count == 1 && isWeChatShare ? L("下载视频号") : L("下载")
                 bar(icon: "doc.on.clipboard", text: text, tint: Theme.tint) {
                     Button(action) { store.acceptClipboard() }.buttonStyle(.borderedProminent).tint(Theme.tint).controlSize(.small)
                     Button("忽略") { store.clipboardLinks = nil }.buttonStyle(.plain).foregroundStyle(Theme.sub).font(.system(size: 12))
@@ -836,7 +836,7 @@ struct TaskRow: View {
 
     private var sizeText: String {
         if item.total == 0 {
-            return (item.isBaidu || item.archiveProgress != nil) && item.downloaded > 0 ? item.downloaded.bytesText : ""
+            return (item.isBaidu || item.videoStage != nil || item.archiveProgress != nil) && item.downloaded > 0 ? item.downloaded.bytesText : ""
         }
         if item.thunderDiskEstimate { return String(localized: "占用约 \(item.downloaded.bytesText) / \(item.total.bytesText)") }
         if item.fromThunder, item.checking { return String(localized: "已取回 \(item.downloaded.bytesText) / \(item.total.bytesText)") }
@@ -1169,6 +1169,9 @@ private struct DoneRow: View {
                         .fixedSize()
                 }
                 HStack(spacing: 8) {
+                    if let cleanupNotice = item.cleanupNotice {
+                        Text(cleanupNotice).lineLimit(1).help(cleanupNotice)
+                    }
                     if let subtitleNotice = item.subtitleNotice {
                         Text(subtitleNotice).lineLimit(1).help(subtitleNotice)
                     }
@@ -1228,6 +1231,9 @@ private struct DoneCard: View {
                 } else {
                     Text(item.total.bytesText)
                     Text(L(item.origin))
+                    if let cleanupNotice = item.cleanupNotice {
+                        Image(systemName: "icloud").help(cleanupNotice).accessibilityLabel(cleanupNotice)
+                    }
                     if let subtitleNotice = item.subtitleNotice {
                         Image(systemName: "captions.bubble").help(subtitleNotice).accessibilityLabel(subtitleNotice)
                     }
@@ -1375,6 +1381,7 @@ private struct NewDownloadSheet: View {
     var body: some View {
         let links = LinkKind.pastedLinks(from: store.newLinksText)
         let hasBaiduShare = links.contains { LinkKind.baiduShareURL($0) != nil }
+        let singleWeChat = links.count == 1 && links.first.map(LinkKind.isWeChatChannelShare) == true
         VStack(alignment: .leading, spacing: 14) {
             Text("新建下载").font(.system(size: 15, weight: .semibold))
             TextEditor(text: $store.newLinksText)
@@ -1394,12 +1401,13 @@ private struct NewDownloadSheet: View {
                     ForEach(links.prefix(5), id: \.self) { l in
                         let kind = LinkKind.of(l)
                         let baiduShare = LinkKind.baiduShareURL(l) != nil
+                        let weChatShare = LinkKind.isWeChatChannelShare(l)
                         HStack(spacing: 8) {
-                            Text(baiduShare ? L("网盘分享") : label(kind)).font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.sub).frame(width: 64, alignment: .leading)
+                            Text(baiduShare ? L("网盘分享") : weChatShare ? L("微信视频号") : label(kind)).font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.sub).frame(width: 64, alignment: .leading)
                             Text(baiduShare ? L("百度网盘分享文件") : DownloadStore.displayName(l)).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
                             Spacer()
                             if !baiduShare {
-                                Text("存到 " + folderName(kind)).font(.system(size: 11)).foregroundStyle(Theme.sub)
+                                Text("存到 " + folderName(weChatShare ? .videoSite : kind)).font(.system(size: 11)).foregroundStyle(Theme.sub)
                             }
                         }
                     }
@@ -1410,7 +1418,7 @@ private struct NewDownloadSheet: View {
                 Spacer()
                 Button("取消") { store.showNewSheet = false }.keyboardShortcut(.cancelAction)
                 // 开着确认框时下一步是确认框（选位置、种子文件、视频画质）
-                Button(NewTaskPanels.ask || hasBaiduShare ? L("下一步") : links.count > 1 ? String(localized: "下载 \(links.count) 项") : L("下载")) { store.submitNewSheet() }
+                Button(singleWeChat ? L("下载视频号") : NewTaskPanels.ask || hasBaiduShare ? L("下一步") : links.count > 1 ? String(localized: "下载 \(links.count) 项") : L("下载")) { store.submitNewSheet() }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(Theme.tint)
                     .disabled(links.isEmpty)
             }

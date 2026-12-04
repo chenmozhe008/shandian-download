@@ -16,6 +16,12 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext(fragment, context);
+
+const page = 'https://example.com/downloads';
+const recordClick = (url, from = page, time = Date.now()) =>
+  context.rememberDownloadClick({ url, time }, { url: from, tab: { incognito: false } });
+const download = (properties, referrer = page, time = Date.now()) =>
+  listener({ incognito: false, referrer, startTime: new Date(time).toISOString(), ...properties });
 const wallpaper = { id: 1, url: 'https://cdn.example/img/MzA1Njk5NTc0MjYwNjk1MTE1MDMxNTI4Nw==', mime: '', totalBytes: 0 };
 (async () => {
   // 别的扩展在后台发起、并反复重试同一个下载：一次都不接
@@ -24,19 +30,36 @@ const wallpaper = { id: 1, url: 'https://cdn.example/img/MzA1Njk5NTc0MjYwNjk1MTE
   // 扩展页面里触发的下载也不接
   await listener({ ...wallpaper, referrer: 'chrome-extension://infinity/newtab.html' });
   assert.equal(sent, 0);
-  // 网页上的同一个链接被反复创建：2 分钟内只接第一次，之后交给浏览器自己下
-  for (let i = 0; i < 30; i++) await listener({ ...wallpaper, referrer: 'https://example.com/' });
+  const installer = { id: 6, url: 'https://files.example/installer.dmg', totalBytes: 50e6 };
+  await download(installer);
+  recordClick(installer.url);
+  await download(installer, page, Date.now() - 1000);
+  await download(installer, 'https://unrelated.example/');
+  assert.equal(sent, 0);
+  assert.equal(cancelled, 0);
+  await download(installer);
+  assert.equal(context.consumeDownloadClick({ ...installer, incognito: false, referrer: page, startTime: new Date().toISOString() }), false);
   assert.equal(sent, 1);
   assert.equal(cancelled, 1);
-  // 用户正常点的另一个下载照常接
-  await listener({ id: 2, url: 'https://example.com/file.zip', mime: 'application/zip', totalBytes: 50e6, referrer: 'https://example.com/' });
+  // 同一个链接两分钟内只接一次。
+  for (let i = 0; i < 3; i++) {
+    recordClick(wallpaper.url);
+    await download(wallpaper);
+  }
   assert.equal(sent, 2);
+  // 用户正常点的另一个下载照常接
+  recordClick('https://example.com/get?id=2#file');
+  await download({ id: 2, url: 'https://example.com/get?id=2', finalUrl: 'https://cdn.example/file.zip', mime: 'application/zip', totalBytes: 50e6 }, 'https://example.com/');
+  assert.equal(sent, 3);
   // 种子文件只有几十 KB 也要接（点种子弹出 App），按地址、文件名或类型认
-  await listener({ id: 3, url: 'https://bt.example/get?id=1', filename: 'Sintel.torrent', mime: '', totalBytes: 40e3, referrer: 'https://bt.example/' });
-  await listener({ id: 4, url: 'https://bt.example/a.torrent', mime: 'application/x-bittorrent', totalBytes: 30e3, referrer: 'https://bt.example/' });
-  assert.equal(sent, 4);
+  recordClick('https://bt.example/get?id=1');
+  await download({ id: 3, url: 'https://bt.example/get?id=1', filename: 'Sintel.torrent', mime: '', totalBytes: 40e3 });
+  recordClick('https://bt.example/a.torrent');
+  await download({ id: 4, url: 'https://bt.example/a.torrent', mime: 'application/x-bittorrent', totalBytes: 30e3 });
+  assert.equal(sent, 5);
   // 其他小文件照旧不接
-  await listener({ id: 5, url: 'https://example.com/readme.pdf', mime: 'application/pdf', totalBytes: 40e3, referrer: 'https://example.com/' });
-  assert.equal(sent, 4);
-  console.log('接管测试通过：别的扩展发起的不接，同一链接 2 分钟内只接一次，种子文件不论大小都接');
+  recordClick('https://example.com/readme.pdf');
+  await download({ id: 5, url: 'https://example.com/readme.pdf', mime: 'application/pdf', totalBytes: 40e3 });
+  assert.equal(sent, 5);
+  console.log('接管测试通过：自动下载留给浏览器，点击重定向、种子、重复下载和小文件按规则处理');
 })().catch(e => { console.error(e); process.exitCode = 1; });

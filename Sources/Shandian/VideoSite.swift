@@ -217,6 +217,89 @@ final class VideoSiteRunner: @unchecked Sendable {
         return host == "youtube.com" || host.hasSuffix(".youtube.com") || host == "youtu.be"
     }
 
+    struct XTweetProbe: Equatable, Sendable {
+        let hasVideo: Bool
+        let displayTitle: String?
+    }
+
+    private static let xTitleLock = NSLock()
+    nonisolated(unsafe) private static var xTitleCache: [String: String] = [:]
+
+    static func cachedXTitle(for id: String) -> String? {
+        xTitleLock.withLock { xTitleCache[id] }
+    }
+
+    static func cacheXTitle(_ title: String, for id: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        xTitleLock.withLock {
+            if xTitleCache.count > 100 { xTitleCache.removeAll() }
+            xTitleCache[id] = trimmed
+        }
+    }
+
+    /// 轻量探测 X 帖子是否真的包含视频或动图，同时顺手提取作者和正文作为可读标题。
+    static func probeXTweet(id: String) async -> XTweetProbe? {
+        guard let url = URL(string: "https://cdn.syndication.twimg.com/tweet-result?id=\(id)&token=a") else { return nil }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 3
+        cfg.timeoutIntervalForResource = 4
+        cfg.connectionProxyDictionary = LocalProxy.sessionDictionary
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (data, resp) = try? await session.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let probe = xTweetProbe(from: data) else { return nil }
+        if let title = probe.displayTitle { cacheXTitle(title, for: id) }
+        return probe
+    }
+
+    static func xTweetHasVideo(id: String) async -> Bool? {
+        await probeXTweet(id: id)?.hasVideo
+    }
+
+    static func xTweetProbe(from data: Data) -> XTweetProbe? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (obj["__typename"] as? String) == "Tweet" else { return nil }
+        func tweetHasMediaVideo(_ dict: [String: Any]) -> Bool {
+            if dict["video"] != nil { return true }
+            if let details = dict["mediaDetails"] as? [[String: Any]],
+               details.contains(where: { ["video", "animated_gif"].contains(($0["type"] as? String)?.lowercased() ?? "") }) {
+                return true
+            }
+            return false
+        }
+        let hasVideo = tweetHasMediaVideo(obj)
+            || ((obj["quoted_tweet"] as? [String: Any]).map(tweetHasMediaVideo) ?? false)
+
+        let user = obj["user"] as? [String: Any]
+        let rawName = (user?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawHandle = (user?["screen_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let author = !rawName.isEmpty ? rawName : (!rawHandle.isEmpty ? "@\(rawHandle)" : "")
+
+        let rawText = (obj["text"] as? String) ?? ""
+        let cleanedText = rawText
+            .replacingOccurrences(of: #"https?://t\.co/\S+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let displayTitle: String?
+        if !author.isEmpty && !cleanedText.isEmpty {
+            displayTitle = "\(author)：\(cleanedText)"
+        } else if !cleanedText.isEmpty {
+            displayTitle = cleanedText
+        } else if !author.isEmpty {
+            displayTitle = "X 视频 · \(author)"
+        } else {
+            displayTitle = nil
+        }
+        return XTweetProbe(hasVideo: hasVideo, displayTitle: displayTitle)
+    }
+
+    static func xTweetJSONHasVideo(_ data: Data) -> Bool? {
+        xTweetProbe(from: data)?.hasVideo
+    }
+
     /// 优先选与原声自动字幕同语种的人工轨，纯机翻轨不参与选择。
     static func youtubeSubtitleArguments(metadata data: Data) -> [String] {
         guard let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
@@ -254,7 +337,106 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
     }
 
+    /// 判断该视频站是否可能提供可下载的外挂字幕轨；已知无字幕轨的站点直接 0ms 跳过，不再拉起 yt-dlp。
+    static func mayHaveDownloadableSubtitles(_ rawURL: String) -> Bool {
+        guard let url = URL(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let host = url.host?.lowercased() else { return false }
+        if ["m3u8", "mpd"].contains(url.pathExtension.lowercased()) { return false }
+        let noSubtitleHosts = [
+            "x.com", "twitter.com", "douyin.com", "xiaohongshu.com", "xhslink.com",
+            "kuaishou.com", "weibo.com", "ixigua.com", "movie.douban.com",
+            "xinpianchang.com", "facebook.com", "fb.watch", "instagram.com"
+        ]
+        if noSubtitleHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return false }
+        return true
+    }
+
+    static func youtubeVideoID(_ rawURL: String) -> String? {
+        guard let url = URL(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let host = url.host?.lowercased() else { return nil }
+        let validID: (String) -> String? = { candidate in
+            candidate.range(of: #"^[A-Za-z0-9_-]{11}$"#, options: .regularExpression) != nil ? candidate : nil
+        }
+        if host == "youtu.be" {
+            return url.path.split(separator: "/").first.flatMap { validID(String($0)) }
+        }
+        guard host == "youtube.com" || host.hasSuffix(".youtube.com") else { return nil }
+        if let v = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "v" })?.value,
+           let id = validID(v) {
+            return id
+        }
+        let segs = url.path.split(separator: "/").map(String.init)
+        if segs.count >= 2, ["shorts", "live", "embed"].contains(segs[0].lowercased()) {
+            return validID(segs[1])
+        }
+        return nil
+    }
+
+    static func youtubeHTMLHasCaptionTracks(_ html: String) -> Bool? {
+        guard html.contains("ytInitialPlayerResponse") else { return nil }
+        if html.contains("\"captionTracks\":[{") { return true }
+        if html.contains("\"playabilityStatus\":{\"status\":\"OK\"") { return false }
+        return nil
+    }
+
+    private static func checkYouTubeSubtitlesFast(videoID: String) async -> Bool? {
+        guard let url = URL(string: "https://www.youtube.com/watch?v=\(videoID)&hl=en") else { return nil }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 4
+        cfg.timeoutIntervalForResource = 5
+        cfg.connectionProxyDictionary = LocalProxy.sessionDictionary
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+        req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { return nil }
+        return youtubeHTMLHasCaptionTracks(html)
+    }
+
+    private actor SubtitleProbeCache {
+        static let shared = SubtitleProbeCache()
+        private var cached: [String: (value: Bool, expiresAt: Date)] = [:]
+        private var inFlight: [String: Task<Bool?, Never>] = [:]
+
+        func resolve(url: String, probe: @escaping @Sendable () async -> Bool?) async -> Bool? {
+            let now = Date()
+            if let hit = cached[url], hit.expiresAt > now { return hit.value }
+            if let existing = inFlight[url] { return await existing.value }
+            let task = Task { await probe() }
+            inFlight[url] = task
+            let value = await task.value
+            inFlight[url] = nil
+            if let value {
+                if cached.count > 64 { cached.removeAll() }
+                cached[url] = (value, Date().addingTimeInterval(300))
+            }
+            return value
+        }
+    }
+
+    /// 剪贴板浮窗出现时提前在后台预检字幕，用户点击「下载」打开新建任务框时直接命中缓存（0ms）。
+    static func prefetchSubtitles(for url: String, headers: [String: String] = [:]) {
+        guard mayHaveDownloadableSubtitles(url) else { return }
+        Task.detached(priority: .utility) {
+            _ = await VideoSiteRunner().checkSubtitles(for: url, headers: headers)
+        }
+    }
+
     func checkSubtitles(for url: String, headers: [String: String]) async -> Bool? {
+        guard Self.mayHaveDownloadableSubtitles(url) else { return false }
+        return await SubtitleProbeCache.shared.resolve(url: url) {
+            if let videoID = Self.youtubeVideoID(url),
+               let fast = await Self.checkYouTubeSubtitlesFast(videoID: videoID) {
+                return fast
+            }
+            return await self.checkSubtitlesWithYtDlp(for: url, headers: headers)
+        }
+    }
+
+    private func checkSubtitlesWithYtDlp(for url: String, headers: [String: String]) async -> Bool? {
         guard let bin = downloader() else { return nil }
         let job = VideoJob(url: url, title: url, site: Self.siteName(url))
         lock.withLock { transfers[job.id] = Transfer() }
@@ -267,11 +449,14 @@ final class VideoSiteRunner: @unchecked Sendable {
                     let youtube = Self.isYouTube(url)
                     let proxy = youtube ? LocalProxy.youtubeYtdlpArguments() : LocalProxy.ytdlpArguments(for: url)
                     let timeout = DispatchWorkItem { self.cancel(job.id) }
-                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20, execute: timeout)
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10, execute: timeout)
                     defer { timeout.cancel() }
+                    var extra = ["--ignore-config", "--no-playlist", "--simulate", "--socket-timeout", "5"]
+                    if youtube {
+                        extra += ["--extractor-args", "youtube:skip=hls,dash,translated_subs;player_skip=js"]
+                    }
                     let args = Self.requestArguments(for: url, headers: headers, cookies: cookies) + proxy
-                        + ["--ignore-config", "--simulate", "--socket-timeout", "8", "--dump-json",
-                           "--write-auto-subs", "--sub-langs", "__none__", "--", url]
+                        + extra + ["--dump-json", "--write-auto-subs", "--sub-langs", "__none__", "--", url]
                     let result = try? self.run(bin, args, id: job.id, state: JobState(job), output: nil)
                     let available = result.flatMap { $0.code == 0 ? Self.hasDownloadableSubtitles(metadata: $0.data, for: url) : nil }
                     continuation.resume(returning: available)
@@ -387,10 +572,10 @@ final class VideoSiteRunner: @unchecked Sendable {
             "--progress", "--concurrent-fragments", "4",
             "--print", "before_dl:SDTITLE %(title)s",
             "--print", "before_dl:SDFMT %(format_id)s",
-            "--print", "before_dl:SDSIZE %(filesize,filesize_approx)s",
+            "--print", "before_dl:SDSIZE %(filesize)s %(requested_formats.0.filesize)s %(requested_formats.1.filesize)s",
             "--print", "before_dl:SDTHUMB %(thumbnail)s",
             "--print", "after_move:SDFILE %(filepath)s",
-            "--progress-template", "download:SDPROG %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.status)s",
+            "--progress-template", "download:SDPROG %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.fragment_index)s %(progress.fragment_count)s %(progress.status)s",
         ]
         let result = try run(bin, progress + args, id: id, state: state, output: { line in
             if let job = state.apply(line) { update(job) }
@@ -662,7 +847,7 @@ final class JobState: @unchecked Sendable {
     private var currentTotal: Int64 = 0
     private var parts = 1          // 视频+音频分开下时是 2
     private var finishedParts = 0
-    private var knownTotal: Int64 = 0  // 开下前 yt-dlp 给的整体大小（估算），有它总大小就不会中途变大、进度条不往回跳
+    private var partSizes: [Int64] = []
     private var maxProgress: Double = 0
     // 速度按最近 3 秒实际下到的字节自己算：yt-dlp 每个新分块都从头估，开头几个包能报出 200 MB/s（10-29 实测）
     private var samples: [(Date, Int64)] = []
@@ -678,27 +863,57 @@ final class JobState: @unchecked Sendable {
             if line.hasPrefix("SDTITLE ") { job.title = String(line.dropFirst(8)) }
             else if line.hasPrefix("SDTHUMB ") { let t = String(line.dropFirst(8)); job.thumbnailURL = t == "NA" ? nil : t }
             else if line.hasPrefix("SDFILE ") { job.filePath = String(line.dropFirst(7)) }
-            else if line.hasPrefix("SDFMT ") { parts = line.dropFirst(6).split(separator: "+").count }
-            else if line.hasPrefix("SDSIZE ") { knownTotal = Int64(Double(line.dropFirst(7)) ?? 0); job.total = max(job.total, knownTotal) }
+            else if line.hasPrefix("SDFMT ") {
+                resetMediaProgress()
+                parts = max(1, line.dropFirst(6).split(separator: "+").count)
+            }
+            else if line.hasPrefix("SDSIZE ") {
+                let sizes = line.dropFirst(7).split(separator: " ").map(Self.byteCount)
+                partSizes = parts == 1 ? Array(sizes.prefix(1)) : Array(sizes.dropFirst().prefix(parts))
+                job.total = partSizes.count == parts && partSizes.allSatisfy { $0 > 0 } ? partSizes.reduce(0, +) : 0
+            }
             else if line.hasPrefix("SDPROG ") {
-                let f = line.split(separator: " ").map(String.init)
-                guard f.count >= 6 else { return nil }
-                let done = Int64(Double(f[1]) ?? 0)
-                let total = Int64(Double(f[2]) ?? Double(f[3]) ?? 0)
-                if f[5] == "finished" { finishedBytes += max(total, done); currentTotal = 0; finishedParts += 1 }
-                else { currentTotal = total }
-                job.downloaded = finishedBytes + (f[5] == "finished" ? 0 : done)
-                job.total = max(knownTotal, finishedBytes + currentTotal, job.total)
-                // 分段单调进度：YouTube 视频+音频分两段且 HLS 总大小估算会波动；
-                // 视频段占 0–90%、音频段占 90–99%、合并后 100%，并做单调递增保护，杜绝进度条往回缩。
+                let fields = line.split(separator: " ")
+                guard fields.count == 6, finishedParts < parts,
+                      fields[5] == "downloading" || fields[5] == "finished" else { return nil }
+                let done = Self.byteCount(fields[1])
+                let reportedTotal = Self.byteCount(fields[2])
+                let finished = fields[5] == "finished"
+                if finished {
+                    finishedBytes += done > 0 ? done : reportedTotal
+                    currentTotal = 0
+                    finishedParts += 1
+                } else if reportedTotal > 0 {
+                    currentTotal = reportedTotal
+                }
+                job.downloaded = finishedBytes + (finished ? 0 : done)
+                let pending = partSizes.dropFirst(finishedParts).dropFirst()
+                let partTotal = currentTotal > 0 ? currentTotal : partSizes.dropFirst(finishedParts).first ?? 0
+                if finishedParts == parts {
+                    job.total = finishedBytes
+                } else if partTotal > 0, (finished || partTotal >= done),
+                          pending.count == parts - finishedParts - 1, pending.allSatisfy({ $0 > 0 }) {
+                    job.total = finishedBytes + partTotal + pending.reduce(0, +)
+                } else {
+                    job.total = 0
+                }
+                // 分片按已完成片数显示进度，字节总量只使用明确的大小。
+                let fragmentCount = Self.byteCount(fields[4])
+                let partProgress: Double
+                if finished {
+                    partProgress = 0
+                } else if partTotal > 0 {
+                    partProgress = min(1, Double(done) / Double(partTotal))
+                } else {
+                    partProgress = fragmentCount > 0 ? min(1, Double(Self.byteCount(fields[3])) / Double(fragmentCount)) : 0
+                }
                 let rawProgress: Double
                 if finishedParts >= parts {
                     rawProgress = 0.99
                 } else if parts > 1 {
-                    let partFrac = currentTotal > 0 ? min(1, max(0, Double(done) / Double(currentTotal))) : 0
-                    rawProgress = finishedParts == 0 ? (partFrac * 0.90) : (0.90 + partFrac * 0.09)
+                    rawProgress = finishedParts == 0 ? partProgress * 0.90 : 0.90 + partProgress * 0.09
                 } else {
-                    rawProgress = job.total > 0 ? min(0.99, max(0, Double(job.downloaded) / Double(job.total))) : 0
+                    rawProgress = min(0.99, partProgress)
                 }
                 maxProgress = max(maxProgress, rawProgress)
                 job.progress = maxProgress
@@ -718,6 +933,28 @@ final class JobState: @unchecked Sendable {
             } else { return nil }
             return job
         }
+    }
+
+    private static func byteCount(_ field: Substring) -> Int64 {
+        guard let value = Double(field), value > 0, value < Double(Int64.max / 4) else { return 0 }
+        let count = Int64(value)
+        return count
+    }
+
+    private func resetMediaProgress() {
+        samples.removeAll(keepingCapacity: true)
+        finishedBytes = 0
+        finishedParts = 0
+        currentTotal = 0
+        partSizes = []
+        maxProgress = 0
+        job.downloaded = 0
+        job.total = 0
+        job.speed = 0
+        job.progress = nil
+        job.filePath = nil
+        job.stage = .preparing
+        lastEmit = .distantPast
     }
 
     func recordDiagnostic(_ line: String) {
@@ -741,10 +978,8 @@ final class JobState: @unchecked Sendable {
         lock.withLock {
             lastError = nil
             challengeFailed = false
-            samples.removeAll(keepingCapacity: true)
-            finishedBytes = 0
-            finishedParts = 0
-            currentTotal = 0
+            parts = 1
+            resetMediaProgress()
         }
     }
 
@@ -761,6 +996,10 @@ final class JobState: @unchecked Sendable {
     static func readableError(_ error: String?) -> String {
         guard let error else { return L("下载失败") }
         let lower = error.lowercased()
+        if lower.contains("no video could be found") || lower.contains("no video formats found")
+            || lower.contains("there is no video") || lower.contains("no video for") {
+            return L("这条帖子没有可下载的视频")
+        }
         if lower.contains("drm") || lower.contains("widevine") || lower.contains("fairplay") {
             return L("此视频受数字版权保护，无法下载")
         }

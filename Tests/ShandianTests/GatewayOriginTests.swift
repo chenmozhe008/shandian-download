@@ -19,7 +19,7 @@ final class GatewayOriginTests: XCTestCase {
         for origin in [Gateway.edgeStoreOrigin, Gateway.chromeStoreOrigin] {
         XCTAssertTrue(Gateway.allowsExtensionRequest(origin: origin, method: "POST", path: "/extension/ping"))
         XCTAssertTrue(Gateway.allowsExtensionRequest(origin: origin, method: "POST", path: "/extension/add"))
-        for path in ["/extension/pikpak", "/extension/wechat", "/extension/batch", "/extension/known", "/extension/status", "/extension/add/extra"] {
+        for path in ["/extension/pikpak", "/extension/wechat", "/extension/wechat-handoff", "/extension/batch", "/extension/known", "/extension/status", "/extension/add/extra"] {
             XCTAssertFalse(Gateway.allowsExtensionRequest(origin: origin, method: "POST", path: path))
         }
         XCTAssertFalse(Gateway.allowsExtensionRequest(origin: origin, method: "GET", path: "/extension/add"))

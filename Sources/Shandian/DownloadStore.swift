@@ -37,6 +37,7 @@ struct Item: Identifiable, Equatable {
     var fromThunder = false
     var fileGone = false        // 下完后文件被用户在访达里删了或移走（硬盘没插不算）
     var avgSpeed: Int64 = 0     // 平滑后的速度，算剩余时间用；瞬时速度跳得厉害，行内和顶部估算会对不上
+    var cleanupNotice: String?
     var subtitleNotice: String?
     var videoStage: VideoJob.Stage?  // 视频站任务下载中处在哪一步
     var waitingLastPiece = false // 离完成只差一点、速度归零在干等（末块常和没选中的小文件共用，或源很慢）
@@ -100,6 +101,7 @@ final class DownloadStore: ObservableObject {
         didSet {
             noticeTimer?.cancel()
             guard notice != nil else { return }
+            if noticeAction?.forText == notice, noticeAction?.keepVisible == true { return }
             let seconds = Self.noticeNeedsAttention(notice ?? "") ? 20 : (noticeAction?.forText == notice ? 15 : 9)
             noticeTimer = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
@@ -117,6 +119,7 @@ final class DownloadStore: ObservableObject {
         var title: String
         var forText: String
         var run: () -> Void
+        var keepVisible = false
     }
     @Published var noticeAction: NoticeAction?
     private var noticeTimer: Task<Void, Never>?
@@ -247,6 +250,8 @@ final class DownloadStore: ObservableObject {
     var openMainWindow: (() -> Void)?
     private var watcher: ClipboardWatcher?
     private var gateway: Gateway?
+    private let weChatHandoff = WeChatHandoff()
+    private var weChatParsingShares = Set<String>()
     private let host = EngineHost()
     private let videoRunner = VideoSiteRunner()
     private var weChatTasks: [UUID: Task<Void, Never>] = [:]
@@ -1279,7 +1284,7 @@ final class DownloadStore: ObservableObject {
 
     /// shandian://add 带 confirm=0：不弹确认框，按默认规则直接下
     func startWithoutAsking(_ links: [String]) {
-        let downloads = handleFeishuDocuments(in: handleBaiduShares(in: links))
+        let downloads = handleFeishuDocuments(in: handleBaiduShares(in: handleWeChatShares(in: links)))
         if deferUntilEngineReady(downloads, then: { [weak self] in self?.startWithoutAsking(downloads) }) { return }
         downloads.forEach { start(link: $0, showWindow: false) }
     }
@@ -1399,17 +1404,11 @@ final class DownloadStore: ObservableObject {
 
     /// 所有入口都走这里：去掉已在列表里的，再弹新建任务确认框（关掉询问时直接下载）
     func request(_ links: [String], headers: [String: String] = [:], name: String? = nil, forceVideo: Bool = false, knownSize: Int64? = nil) {
-        let weChatLinks = links.filter(LinkKind.isWeChatChannelShare)
-        if let share = weChatLinks.first {
-            seenClipboard.insert(share)
-            WeChatGuide.present(share: share)
-        }
-        let otherLinks = handleFeishuDocuments(in: handleBaiduShares(in: links.filter { !LinkKind.isWeChatChannelShare($0) }))
+        let otherLinks = handleFeishuDocuments(in: handleBaiduShares(in: handleWeChatShares(in: links)))
         guard !otherLinks.isEmpty else { return }
         if deferUntilEngineReady(otherLinks, forceVideo: forceVideo, then: { [weak self] in
             self?.request(otherLinks, headers: headers, name: name, forceVideo: forceVideo, knownSize: knownSize)
         }) { return }
-        if weChatLinks.count > 1 { notice = L("视频号链接请逐个通过浏览器扩展下载") }
         // 百度网盘单文件直链续传：若已有同名（且大小匹配）的未完成百度直链任务且已下部分分段，后台自动换链继续下，保留已下载分段
         if otherLinks.count == 1, let baiduLink = otherLinks.first,
            refreshExpiredBaiduDirectTaskIfMatched(link: baiduLink, headers: headers, name: name, knownSize: knownSize) {
@@ -1493,6 +1492,7 @@ final class DownloadStore: ObservableObject {
     /// title 同样用于收回——本地种子文件名是 `.magent_<hash>.torrent`，不能拿它当标题；
     /// originLink 也用于收回：建任务用本地种子，但原始磁力要留着给右键菜单用
     func start(link: String, headers: [String: String] = [:], name: String? = nil, dir chosen: URL? = nil, forceVideo: Bool = false, selectFiles chosenFiles: [Int]? = nil, carry: (downloaded: Int64, total: Int64)? = nil, title givenTitle: String? = nil, originLink: String? = nil, verifyExisting: Bool = false, replacingThunderID: String? = nil, showWindow: Bool = true, videoOptions: VideoOptions? = nil, subtitleConfig: SubtitlePolishConfig = .current) {
+        if LinkKind.isWeChatChannelShare(link) { requestWeChatDownload(link); return }
         guard LinkKind.baiduShareURL(link) == nil, FeishuMedia.documentURL(link) == nil,
               let detectedKind = LinkKind.of(link) else { return }
         let kind: LinkKind = forceVideo ? .videoSite : detectedKind
@@ -2703,14 +2703,125 @@ final class DownloadStore: ObservableObject {
 
     // MARK: 视频站记录
 
+    private func handleWeChatShares(in links: [String]) -> [String] {
+        let shares = links.filter(LinkKind.isWeChatChannelShare)
+        if let share = shares.first {
+            seenClipboard.insert(share)
+            requestWeChatDownload(share)
+            if shares.count > 1 { notice = L("视频号链接请逐个下载") }
+        }
+        return links.filter { !LinkKind.isWeChatChannelShare($0) }
+    }
+
+    private func existingWeChatItem(_ share: String) -> Item? {
+        guard let job = videoJobs.first(where: {
+            $0.state != .failed && WeChatHandoff.canonicalShare($0.url) == share
+        }) else { return nil }
+        return items.first { $0.source == .video(job.id) }
+    }
+
+    private func requestWeChatDownload(_ raw: String) {
+        guard let share = WeChatHandoff.canonicalShare(raw) else {
+            notice = L("视频号分享链接无效")
+            return
+        }
+        if let existing = existingWeChatItem(share) {
+            presentActiveWindow()
+            reveal(existing: existing)
+            return
+        }
+        guard weChatParsingShares.insert(share).inserted else { return }
+        noticeAction = nil
+
+        let openLogin: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.notice = L("请登录一次腾讯元宝，之后视频号将直接静默下载")
+            YuanbaoLoginPanel.shared.present(share: share, onSuccess: { [weak self] playable, title in
+                guard let self else { return }
+                self.weChatParsingShares.remove(share)
+                self.notice = nil
+                self.noticeAction = nil
+                self.startWeChat(share: share, playable: playable, title: title)
+            }, onCancel: { [weak self] in
+                guard let self else { return }
+                self.weChatParsingShares.remove(share)
+                self.showWeChatRetry(share, message: L("登录后即可直接下载视频号"), showWindow: false)
+            })
+        }
+
+        notice = L("正在解析视频号…")
+        Task { [weak self] in
+            if !YuanbaoSession.shared.hasSession {
+                _ = await YuanbaoSession.shared.bootstrapGuestSession()
+            }
+            guard let self else { return }
+            guard YuanbaoSession.shared.hasSession else {
+                openLogin()
+                return
+            }
+            let result = await YuanbaoSession.shared.parse(share: share)
+            switch result {
+            case .parsed(let playable, let title):
+                self.weChatParsingShares.remove(share)
+                self.notice = nil
+                self.noticeAction = nil
+                self.startWeChat(share: share, playable: playable, title: title)
+            case .needsLogin:
+                YuanbaoSession.shared.clear()
+                openLogin()
+            case .failed:
+                self.weChatParsingShares.remove(share)
+                self.showWeChatRetry(share, message: L("腾讯元宝暂时未能解析此视频，可继续下载重试。"), showWindow: true)
+            }
+        }
+    }
+
+    private func weChatBrowserUnavailable(_ ticket: UUID) {
+        guard let share = weChatHandoff.abandonWaiting(ticket) else { return }
+        showWeChatRetry(share, message: L("未连接到闪电完整版扩展。请在 Edge 或 Chrome 启用或重新加载扩展。"), showWindow: true)
+    }
+
+    private func showWeChatRetry(_ share: String, message: String, showWindow: Bool) {
+        noticeAction = NoticeAction(title: L("继续下载视频号"), forText: message, run: { [weak self] in
+            self?.requestWeChatDownload(share)
+        }, keepVisible: true)
+        notice = message
+        if showWindow { presentActiveWindow() }
+    }
+
+    func claimWeChatHandoff(_ ticket: UUID) -> String? {
+        guard let share = weChatHandoff.claim(ticket) else { return nil }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(35))
+            guard let self, let expired = self.weChatHandoff.expiredParsing(ticket) else { return }
+            self.showWeChatRetry(expired, message: L("视频号解析超时，可继续下载重试。"), showWindow: true)
+        }
+        return share
+    }
+
+    func retryWeChatHandoff(_ ticket: UUID, needsLogin: Bool) -> Bool {
+        guard let share = weChatHandoff.allowRetry(ticket) else { return false }
+        let message = needsLogin
+            ? L("请登录腾讯元宝，再点击「继续下载视频号」。")
+            : L("腾讯元宝暂时未能解析此视频，可继续下载重试。")
+        showWeChatRetry(share, message: message, showWindow: false)
+        return true
+    }
+
+    func acceptWeChatHandoff(_ ticket: UUID, share: String, playable: String, title: String) -> Bool {
+        guard weChatHandoff.complete(ticket, share: share) else { return false }
+        notice = nil
+        noticeAction = nil
+        startWeChat(share: share, playable: playable, title: title)
+        return true
+    }
+
     func startWeChat(share: String, playable: String, title: String) {
-        if let existing = items.first(where: { item in
-            guard item.linkKey == Self.linkKey(share) else { return false }
-            if case .failed = item.status { return false }; return true
-        }) {
+        guard let share = WeChatHandoff.canonicalShare(share) else { return }
+        if let existing = existingWeChatItem(share) {
             reveal(existing: existing); return
         }
-        if let index = videoJobs.firstIndex(where: { $0.url == share && $0.state == .failed }) {
+        if let index = videoJobs.firstIndex(where: { $0.state == .failed && WeChatHandoff.canonicalShare($0.url) == share }) {
             videoJobs.remove(at: index)
         }
         var job = VideoJob(url: share, title: title.isEmpty ? L("微信视频号") : title, site: "微信视频号")
@@ -2721,15 +2832,33 @@ final class DownloadStore: ObservableObject {
         weChatTasks[job.id] = Task { [weak self] in
             var result = initial
             do {
-                let file = try await WeChatChannels.download(playable: playable, title: initial.title, directory: Folders.videos)
-                result.filePath = file.path; result.state = .done
+                let file = try await WeChatChannels.download(playable: playable, title: initial.title, directory: Folders.videos) { [weak self] prog in
+                    Task { @MainActor [weak self] in
+                        guard let self, let idx = self.videoJobs.firstIndex(where: { $0.id == initial.id }),
+                              self.videoJobs[idx].state == .running else { return }
+                        var live = self.videoJobs[idx]
+                        if let t = prog.title, !t.isEmpty { live.title = t }
+                        if let thumb = prog.thumbnailURL, !thumb.isEmpty { live.thumbnailURL = thumb }
+                        live.stage = .video
+                        live.downloaded = prog.downloaded
+                        live.total = prog.total
+                        live.progress = prog.total > 0 ? min(1, Double(prog.downloaded) / Double(prog.total)) : nil
+                        live.speed = prog.speed
+                        self.updateVideo(live)
+                    }
+                }
+                if let existingThumb = self?.videoJobs.first(where: { $0.id == initial.id })?.thumbnailURL {
+                    result.thumbnailURL = existingThumb
+                }
+                result.filePath = file.path; result.state = .done; result.stage = nil; result.speed = 0; result.progress = 1
                 let resolvedName = file.deletingPathExtension().lastPathComponent
                 if !resolvedName.isEmpty { result.title = resolvedName }
                 result.total = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
                 result.downloaded = result.total
             } catch {
                 result.state = .failed
-                result.error = (error as? WeChatChannels.Failure)?.localizedDescription ?? L("视频下载失败，请在浏览器扩展重新解析后重试")
+                result.speed = 0
+                result.error = (error as? WeChatChannels.Failure)?.localizedDescription ?? L("视频下载失败，请重试")
             }
             self?.weChatTasks.removeValue(forKey: initial.id)
             self?.updateVideo(result)
@@ -2777,7 +2906,7 @@ final class DownloadStore: ObservableObject {
         case .video(let id):
             // 原地重新开始；先删再 add 会被去重挡掉，任务直接消失
             guard let i = videoJobs.firstIndex(where: { $0.id == id }) else { return }
-            if LinkKind.isWeChatChannelShare(videoJobs[i].url) { notice = L("请在已登录的腾讯元宝页面，通过浏览器扩展重新解析此链接。"); return }
+            if LinkKind.isWeChatChannelShare(videoJobs[i].url) { requestWeChatDownload(videoJobs[i].url); return }
             if videoJobs[i].options?.subtitleMode?.isAI == true {
                 videoJobs[i].options?.subtitleMode = .original
                 notice = L("重试只下载原字幕，完成后可右键选择 AI 处理。")
@@ -2952,6 +3081,11 @@ final class DownloadStore: ObservableObject {
             return dn.replacingOccurrences(of: "+", with: " ")
         }
         if link.lowercased().hasSuffix(".torrent") { return (link as NSString).lastPathComponent.replacingOccurrences(of: ".torrent", with: "") }
+        if let tweetID = LinkKind.xStatusID(link) {
+            if let cached = VideoSiteRunner.cachedXTitle(for: tweetID), !cached.isEmpty { return cached }
+            if let handle = LinkKind.xHandle(link) { return "X 视频 · @\(handle)" }
+            return "X 视频"
+        }
         return URL(string: link)?.lastPathComponent.removingPercentEncoding ?? link
     }
 

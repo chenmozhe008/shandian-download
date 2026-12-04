@@ -236,7 +236,7 @@ private struct IntroPage: View {
             VStack(alignment: .leading, spacing: 12) {
                 SectionTitle(L("支持的来源"))
                 FlowChips(items: sources)
-                Text("小红书、新片场、抖音：在浏览器里打开视频页，点扩展里的「下载这个视频」。视频号：粘贴分享链接后按提示操作，需要登录腾讯元宝。")
+                Text("小红书、新片场、抖音：在浏览器里打开视频页，点扩展里的「下载这个视频」。视频号：复制分享链接后点「下载视频号」，由已登录的腾讯元宝解析。")
                     .font(.system(size: 12.5)).foregroundStyle(Theme.sub)
             }
             VStack(alignment: .leading, spacing: 12) {

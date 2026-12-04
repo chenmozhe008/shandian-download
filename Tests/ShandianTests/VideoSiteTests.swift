@@ -34,7 +34,10 @@ struct VideoSiteTests {
         try Data([1, 2, 3]).write(to: file)
         _ = state.apply("SDFILE " + file.path)
         #expect(state.finish(ok: false).state == .failed)
-        #expect(state.finish(ok: true).state == .done)
+        let finished = state.finish(ok: true)
+        #expect(finished.state == .done)
+        #expect(finished.total == 3)
+        #expect(finished.downloaded == 3)
     }
 
     @Test func youtubeRetryIsLimitedToTransientNetworkAndExpiredMediaAddresses() {
@@ -119,18 +122,43 @@ struct VideoSiteTests {
         #expect(!YtDlp.isOlder("2026.12.01", than: "2026.11.23"))
     }
 
-    @Test func youtubeProgressNeverShrinksBackwardAcrossEstimateJumpsAndTwoParts() {
-        let state = JobState(VideoJob(url: "https://www.youtube.com/watch?v=test", title: "Test", site: "YouTube"))
+    @Test func fragmentedVideoUsesActualBytesAtMerge() {
+        let state = JobState(VideoJob(url: "https://x.com/example/status/1", title: "Test", site: "X"))
         _ = state.apply("SDFMT 399+251")
-        let p1 = state.apply("SDPROG 8000000 NA 10000000 1000000 downloading")?.progress ?? 0
-        #expect(p1 > 0.7 && p1 <= 0.90)
-        // HLS 估算总大小突然从 10MB 涨到 40MB，进度条不能往回缩
-        let p2 = state.apply("SDPROG 9000000 NA 40000000 1000000 downloading")?.progress ?? p1
-        #expect(p2 >= p1)
-        // 视频段完成进入音频段，进度条平滑衔接不回跳
-        let p3 = state.apply("SDPROG 40000000 40000000 40000000 0 finished")?.progress ?? 0
-        #expect(p3 >= p2)
-        let p4 = state.apply("SDPROG 1000000 5000000 5000000 500000 downloading")?.progress ?? p3
-        #expect(p4 >= p3 && p4 <= 0.99)
+        #expect(state.apply("SDSIZE NA NA NA")?.total == 0)
+        let video = state.apply("SDPROG 8000000 NA 8 10 downloading")
+        #expect(video?.downloaded == 8_000_000)
+        #expect(video?.total == 0)
+        #expect((video?.progress ?? 0) > 0.7)
+        let audio = state.apply("SDPROG 70000000 523300000 10 10 finished")
+        #expect(audio?.stage == .audio)
+        #expect(audio?.downloaded == 70_000_000)
+        #expect(audio?.total == 0)
+        #expect((audio?.progress ?? 0) >= (video?.progress ?? 1))
+        _ = state.apply("SDPROG 1000000 NA 1 4 downloading")
+        let merging = state.apply("SDPROG 4000000 NA 4 4 finished")
+        #expect(merging?.stage == .merging)
+        #expect(merging?.downloaded == 74_000_000)
+        #expect(merging?.total == 74_000_000)
+        #expect(merging?.progress == 0.99)
+
+        _ = state.apply("SDFILE /tmp/first-video.mp4")
+        let next = state.apply("SDFMT 720p")
+        #expect(next?.filePath == nil)
+        #expect(next?.downloaded == 0)
+        #expect(next?.total == 0)
+        #expect(state.apply("SDPROG 5000 7000 NA NA downloading")?.total == 7000)
+    }
+
+    @Test func knownVideoSizesCanBeCorrectedByActualDownloads() {
+        let state = JobState(VideoJob(url: "https://example.com/video", title: "Test", site: "Test"))
+        _ = state.apply("SDFMT video+audio")
+        #expect(state.apply("SDSIZE NA 9000 1000")?.total == 10_000)
+        #expect(state.apply("SDPROG 4000 8000 NA NA downloading")?.total == 9_000)
+        let audio = state.apply("SDPROG 8000 8000 NA NA finished")
+        #expect(audio?.total == 9_000)
+        let merging = state.apply("SDPROG NA 900 NA NA finished")
+        #expect(merging?.downloaded == 8_900)
+        #expect(merging?.total == 8_900)
     }
 }

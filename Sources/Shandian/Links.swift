@@ -5,7 +5,7 @@ enum LinkKind: Equatable {
     case magnet, torrentFile, ed2k, videoSite, http
 
     static let videoHosts = ["bilibili.com", "b23.tv", "youtube.com", "youtu.be", "douyin.com", "xiaohongshu.com",
-                             "xhslink.com", "kuaishou.com", "weibo.com", "ixigua.com", "vimeo.com", "x.com", "twitter.com", "xinpianchang.com"]
+                             "xhslink.com", "kuaishou.com", "weibo.com", "ixigua.com", "vimeo.com", "xinpianchang.com"]
 
     static func isWeChatChannelShare(_ raw: String) -> Bool {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -37,6 +37,48 @@ enum LinkKind: Equatable {
         return false
     }
 
+    /// 识别 X / Twitter 的具体帖子或直播链接（排除主页、搜索页等非视频页面）。
+    private static func isXStatus(host: String, path: [Substring]) -> Bool {
+        guard host == "x.com" || host.hasSuffix(".x.com") || host == "twitter.com" || host.hasSuffix(".twitter.com") else { return false }
+        let segs = path.map { $0.lowercased() }
+        if segs.count >= 3 && segs[0] == "i" && segs[1] == "broadcasts" { return true }
+        return extractXStatusID(from: segs) != nil
+    }
+
+    static func xStatusID(_ raw: String) -> String? {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(),
+              host == "x.com" || host.hasSuffix(".x.com") || host == "twitter.com" || host.hasSuffix(".twitter.com") else { return nil }
+        return extractXStatusID(from: url.path.split(separator: "/").map { $0.lowercased() })
+    }
+
+    static func xHandle(_ raw: String) -> String? {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(),
+              host == "x.com" || host.hasSuffix(".x.com") || host == "twitter.com" || host.hasSuffix(".twitter.com") else { return nil }
+        let segs = url.path.split(separator: "/").map(String.init)
+        guard segs.count >= 3,
+              ["status", "statuses"].contains(segs[1].lowercased()),
+              !["i", "web"].contains(segs[0].lowercased()),
+              !segs[0].isEmpty else { return nil }
+        return segs[0]
+    }
+
+    private static func extractXStatusID(from segs: [String]) -> String? {
+        // /<user>/status/<digits> | /i/status/<digits> | /i/web/status/<digits>
+        for i in 0..<segs.count {
+            if (segs[i] == "status" || segs[i] == "statuses"), i + 1 < segs.count {
+                let candidate = segs[i + 1]
+                if !candidate.isEmpty && candidate.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
     static func baiduShareURL(_ raw: String) -> URL? {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
@@ -61,7 +103,9 @@ enum LinkKind: Equatable {
         let path = url.path.split(separator: "/")
         if host == "movie.douban.com", path.count == 2, path[0].lowercased() == "trailer",
            !path[1].isEmpty, path[1].allSatisfy({ $0.isASCII && $0.isNumber }) { return .videoSite }
-        if isFacebookVideo(host: host, path: path, query: url.query) || isInstagramVideo(host: host, path: path) {
+        if isFacebookVideo(host: host, path: path, query: url.query)
+            || isInstagramVideo(host: host, path: path)
+            || isXStatus(host: host, path: path) {
             return .videoSite
         }
         if videoHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return .videoSite }

@@ -1,20 +1,29 @@
 # What's New
 
+## 0.22.32 · 2026-12-04
+
+- Streamlined WeChat Channels downloads: copy a link or paste it into New Download to parse and download silently without opening or switching browsers, using a guest session when available or a one-time in-app Tencent Yuanbao sign-in.
+- WeChat Channels tasks now display the cover thumbnail, resolved title, live progress bar, and transfer speed as soon as download starts, and hide random share codes from the clipboard popup.
+- Improved X link detection and display: profiles and posts without video no longer trigger download popups, while video posts show the author and post summary instead of a raw numeric ID.
+- Sped up subtitle availability checks by skipping platforms without subtitle tracks immediately, using a lightweight check for YouTube, and prefetching in the background.
+- Fixed inflated total sizes during segmented video downloads so actual file sizes are displayed accurately after merging.
+- Improved Baidu Netdisk share downloads: retries skip already verified files and completed tasks accurately report cloud copy cleanup status.
+- Updated the full browser extension to 1.12.9: automatic website downloads stay in the browser to avoid unwanted interception, alongside WeChat Channels support.
+- Refined in-app release notes into concise, user-facing summaries.
+
 ## 0.22.20 · 2026-12-01
 
-- **Broader video & stock site support**: Add Facebook (`fb.watch`, videos, Reels, `share/v`, `share/r`) and Instagram (Reels, posts, IGTV) recognition; prefer H.264 / HEVC + AAC (with macOS VideoToolbox hardware fallback) so MP4 downloads always show Finder thumbnails and play in QuickTime; improve WeChat Channels title extraction and window activation.
-- **Upgraded AI bilingual subtitles & local Whisper transcription**:
-  - Subtitles start unchecked for every new video task; any completed video supports one-click **AI Translate** from its context menu (automatically extracting embedded tracks or running local Whisper speech recognition).
-  - Settings › Downloads now checks `ffmpeg`, `whisper-cli`, and local models with one-click `whisper-cli` install and background-persistent, resumable model downloads (plus instant switching and Show in Finder).
-  - Upgraded translation pipeline: 3-way concurrency, full-video glossary sampling, 12-item strict JSON alignment with automatic half-split retry, Whisper anti-hallucination flags (`-mc 0 -sns`) and duration clamping, unpunctuated pause/boundary repair, low-thinking options across providers, and real-request model verification in Test Connection.
-  - Losslessly embeds clean plain-text default Chinese subtitles into MP4/MOV for crisp native QuickTime sizing while keeping styled bilingual `.ass` (`PingFang SC` Bold 38px + `Helvetica Neue` 23px) for IINA / VLC.
-- **UI & download reliability**:
-  - Distinct file-type thumbnail cards for DMG/PKG, archives, audio, folders, and documents, plus real thumbnails for local images.
-  - Fixed completed-list dual-row highlight and stale selection; show known file size on the right of the source row in New Task; automatic background link refresh and resume for expired Baidu Netdisk single-file direct links.
-- **Browser extension updated to `1.12.6`**:
-  - Safe pause-first browser takeover (cancels Chrome/Edge download only after Shandian receives bytes, auto-resumes on failure) and bypasses GitHub 2FA recovery codes.
-  - Add Hugging Face model / dataset / Space repository folder-tree batch selection.
-  - Fix floating video Download button overlapping sticky headers on scroll; refine VJshi & Pixabay card downloads and lock VJshi watch pages to the main player.
+- Add Facebook and Instagram video and Reels download support.
+- Improve MP4 compatibility for YouTube and other video sites so downloads show Finder thumbnails and play directly in QuickTime.
+- Improve WeChat Channels downloads with automatic title extraction and window activation.
+- Upgrade AI bilingual subtitles and local speech transcription: any completed video can be translated from its context menu, automatically transcribing audio when no subtitle track is available.
+- Add one-click setup for local speech transcription tools and models in Settings, with background downloads, pause and resume, instant model switching, and Show in Finder.
+- Improve subtitle sentence splitting, music-segment hallucination filtering, and translation alignment; embed clean default Chinese subtitles for QuickTime alongside comfortable bilingual subtitle styling, and remove the redundant subtitle structure menu item.
+- Lower or disable reasoning effort across supported AI subtitle providers for faster translation, and verify the selected model directly during Test Connection.
+- Refresh file-type thumbnail cards for installers, archives, audio, folders, and documents, with real thumbnails for local images.
+- Fix completed items occasionally showing two highlighted rows at once, and display known file sizes in the New Task window.
+- Automatically refresh expired Baidu Netdisk single-file links in the background while keeping downloaded segments.
+- Update the browser extension to 1.12.6 with safer pause-first download takeover, Hugging Face repository folder-tree batch selection, and cleaner VJshi and Pixabay video detection.
 
 ## 0.22.8 · 2026-11-27
 

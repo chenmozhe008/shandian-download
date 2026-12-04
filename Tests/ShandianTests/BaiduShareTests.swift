@@ -97,7 +97,7 @@ final class BaiduShareTests: XCTestCase {
         EOF
             [ "$3" = --force ] && [ -f "$(dirname "$0")/sample.txt" ] || exit 1
             touch "$(dirname "$0")/cleaned"
-            printf '%s' '{"code":0}'
+            printf '%s' '{"status":"ok"}'
             exit 0
         fi
         if [ "$1" = transfer ] && [ "$2" = list ]; then
@@ -121,7 +121,7 @@ final class BaiduShareTests: XCTestCase {
         store.start(share: URL(string: "https://pan.baidu.com/s/test?pwd=aB12")!, directory: root, executable: helper, cleanCloudCopy: true)
         let id = try XCTUnwrap(store.items.first?.id)
         let partial = root.appendingPathComponent(".shandian-baidu-\(id)/sample.txt.part")
-        for _ in 0..<40 where store.items.first?.total != 20 || !FileManager.default.fileExists(atPath: partial.path) {
+        for _ in 0..<400 where store.items.first?.total != 20 || !FileManager.default.fileExists(atPath: partial.path) {
             try await Task.sleep(for: .milliseconds(25))
         }
         let sampledAt = ProcessInfo.processInfo.systemUptime + 1
@@ -139,7 +139,7 @@ final class BaiduShareTests: XCTestCase {
 
         try Data().write(to: root.appendingPathComponent("finish"))
         let cleaned = root.appendingPathComponent("cleaned")
-        for _ in 0..<80 where store.items.first?.status != .done || !FileManager.default.fileExists(atPath: cleaned.path) {
+        for _ in 0..<400 where store.items.first?.cleanupNotice != L("网盘转存已清理") {
             try await Task.sleep(for: .milliseconds(25))
         }
 
@@ -149,6 +149,87 @@ final class BaiduShareTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("sample.txt"), encoding: .utf8), "downloadeddownloaded")
         XCTAssertFalse(try String(contentsOf: storage, encoding: .utf8).contains("aB12"))
         XCTAssertEqual(BaiduDownloads(storage: storage).items.first?.status, .done)
+        XCTAssertEqual(BaiduDownloads(storage: storage).items.first?.cleanupNotice, L("网盘转存已清理"))
+    }
+
+    @MainActor
+    func testRetryAfterRestartReusesVerifiedFilesAndTracksCleanupFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = root.appendingPathComponent("bdpan")
+        let fixture = #"""
+        #!/bin/sh
+        root="$(dirname "$0")"
+        if [ "$1" = transfer ] && [ "$2" = list ]; then
+            printf '%s' '{"has_more":false,"items":[{"name":"first.txt","size":5,"is_dir":false},{"name":"second.txt","size":5,"is_dir":false}]}'
+        elif [ "$1" = ls ]; then
+            [ "$2" = "$(cat "$root/transfer-path")" ] || exit 1
+            second_md5=7d793037a0760186574b0282f2f435e7
+            [ ! -f "$root/missing-proof" ] || second_md5=""
+            printf '[{"path":"/apps/bdpan/%s/first.txt","size":5,"md5":"5d41402abc4b2a76b9719d911017c592","isdir":false},{"path":"/apps/bdpan/%s/second.txt","size":5,"md5":"%s","isdir":false}]' "$2" "$2" "$second_md5"
+        elif [ "$1" = download ] && [ "$2" = "https://pan.baidu.com/s/test?pwd=aB12" ]; then
+            [ ! -f "$root/transfer-path" ] || exit 1
+            printf '%s' "$5" > "$root/transfer-path"
+            printf 'hello' > "${3}first.txt"
+            printf 'wrong' > "${3}second.txt"
+            printf 'wo' > "${3}second.txt.part"
+            while [ ! -f "$root/release-first-download" ]; do sleep 0.05; done
+            printf '%s' '{"code":1,"error":"interrupted"}'
+        elif [ "$1" = download ]; then
+            [ "$2" = "$(cat "$root/transfer-path")/second.txt" ] || exit 1
+            printf 'world' > "$3"
+            printf '%s' '{"code":0}'
+        elif [ "$1" = rm ]; then
+            exit 1
+        else
+            exit 1
+        fi
+        """#
+        try Data(fixture.utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let storage = root.appendingPathComponent("history.json")
+        let share = URL(string: "https://pan.baidu.com/s/test?pwd=aB12")!
+        let original = BaiduDownloads(storage: storage)
+        defer { original.shutdown() }
+        original.start(share: share, directory: root, executable: helper, cleanCloudCopy: true)
+        let id = try XCTUnwrap(original.items.first?.id)
+        let staging = root.appendingPathComponent(".shandian-baidu-\(id)")
+        for _ in 0..<80 where original.items.first?.total != 10 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(original.items.first?.total, 10)
+        try Data().write(to: root.appendingPathComponent("release-first-download"))
+        for _ in 0..<120 where original.items.first?.status == .running {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(try String(contentsOf: staging.appendingPathComponent("second.txt.part"), encoding: .utf8), "wo")
+
+        let reopened = BaiduDownloads(storage: storage)
+        defer { reopened.shutdown() }
+        let taskID = try XCTUnwrap(UUID(uuidString: id))
+        let missingProof = root.appendingPathComponent("missing-proof")
+        try Data().write(to: missingProof)
+        reopened.retry(taskID, executable: helper)
+        for _ in 0..<120 where reopened.items.first?.status == .running {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(try String(contentsOf: staging.appendingPathComponent("second.txt.part"), encoding: .utf8), "wo")
+        try FileManager.default.removeItem(at: missingProof)
+        let cloudPath = try String(contentsOf: root.appendingPathComponent("transfer-path"), encoding: .utf8)
+        let notice = String(format: L("网盘转存目录可在「我的应用数据 → bdpan → %@」手动清理。"), cloudPath)
+        reopened.retry(taskID, executable: helper)
+        for _ in 0..<120 where reopened.items.first?.cleanupNotice != notice {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let completed = try XCTUnwrap(reopened.items.first)
+        XCTAssertEqual(completed.id, id)
+        XCTAssertEqual(completed.status, .done)
+        let folder = try XCTUnwrap(completed.file)
+        XCTAssertEqual(try Set(FileManager.default.contentsOfDirectory(atPath: folder.path)), ["first.txt", "second.txt"])
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("first.txt"), encoding: .utf8), "hello")
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("second.txt"), encoding: .utf8), "world")
+        XCTAssertEqual(BaiduDownloads(storage: storage).items.first?.cleanupNotice, notice)
     }
 
     @MainActor
