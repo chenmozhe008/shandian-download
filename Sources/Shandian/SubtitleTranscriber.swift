@@ -14,7 +14,9 @@ enum SubtitleTranscriber {
         let id: String
         let filename: String
         let title: String
+        let subtitle: String
         let sizeMB: Int
+        let recommended: Bool
 
         var downloadURLs: [URL] {
             [
@@ -24,8 +26,9 @@ enum SubtitleTranscriber {
         }
 
         static let presets: [PresetModel] = [
-            PresetModel(id: "base", filename: "ggml-base.bin", title: "标准版", sizeMB: 142),
-            PresetModel(id: "small", filename: "ggml-small.bin", title: "高精度版", sizeMB: 466),
+            PresetModel(id: "base", filename: "ggml-base.bin", title: "轻量版", subtitle: "速度快，适合日常短视频", sizeMB: 142, recommended: false),
+            PresetModel(id: "small", filename: "ggml-small.bin", title: "均衡版", subtitle: "速度与准确率均衡", sizeMB: 466, recommended: false),
+            PresetModel(id: "large-v3-turbo-q5_0", filename: "ggml-large-v3-turbo-q5_0.bin", title: "旗舰版", subtitle: "访谈与专业术语识别最准", sizeMB: 574, recommended: true),
         ]
     }
 
@@ -201,21 +204,173 @@ enum SubtitleTranscriber {
         guard try run(tools.ffmpeg, ["-nostdin", "-v", "error", "-i", video.path, "-map", "0:a:0",
                                      "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav.path]) else { return nil }
         let output = work.appendingPathComponent("transcript")
-        // -mc 0 禁用跨段文本上下文，-sns 抑制非语音 token，防止纯音乐/静音段无限复读上一句（Whisper 常见幻觉）
-        guard try run(tools.whisper, ["-m", tools.model, "-f", wav.path, "-l", "auto", "-mc", "0", "-sns", "-osrt", "-oj", "-of", output.path]),
+        // -mc 0 禁用跨段文本上下文，-sns 抑制非语音 token，防止纯音乐/静音段无限复读上一句；
+        // -sow 按词切分；-dtw 启用动态时间规整（DTW）并输出完整 JSON (-ojf)，
+        // 因为 whisper-cli 只把词级精确 t_dtw 写进 -ojf JSON、不会自动回写 .srt 段时间戳，
+        // 所以下面直接基于 t_dtw 重建每条字幕的起止时间（并按 ≥1 秒停顿自动断段），彻底消除提前 2–7 秒出字。
+        var whisperArgs = ["-m", tools.model, "-f", wav.path, "-l", "auto", "-mc", "0", "-sns", "-sow", "-pp", "-osrt", "-ojf", "-of", output.path]
+        if let dtw = dtwModelName(for: tools.model) {
+            whisperArgs += ["-dtw", dtw]
+        }
+        guard try run(tools.whisper, whisperArgs),
               let srt = try? Data(contentsOf: output.appendingPathExtension("srt")),
               let text = String(data: srt, encoding: .utf8) else { return nil }
-        let cues = SubtitlePolisher.parse(text)
-        guard !cues.isEmpty else { return nil }
         let metadata = try? Data(contentsOf: output.appendingPathExtension("json"))
+        let dtwCues = metadata.flatMap(cuesFromWhisperJSON)
+        let cues = (dtwCues?.isEmpty == false) ? dtwCues! : SubtitlePolisher.parse(text)
+        guard !cues.isEmpty else { return nil }
         let language = metadata.flatMap(sourceLanguage)
         if language == "zh" || (language == nil && SubtitlePolisher.isChineseContent(cues)) {
             return .skippedChinese
         }
         let stem = video.deletingPathExtension().lastPathComponent
         let target = video.deletingLastPathComponent().appendingPathComponent("\(stem).\(language ?? "orig").srt")
-        try srt.write(to: target, options: .withoutOverwriting)
+        let finalSRT = (dtwCues?.isEmpty == false)
+            ? (SubtitlePolisher.renderSRT(cues).data(using: .utf8) ?? srt)
+            : srt
+        try finalSRT.write(to: target, options: .withoutOverwriting)
         return .generated(target)
+    }
+
+    /// 从 whisper-cli `-ojf` 完整 JSON 中提取每个词的 `t_dtw`（10ms 为单位）精确时间轴，
+    /// 解决 whisper-cli 生成的 `.srt` 仍使用粗糙段级时间、导致字幕在静音段提前 2–7 秒出现的问题。
+    /// 若段内出现 ≥ 1 秒的明显停顿，自动拆分为两条字幕；若 JSON 不含有效 `t_dtw`，返回 nil 回退原 SRT。
+    static func cuesFromWhisperJSON(_ data: Data) -> [SubtitlePolisher.Cue]? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let segments = root["transcription"] as? [[String: Any]], !segments.isEmpty
+        else { return nil }
+
+        struct WordToken {
+            let text: String
+            let dtwMs: Int // -1 if unavailable
+        }
+
+        var result: [SubtitlePolisher.Cue] = []
+        var usedAnyDTW = false
+
+        func appendCue(text rawText: String, startMs: Int, endMs: Int) {
+            let cleaned = rawText
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty else { return }
+            let clampedStart = max(0, startMs)
+            let clampedEnd = max(clampedStart + 300, endMs)
+            // 避免与上一条字幕时间重叠：优先保证新开口的字幕准时出现
+            if !result.isEmpty && result[result.count - 1].endMs > clampedStart {
+                let prev = result[result.count - 1]
+                let trimmedEnd = max(prev.startMs + 300, clampedStart - 40)
+                result[result.count - 1].endMs = min(prev.endMs, trimmedEnd)
+            }
+            result.append(SubtitlePolisher.Cue(startMs: clampedStart, endMs: clampedEnd, text: cleaned))
+        }
+
+        let leadInMs = 200      // t_dtw 对应词中后段，提前 200ms 贴合人声开口
+        let tailHoldMs = 300    // 尾音保留 300ms 便于阅读
+        let minDisplayMs = 850  // 短叹词（如 "Eleanor!"）至少显示 0.85s
+        let pauseSplitMs = 1500 // 段内词间停顿 ≥ 1.5s 时自动拆段（避免把 "Well..." 后的戏剧停顿切碎）
+
+        // Whisper 在纯音乐/雨声/片尾静音段最常出现的幻觉词（仅在 ≥ 3s 静音间隙后孤立出现时剔除，绝不误伤正常对白）
+        let silenceHallucinations: Set<String> = [
+            "you", "thank you", "thanks for watching", "thank you for watching",
+            "bye", "bye-bye", "goodbye", "subscribe", "mbc", "music", "applause", "laughter"
+        ]
+        func isIsolatedSilenceHallucination(_ rawText: String, startMs: Int) -> Bool {
+            let normalized = rawText
+                .lowercased()
+                .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+            guard silenceHallucinations.contains(normalized) else { return false }
+            let gapFromPrev = result.last.map { startMs - $0.endMs } ?? startMs
+            return gapFromPrev >= 3000
+        }
+
+        for seg in segments {
+            let segText = (seg["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !segText.isEmpty else { continue }
+            let offsets = seg["offsets"] as? [String: Any]
+            let segFromMs = (offsets?["from"] as? Int) ?? 0
+            let segToMs = (offsets?["to"] as? Int) ?? (segFromMs + 1000)
+
+            let rawTokens = seg["tokens"] as? [[String: Any]] ?? []
+            var tokens: [WordToken] = []
+            for tok in rawTokens {
+                guard let t = tok["text"] as? String, !t.isEmpty else { continue }
+                // 跳过 [_BEG_]、[_TT_123]、[BLANK_AUDIO] 等控制 token
+                if t.hasPrefix("[_") || (t.hasPrefix("[") && t.hasSuffix("]")) { continue }
+                let dtwCs = tok["t_dtw"] as? Int ?? -1
+                tokens.append(WordToken(text: t, dtwMs: dtwCs >= 0 ? dtwCs * 10 : -1))
+            }
+
+            let dtwValues = tokens.compactMap { $0.dtwMs >= 0 ? $0.dtwMs : nil }
+            guard !dtwValues.isEmpty else {
+                appendCue(text: segText, startMs: segFromMs, endMs: segToMs)
+                continue
+            }
+            usedAnyDTW = true
+
+            // 按词间 ≥ 1.0s 停顿切分子段（仅在词边界处切分，不从子词中间切断）
+            var groups: [[WordToken]] = []
+            var current: [WordToken] = []
+            var lastValidDtw: Int? = nil
+            for tok in tokens {
+                let startsNewWord = tok.text.first?.isWhitespace == true
+                    || tok.text.unicodeScalars.first.map { $0.value >= 0x2E80 } == true
+                if startsNewWord, let prev = lastValidDtw, tok.dtwMs >= 0,
+                   tok.dtwMs - prev >= pauseSplitMs,
+                   !current.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    groups.append(current)
+                    current = []
+                }
+                current.append(tok)
+                if tok.dtwMs >= 0 { lastValidDtw = tok.dtwMs }
+            }
+            if !current.isEmpty { groups.append(current) }
+
+            for group in groups {
+                let text = group.map(\.text).joined()
+                let groupDtw = group.compactMap { $0.dtwMs >= 0 ? $0.dtwMs : nil }
+                guard let firstDtw = groupDtw.first, let lastDtw = groupDtw.last else { continue }
+                let startMs = max(0, firstDtw - leadInMs)
+                if isIsolatedSilenceHallucination(text, startMs: startMs) { continue }
+                let endMs = max(lastDtw + tailHoldMs, startMs + minDisplayMs)
+                appendCue(text: text, startMs: startMs, endMs: endMs)
+            }
+        }
+
+        return usedAnyDTW && !result.isEmpty ? result : nil
+    }
+
+    /// 根据模型文件名返回 whisper-cli -dtw 对应的精确时间轴对齐预设名。
+    static func dtwModelName(for modelPath: String) -> String? {
+        let lower = URL(fileURLWithPath: modelPath).lastPathComponent.lowercased()
+        if lower.contains("large-v3-turbo") { return "large.v3.turbo" }
+        if lower.contains("large-v3") { return "large.v3" }
+        if lower.contains("large-v2") { return "large.v2" }
+        if lower.contains("medium.en") { return "medium.en" }
+        if lower.contains("medium") { return "medium" }
+        if lower.contains("small.en") { return "small.en" }
+        if lower.contains("small") { return "small" }
+        if lower.contains("base.en") { return "base.en" }
+        if lower.contains("base") { return "base" }
+        if lower.contains("tiny.en") { return "tiny.en" }
+        if lower.contains("tiny") { return "tiny" }
+        return nil
+    }
+
+    /// 从视频文件名提取干净的主题热词（保留供测试/未来按需使用）。
+    static func whisperPrompt(for video: URL) -> String {
+        var name = video.deletingPathExtension().lastPathComponent
+        name = name.replacingOccurrences(of: #"\s*\[[^\]]+\]\s*$"#, with: "", options: .regularExpression)
+        name = name.replacingOccurrences(of: #"[\r\n\t]+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.count >= 4 else { return "" }
+        return String(name.prefix(160))
+    }
+
+    static func parseWhisperProgress(line: String) -> Double? {
+        guard let range = line.range(of: #"progress\s*=\s*(\d{1,3})%"#, options: .regularExpression) else { return nil }
+        let digits = line[range].filter(\.isNumber)
+        guard let pct = Int(digits) else { return nil }
+        return min(1.0, max(0.0, Double(pct) / 100.0))
     }
 
     static func sourceLanguage(_ data: Data) -> String? {

@@ -305,8 +305,8 @@ struct SubtitlePolisherTests {
             .init(startMs: 0, endMs: 3480, text: "我这次和 Anthropic 合作\nSo, I've teamed up with Anthropic")
         ], bilingual: true)
         #expect(ass.contains("PlayResX: 1920"))
-        #expect(ass.contains("Style: Default,PingFang SC,38"))
-        #expect(ass.contains("Style: Secondary,Helvetica Neue,23"))
+        #expect(ass.contains("Style: Default,PingFang SC,50"))
+        #expect(ass.contains("Style: Secondary,Helvetica Neue,32"))
         #expect(ass.contains(#"我这次和 Anthropic 合作\N{\rSecondary}So, I've teamed up with Anthropic"#))
     }
 
@@ -545,5 +545,119 @@ struct SubtitlePolisherTests {
         #expect(WeChatChannels.resolveCoverURL(feed: ["coverUrl": "https://finder.video.qq.com/cover.jpg"], payload: [:]) == "https://finder.video.qq.com/cover.jpg")
         #expect(WeChatChannels.resolveCoverURL(feed: ["media": [["thumbUrl": "https://finder.video.qq.com/thumb.jpg"]]], payload: [:]) == "https://finder.video.qq.com/thumb.jpg")
         #expect(WeChatChannels.resolveCoverURL(feed: ["coverUrl": "not-a-url"], payload: [:]) == nil)
+
+        // Whisper 实时进度解析与后处理阶段判断
+        #expect(SubtitleTranscriber.parseWhisperProgress(line: "whisper_print_progress_callback: progress =  42%") == 0.42)
+        #expect(SubtitleTranscriber.parseWhisperProgress(line: "progress = 100%") == 1.0)
+        #expect(SubtitleTranscriber.parseWhisperProgress(line: "normal log line") == nil)
+        #expect(VideoJob.Stage.transcribing.isPostProcessing == true)
+        #expect(VideoJob.Stage.translating.isPostProcessing == true)
+        #expect(VideoJob.Stage.merging.isPostProcessing == true)
+        #expect(VideoJob.Stage.video.isPostProcessing == false)
+
+        // 压制硬字幕优先选精排双语 ASS 而非原文 SRT
+        let subDir = FileManager.default.temporaryDirectory.appendingPathComponent("burn-pick-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: subDir) }
+        let vid = subDir.appendingPathComponent("demo.mp4")
+        let enSrt = subDir.appendingPathComponent("demo.en.srt")
+        let biAss = subDir.appendingPathComponent("demo.zh-en.ass")
+        FileManager.default.createFile(atPath: vid.path, contents: Data())
+        FileManager.default.createFile(atPath: enSrt.path, contents: Data("1\n00:00:00,000 --> 00:00:01,000\nHi\n".utf8))
+        FileManager.default.createFile(atPath: biAss.path, contents: Data("[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,你好\n".utf8))
+        #expect(SubtitlePolisher.preferredBurnSubtitle(for: vid)?.lastPathComponent == "demo.zh-en.ass")
+        #expect(SubtitlePolisher.hasTranslatedSubtitle(for: vid) == true)
+        #expect(SubtitlePolisher.parseFFmpegTimeSeconds(in: "  Duration: 00:02:15.50, start: 0.000000", prefix: "Duration: ") == 135.5)
+        #expect(SubtitlePolisher.parseFFmpegTimeSeconds(in: "frame= 120 fps=60 time=00:01:07.75 bitrate=2000kbits/s", prefix: "time=") == 67.75)
+
+        // Whisper 标题热词提取与稀疏反思 JSON 补丁解析
+        let interviewURL = URL(fileURLWithPath: "/tmp/SasoEquity - OpenAI CFO Sarah Friar [2128863401484947456].mp4")
+        #expect(SubtitleTranscriber.whisperPrompt(for: interviewURL) == "SasoEquity - OpenAI CFO Sarah Friar")
+        #expect(SubtitleTranscriber.dtwModelName(for: "/tmp/ggml-large-v3-turbo-q5_0.bin") == "large.v3.turbo")
+        #expect(SubtitleTranscriber.dtwModelName(for: "/tmp/ggml-small.bin") == "small")
+        #expect(SubtitleTranscriber.dtwModelName(for: "/tmp/ggml-base.bin") == "base")
+        let dtwJSON = Data("""
+        {
+          "result": { "language": "en" },
+          "transcription": [
+            {
+              "offsets": { "from": 0, "to": 6000 },
+              "text": " You rode here.",
+              "tokens": [
+                { "text": "[_BEG_]", "t_dtw": -1 },
+                { "text": " You", "t_dtw": 190 },
+                { "text": " rode", "t_dtw": 230 },
+                { "text": " here", "t_dtw": 280 },
+                { "text": ".", "t_dtw": 310 }
+              ]
+            },
+            {
+              "offsets": { "from": 33680, "to": 42140 },
+              "text": " tell you well this",
+              "tokens": [
+                { "text": " tell", "t_dtw": 3686 },
+                { "text": " you", "t_dtw": 3718 },
+                { "text": " well", "t_dtw": 4062 },
+                { "text": " this", "t_dtw": 4186 }
+              ]
+            },
+            {
+              "offsets": { "from": 44900, "to": 54280 },
+              "text": " Eleanor",
+              "tokens": [
+                { "text": " Ele", "t_dtw": 5206 },
+                { "text": "anor", "t_dtw": 5232 }
+              ]
+            },
+            {
+              "offsets": { "from": 89000, "to": 91060 },
+              "text": " you",
+              "tokens": [
+                { "text": " you", "t_dtw": 8928 }
+              ]
+            }
+          ]
+        }
+        """.utf8)
+        let dtwCues = SubtitleTranscriber.cuesFromWhisperJSON(dtwJSON) ?? []
+        #expect(dtwCues.count == 4)
+        #expect(dtwCues[0].startMs == 1700)
+        #expect(dtwCues[0].endMs == 3400)
+        #expect(dtwCues[1].text == "tell you")
+        #expect(dtwCues[2].text == "well this")
+        #expect(dtwCues[2].startMs == 40420)
+        #expect(dtwCues[3].text == "Eleanor")
+        #expect(dtwCues[3].startMs == 51860)
+        #expect(dtwCues[3].endMs - dtwCues[3].startMs <= 1000)
+        let boundaryFixed = SubtitlePolisher.repairSubtitleBoundaries([
+            SubtitlePolisher.Cue(startMs: 0, endMs: 2000, text: "You want me to tell"),
+            SubtitlePolisher.Cue(startMs: 2000, endMs: 5000, text: "you? Well, this is what I think."),
+            SubtitlePolisher.Cue(startMs: 5100, endMs: 7000, text: "I am miserable without you!"),
+            SubtitlePolisher.Cue(startMs: 7100, endMs: 9000, text: "You are a terribly stubborn man!"),
+        ])
+        #expect(boundaryFixed[0].text == "You want me to tell you?")
+        #expect(boundaryFixed[1].text == "Well, this is what I think.")
+        #expect(boundaryFixed[2].text == "I am miserable without you!")
+        #expect(boundaryFixed[3].text == "You are a terribly stubborn man!")
+        let sparse = SubtitlePolisher.parseSparseJSONFixes("```json\n{\"2\": \"这起到了关键作用\", \"99\": \"越界忽略\"}\n```", count: 10)
+        #expect(sparse == [2: "这起到了关键作用"])
+        #expect(SubtitlePolisher.parseSparseJSONFixes("{}", count: 10).isEmpty)
+
+        // 夸克网盘 & 阿里云盘分享链接与提取码自动识别
+        let quarkText = "我用夸克网盘分享了资料，链接：https://pan.quark.cn/s/ab12cd34ef56\n提取码：9x8y"
+        let quarkExtracted = LinkKind.pastedLinks(from: quarkText)
+        #expect(quarkExtracted.count == 1)
+        #expect(LinkKind.quarkShareURL(quarkExtracted[0]) != nil)
+        #expect(LinkKind.worthPopup(quarkExtracted[0]) == true)
+        #expect(URL(string: quarkExtracted[0]).flatMap(LinkKind.sharePasscode) == "9x8y")
+        #expect(URL(string: quarkExtracted[0]).flatMap(QuarkShareAPI.shareID) == "ab12cd34ef56")
+
+        let aliText = "分享文件给你 https://www.alipan.com/s/XyZ123456 密码: k9m2 点击即可保存"
+        let aliExtracted = LinkKind.pastedLinks(from: aliText)
+        #expect(aliExtracted.count == 1)
+        #expect(LinkKind.alipanShareURL(aliExtracted[0]) != nil)
+        #expect(LinkKind.worthPopup(aliExtracted[0]) == true)
+        #expect(URL(string: aliExtracted[0]).flatMap(LinkKind.sharePasscode) == "k9m2")
+        #expect(URL(string: aliExtracted[0]).flatMap(AlipanShareAPI.shareID) == "XyZ123456")
     }
 }

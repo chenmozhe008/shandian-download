@@ -30,7 +30,7 @@ final class ClipboardWatcher {
         lastCount = count
         guard Self.enabled, !NSApp.isActive, let store,
               let text = NSPasteboard.general.string(forType: .string) else { return }
-        let links = store.newClipboardLinks(in: text).filter(LinkKind.worthPopup)
+        let links = store.newClipboardLinks(in: text, freshCopy: true).filter(LinkKind.worthPopup)
         guard !links.isEmpty else { return }
         store.markSeen(links)
         if links.contains(where: { LinkKind.xStatusID($0) != nil }) {
@@ -58,6 +58,12 @@ final class ClipboardWatcher {
         }
         let view = ClipboardPopup(links: links,
                                   onAccept: { [weak self] in self?.close(); self?.store?.addFromPopup(links) },
+                                  onOpenWeb: { [weak self] in
+                                      self?.close()
+                                      for link in links {
+                                          if let url = URL(string: link) { NSWorkspace.shared.open(url) }
+                                      }
+                                  },
                                   onIgnore: { [weak self] in self?.close() })
         let host = NSHostingView(rootView: view)
         host.frame.size = host.fittingSize
@@ -90,12 +96,16 @@ final class ClipboardWatcher {
 private struct ClipboardPopup: View {
     let links: [String]
     let onAccept: () -> Void
+    let onOpenWeb: () -> Void
     let onIgnore: () -> Void
 
     var body: some View {
         let first = links[0]
         let kind = LinkKind.of(first)
         let hasBaiduShare = links.contains { LinkKind.baiduShareURL($0) != nil }
+        let hasQuarkShare = links.contains { LinkKind.quarkShareURL($0) != nil }
+        let hasAlipanShare = links.contains { LinkKind.alipanShareURL($0) != nil }
+        let isPanShare = hasBaiduShare || hasQuarkShare || hasAlipanShare
         let isWeChatShare = LinkKind.isWeChatChannelShare(first)
         let isXVideo = LinkKind.xStatusID(first) != nil
         HStack(alignment: .top, spacing: 12) {
@@ -103,10 +113,12 @@ private struct ClipboardPopup: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(links.count > 1 ? String(localized: "剪贴板中有 \(links.count) 个链接") :
                        hasBaiduShare ? L("检测到百度网盘分享链接") :
+                       hasQuarkShare ? L("检测到夸克网盘分享链接") :
+                       hasAlipanShare ? L("检测到阿里云盘分享链接") :
                        isWeChatShare ? L("检测到视频号链接") :
                        isXVideo ? L("检测到 X 视频") : L("检测到下载链接"))
                     .font(.system(size: 15, weight: .semibold))
-                if !hasBaiduShare && !isWeChatShare {
+                if !isPanShare && !isWeChatShare {
                     let rawName = DownloadStore.displayName(first)
                     let displayText = (kind == .magnet || kind == .torrentFile) ? PrettyTitle.clean(rawName) : rawName
                     Text(displayText)
@@ -114,7 +126,12 @@ private struct ClipboardPopup: View {
                         .truncationMode(kind == .videoSite ? .tail : .middle)
                 }
                 if hasBaiduShare {
-                    Text(L("可用闪电下载，或打开百度网盘分享页"))
+                    let hasPwd = URL(string: first).flatMap(LinkKind.sharePasscode) != nil
+                    Text(hasPwd ? L("已自动识别提取码，请选择下载方式") : L("请选择用闪电下载，或在百度网盘中打开"))
+                        .font(.system(size: 12.5)).foregroundStyle(.secondary)
+                } else if hasQuarkShare || hasAlipanShare {
+                    let hasPwd = URL(string: first).flatMap(LinkKind.sharePasscode) != nil
+                    Text(hasPwd ? L("已自动识别提取码，点一下直接解析下载") : L("点一下直接解析下载，如需提取码会提示输入"))
                         .font(.system(size: 12.5)).foregroundStyle(.secondary)
                 } else if isWeChatShare {
                     Text("直接解析下载")
@@ -127,13 +144,16 @@ private struct ClipboardPopup: View {
                 HStack(spacing: 8) {
                     // 浮窗不是活动窗口，系统按钮会变灰；自己画琥珀色，始终醒目
                     Button(action: onAccept) {
-                        Text(hasBaiduShare ? L("查看下载方式") :
+                        Text(hasBaiduShare ? L("闪电下载") :
                              isWeChatShare ? L("下载视频号") : links.count > 1 ? L("全部下载") : L("下载"))
                             .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
                             .frame(minWidth: 72).padding(.horizontal, 12).frame(height: 30)
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.tint))
                     }
                     .buttonStyle(.plain)
+                    if hasBaiduShare {
+                        Button(L("百度网盘打开"), action: onOpenWeb).controlSize(.large)
+                    }
                     Button("忽略", action: onIgnore).controlSize(.large)
                 }
                 .padding(.top, 4)
