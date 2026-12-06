@@ -1,5 +1,26 @@
 # What's New
 
+## 0.22.55 · 2026-12-06
+
+- Add Quark Pan and Alipan password-protected share link downloading: copying full share text automatically extracts the link and passcode, prompts for a passcode when missing, signs in through an embedded official web page on first use, and adds account management in Settings.
+- Show a confirmation window before downloading Quark Pan / Alipan shares: inspect and check specific files with sizes, choose the save folder, automatically group multi-file shares into a named subfolder, and uncheck common promotional placeholder images by default.
+- Upgrade Baidu Pan shares to a dedicated confirmation window with passcode input, custom save-location picker, and an auto-clean temporary transfer toggle; clipboard popups and banners now offer two direct choices, "Download with Shandian" and "Open in Baidu Pan".
+- Add an opt-in "Auto-clean Quark temporary copy after download" checkbox to the Quark Pan share sheet, plus a confirmed one-click "Clean Temp Folder" button in both error cards and Settings to free up Quark drive space safely.
+- Allow re-copying the same Baidu, Quark, or Alipan share link to trigger the clipboard popup again, and improve Alipan unavailable or forbidden share error messages.
+- Refine the share download sheet: compact single-file layout, a clearer save-location card, and a calm error card with direct "Open Cloud Drive" and "Open Original Share" action buttons.
+- Upgrade active downloads to native macOS selection: subtle row hover highlights, click to select, Shift-click range selection, Command-click toggling, and Select All with batch pause, resume, and remove actions.
+- Unify multi-select bars across Active and Completed views, with batch removal confirmation that remembers the "Also move downloaded files to Trash" option.
+- Improve failed task error messages: wrap cleanly on a dedicated line in a calmer muted coral tone; fix misaligned thumbnails on failed rows and half-black thumbnails on images still downloading.
+- Refine the bottom clipboard banner with translucent frosted glass, clear Quark/Alipan share titles instead of raw IDs, an explicit close button, and bottom scroll padding so it never blocks the last row.
+- Upgrade local speech transcription with title-guided vocabulary prompting and a new high-accuracy Turbo model preset, plus AI subtitle translation with whole-video glossary sampling, bidirectional context, and a lightweight reflection review pass.
+- Fix 3–5 second subtitle timestamp drift in local speech transcription by aligning every cue to actual spoken timing and splitting long pauses automatically; also drop phantom words after trailing silence and stop moving punctuated sentence-ending words onto the next line.
+- Redesign the local speech model selector in Settings into a clean vertical card list with larger typography, clearer tier names (Lite / Balanced / Flagship Recommended), and green active indicators.
+- Keep active downloads focused on network transfers: completed videos move straight to Completed, while speech transcription, AI subtitle translation, and "Export Video with Subtitles" all show live in-place progress on the original completed card.
+- Add "Burn Hard Subtitles (MP4)" and "Export Video with Subtitles": export from the context menu as a live task with progress, post a dedicated "Subtitled Video Exported" notification, and hide the translate action on already translated videos.
+- Stop embedding unstyled subtitle tracks into translated MP4s so players like IINA select the styled bilingual subtitle first, and increase the default bilingual subtitle font size for windowed and full-screen playback.
+- Improve duplicate-download handling: allow re-downloading automatically when the original file is missing, and offer a direct "Download Again" action when the file still exists.
+- Clear download speed immediately and switch the top banner to processing status when videos enter merging, speech transcription, or subtitle translation, and show live percentage with steady forward progress during local transcription.
+
 ## 0.22.32 · 2026-12-04
 
 - Streamlined WeChat Channels downloads: copy a link or paste it into New Download to parse and download silently without opening or switching browsers, using a guest session when available or a one-time in-app Tencent Yuanbao sign-in.

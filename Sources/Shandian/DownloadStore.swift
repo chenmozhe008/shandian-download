@@ -47,6 +47,13 @@ struct Item: Identifiable, Equatable {
     var thunderLocated = true   // 迅雷任务：找到迅雷写的任务文件夹了吗（没找到就量不到进度，别写成「等待迅雷开始」）
     var thunderGone: ThunderGone?  // 迅雷那条出了状况（被删掉 / 根本没建成）：标签上只写短词，说明放在悬停提示里
 
+    struct LocalProcessing: Equatable {
+        let label: String
+        let detail: String?
+        let progress: Double
+    }
+    var localProcessing: LocalProcessing? = nil
+
     struct ArchiveProgress: Equatable {
         let saved: Int
         let total: Int
@@ -169,6 +176,13 @@ final class DownloadStore: ObservableObject {
         }
     }
 
+    func selectAll(in list: [Item]) {
+        updatingMultiSelection = true
+        defer { updatingMultiSelection = false }
+        selectedIDs = Set(list.map(\.id))
+        selectedID = list.last?.id
+    }
+
     func clearSelection() {
         selectedID = nil
         selectedIDs.removeAll()
@@ -179,67 +193,171 @@ final class DownloadStore: ObservableObject {
             notice = L("请在设置中启用并配置 AI 字幕服务")
             return
         }
-        let jobIndex = videoJobs.firstIndex { $0.filePath == videoURL.path && $0.state == .done }
-        if let jobIndex, videoJobs[jobIndex].subtitleProcessing == true {
+        let pathKey = videoURL.path
+        let jobIndex = videoJobs.firstIndex { $0.filePath == pathKey && $0.state == .done }
+        if localProcessingByPath[pathKey] != nil || (jobIndex.map { videoJobs[$0].subtitleProcessing == true } == true) {
             notice = L("此视频的字幕正在处理")
             return
         }
         notice = mode.progressTitle
+        localProcessingByPath[pathKey] = Item.LocalProcessing(label: L("正在翻译字幕"), detail: L("准备中…"), progress: 0.05)
         if let jobIndex, mode.isAI {
             var job = videoJobs[jobIndex]
             job.subtitleProcessing = true
+            job.stage = .translating
+            job.progress = 0.05
             job.subtitleNotice = notice
             updateVideo(job)
+        } else {
+            rebuild()
         }
         let useChineseEnglish = mode == .translate && jobIndex.map { videoJobs[$0].options?.transcribeForBilingual == true } == true
-        Task {
+        let onTranscribeProgress: @Sendable (Double) -> Void = { [weak self] pct in
+            Task { @MainActor in
+                guard let self else { return }
+                self.localProcessingByPath[pathKey] = Item.LocalProcessing(
+                    label: L("正在转写语音"),
+                    detail: L("本地识别语音中…"),
+                    progress: max(0.05, min(0.99, 0.05 + pct * 0.94))
+                )
+                self.rebuild()
+            }
+        }
+        let onTranslateProgress: @Sendable (Int, Int) -> Void = { [weak self] completed, total in
+            Task { @MainActor in
+                guard let self else { return }
+                self.localProcessingByPath[pathKey] = Item.LocalProcessing(
+                    label: L("正在翻译字幕"),
+                    detail: "\(completed)/\(total) " + L("条"),
+                    progress: max(0.05, min(0.99, Double(completed) / Double(max(1, total))))
+                )
+                self.rebuild()
+            }
+        }
+        Task { [weak self] in
             if SubtitlePolisher.findSubtitle(for: videoURL) == nil && !SubtitlePolisher.hasBackup(for: videoURL) {
                 let extracted = await Task.detached(priority: .userInitiated) {
                     SubtitlePolisher.extractEmbeddedSubtitle(for: videoURL)
                 }.value
                 if extracted == nil {
                     if let tools = SubtitleTranscriber.configuredTools {
-                        notice = L("未找到字幕，正在本地语音识别…")
+                        self?.localProcessingByPath[pathKey] = Item.LocalProcessing(label: L("正在转写语音"), detail: L("正在提取音轨…"), progress: 0.05)
+                        self?.rebuild()
                         let outcome = await Task.detached(priority: .userInitiated) { () -> SubtitleTranscriber.Outcome? in
                             try? SubtitleTranscriber.transcribe(videoURL, tools: tools) { bin, args in
                                 let proc = Process()
                                 proc.executableURL = URL(fileURLWithPath: bin)
                                 proc.arguments = args
                                 proc.standardOutput = FileHandle.nullDevice
-                                proc.standardError = FileHandle.nullDevice
+                                let errPipe = Pipe()
+                                proc.standardError = errPipe
                                 try proc.run()
+                                let reader = errPipe.fileHandleForReading
+                                var pending = Data()
+                                while true {
+                                    let chunk = reader.availableData
+                                    if chunk.isEmpty { break }
+                                    pending.append(chunk)
+                                    while let idx = pending.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
+                                        let lineData = pending.prefix(upTo: idx)
+                                        pending.removeSubrange(...idx)
+                                        if let line = String(data: lineData, encoding: .utf8),
+                                           let pct = SubtitleTranscriber.parseWhisperProgress(line: line) {
+                                            onTranscribeProgress(pct)
+                                        }
+                                    }
+                                }
                                 proc.waitUntilExit()
                                 return proc.terminationStatus == 0
                             }
                         }.value
                         if case .skippedChinese = outcome {
                             let msg = L("识别到中文原声，已跳过翻译。")
-                            notice = msg
-                            if let index = videoJobs.firstIndex(where: { $0.filePath == videoURL.path && $0.state == .done }) {
-                                var job = videoJobs[index]
+                            guard let self else { return }
+                            self.localProcessingByPath.removeValue(forKey: pathKey)
+                            self.notice = msg
+                            if let index = self.videoJobs.firstIndex(where: { $0.filePath == pathKey && $0.state == .done }) {
+                                var job = self.videoJobs[index]
                                 job.subtitleProcessing = nil
+                                job.stage = nil
                                 job.subtitleNotice = msg
-                                updateVideo(job)
+                                self.updateVideo(job)
+                            } else {
+                                self.rebuild()
                             }
                             return
                         }
                     }
                 }
             }
-            let result = await SubtitlePolisher.process(videoURL: videoURL, config: config, mode: mode, chineseEnglish: useChineseEnglish)
+            self?.localProcessingByPath[pathKey] = Item.LocalProcessing(label: L("正在翻译字幕"), detail: L("提取术语中…"), progress: 0.05)
+            self?.rebuild()
+            let result = await SubtitlePolisher.process(videoURL: videoURL, config: config, mode: mode, chineseEnglish: useChineseEnglish, progress: onTranslateProgress)
                 ?? L("未找到外挂或内嵌字幕，可在设置中配置本地语音识别")
-            notice = result
-            if let index = videoJobs.firstIndex(where: { $0.filePath == videoURL.path && $0.state == .done }) {
-                var job = videoJobs[index]
+            guard let self else { return }
+            self.localProcessingByPath.removeValue(forKey: pathKey)
+            self.notice = result
+            if let index = self.videoJobs.firstIndex(where: { $0.filePath == pathKey && $0.state == .done }) {
+                var job = self.videoJobs[index]
                 job.subtitleProcessing = nil
+                job.stage = nil
+                job.progress = 1.0
                 job.subtitleNotice = result
-                updateVideo(job)
+                self.updateVideo(job)
+            } else {
+                self.rebuild()
             }
         }
     }
 
     func restoreSubtitles(for videoURL: URL) {
         notice = SubtitlePolisher.restoreOriginal(for: videoURL) ? L("已恢复原字幕") : L("未找到原字幕备份")
+    }
+
+    private var burningSubtitlePaths = Set<String>()
+    private var localProcessingByPath: [String: Item.LocalProcessing] = [:]
+
+    func burnHardSubtitles(for videoURL: URL) {
+        let key = videoURL.path
+        guard burningSubtitlePaths.insert(key).inserted else { return }
+        guard Thumbnails.ffmpeg != nil else {
+            burningSubtitlePaths.remove(key)
+            notice = L("未找到视频处理组件，无法导出带字幕视频")
+            return
+        }
+        // 原地留在「已完成」原视频卡片上显示导出进度，不跳去「正在下载」，也不新建重复卡片。
+        localProcessingByPath[key] = Item.LocalProcessing(label: L("正在导出带字幕视频"), detail: nil, progress: 0.05)
+        rebuild()
+        noticeAction = nil
+        notice = nil
+
+        let onProgress: @Sendable (Double) -> Void = { [weak self] pct in
+            Task { @MainActor in
+                guard let self, self.burningSubtitlePaths.contains(key) else { return }
+                self.localProcessingByPath[key] = Item.LocalProcessing(label: L("正在导出带字幕视频"), detail: nil, progress: pct)
+                self.rebuild()
+            }
+        }
+        Task { [weak self] in
+            let output = await Task.detached(priority: .userInitiated) {
+                SubtitlePolisher.burnHardSubtitles(videoURL: videoURL, progress: onProgress)
+            }.value
+            guard let self else { return }
+            self.burningSubtitlePaths.remove(key)
+            self.localProcessingByPath.removeValue(forKey: key)
+            self.rebuild()
+            if let output {
+                let msg = String(localized: "已导出带字幕视频：\(output.lastPathComponent)")
+                self.noticeAction = NoticeAction(title: L("在访达中显示"), forText: msg, run: {
+                    NSWorkspace.shared.activateFileViewerSelecting([output])
+                })
+                self.notice = msg
+                self.notifyExportDone(file: output)
+            } else {
+                self.noticeAction = nil
+                self.notice = L("导出带字幕视频失败，请确认视频同目录存在字幕文件")
+            }
+        }
     }
     /// 要让列表滚过去的任务 id（重复添加时定位到已有那条）
     @Published var scrollTarget: String?
@@ -425,7 +543,10 @@ final class DownloadStore: ObservableObject {
     }
     func redownload(_ r: RemovedRecord) {
         guard !r.link.isEmpty else { notice = L("这条记录没有保存链接，无法重新下载"); return }
-        if LinkKind.isWeChatChannelShare(r.link) || LinkKind.baiduShareURL(r.link) != nil { request([r.link]); return }
+        if LinkKind.isWeChatChannelShare(r.link) || LinkKind.baiduShareURL(r.link) != nil
+            || LinkKind.quarkShareURL(r.link) != nil || LinkKind.alipanShareURL(r.link) != nil {
+            request([r.link]); return
+        }
         removedRecords.removeAll { $0.id == r.id }; saveRemoved()
         request([r.link])
     }
@@ -815,6 +936,7 @@ final class DownloadStore: ObservableObject {
         archives.onNotice = { [weak self] text in self?.notice = text }
         baiduDownloads.onChange = { [weak self] in self?.rebuild() }
         baiduDownloads.onNotice = { [weak self] text in self?.notice = text }
+        rebuild()
         watchVolumes()
         Task { await boot() }
         NotificationCenter.default.addObserver(forName: PikPak.loginChanged, object: nil, queue: .main) { [weak self] _ in
@@ -996,9 +1118,14 @@ final class DownloadStore: ObservableObject {
             if Date().timeIntervalSince(at) < 10 { engineItems[k].speed = 0 } else { checkedAt[id] = nil }
         }
         // 指数平滑，约 5 次轮询的窗口；行内剩余时间和顶部「全部完成」用同一个值
+        // 本地后处理阶段（合并/转写/翻译）不再有网络下载，立刻清零平滑速度，避免残留旧下载速度缓慢衰减。
         var next: [String: Double] = [:]
         for i in engineItems + videoJobs.map(Self.item(from:)) where i.status == .running {
-            next[i.id] = smoothSpeed[i.id].map { $0 * 0.8 + Double(i.speed) * 0.2 } ?? Double(i.speed)
+            if i.videoStage?.isPostProcessing == true {
+                next[i.id] = 0
+            } else {
+                next[i.id] = smoothSpeed[i.id].map { $0 * 0.8 + Double(i.speed) * 0.2 } ?? Double(i.speed)
+            }
         }
         smoothSpeed = next
         if thunderJobs.contains(where: { !$0.done || ($0.completionVerified != true && $0.legacyCompletionPreserved != true && $0.folder.map { FileManager.default.fileExists(atPath: $0) } == true) }) {
@@ -1063,12 +1190,21 @@ final class DownloadStore: ObservableObject {
         if let held = thunderHeldAt, Date().timeIntervalSince(held) > 15, thunderJobs.contains(where: { !$0.done && $0.speed > 0 }) { thunderHeldAt = nil }
         let thunderRunning = ThunderBridge.isRunning
         for k in all.indices {
+            if let path = all[k].file?.path, let proc = localProcessingByPath[path] {
+                all[k].localProcessing = proc
+            }
             if case .thunder = all[k].source, thunderHeldAt != nil, all[k].isActive { all[k].status = .paused; all[k].speed = 0 }
             if case .thunder = all[k].source, all[k].isActive, !thunderRunning, !Self.isFailedStatus(all[k].status) { all[k].thunderClosed = true; all[k].speed = 0 }
             switch all[k].source {
             case .thunder: all[k].avgSpeed = all[k].speed
             case .archive, .baidu: break // 使用各自传输层提供的实时速度
-            default: all[k].avgSpeed = Int64(smoothSpeed[all[k].id] ?? 0)
+            default:
+                if all[k].videoStage?.isPostProcessing == true {
+                    all[k].avgSpeed = 0
+                    smoothSpeed[all[k].id] = 0
+                } else {
+                    all[k].avgSpeed = Int64(smoothSpeed[all[k].id] ?? 0)
+                }
             }
             // 国内热门资源常是迅雷用户之间传，BT 网络里几乎没人：慢了 3 分钟就建议交给迅雷
             let i = all[k]
@@ -1172,7 +1308,7 @@ final class DownloadStore: ObservableObject {
         if items.contains(where: { item in
             guard item.isActive else { return false }
             if case .thunder = item.source { return true }
-            return item.status != .running || item.checking
+            return item.status != .running || item.checking || item.videoStage?.isPostProcessing == true
         }) { return .infinity }
         let left = items.filter(\.isActive).reduce(Int64(0)) { $0 + max(0, $1.total - $1.downloaded) }
         let avg = items.filter(\.isActive).reduce(Int64(0)) { $0 + $1.avgSpeed }
@@ -1232,18 +1368,35 @@ final class DownloadStore: ObservableObject {
 
     /// 重复添加：不再静默忽略，切到列表、滚到那条任务并高亮，再给一条能停留的提示
     /// （10-29 自查重复投链接时毫无反应；11-01 用户反馈只弹一条小提示、人还留在新建下载界面）
-    private func reveal(existing: Item) { reveal(existingID: existing.id) }
+    private func reveal(existing: Item, retryLink: String? = nil, headers: [String: String] = [:], name: String? = nil, forceVideo: Bool = false) {
+        reveal(existingID: existing.id, retryLink: retryLink, headers: headers, name: name, forceVideo: forceVideo)
+    }
 
-    private func reveal(existingID id: String) {
+    private func reveal(existingID id: String, retryLink: String? = nil, headers: [String: String] = [:], name: String? = nil, forceVideo: Bool = false) {
         guard let existing = items.first(where: { $0.id == id }) else { return }
         NewTaskPanels.shared.dismissAll()   // 确认框盖在窗口上，不收起就看不到列表
         showNewSheet = false
         focus(id)
-        let state = existing.isActive ? L("正在下载") : L("已经下载过")
-        let text = String(localized: "「\(existing.title)」\(state)，没有重复下载")
-        // 先放按钮再放文字：notice 的存活时间看有没有按钮（带按钮停久一点）
-        noticeAction = NoticeAction(title: "定位任务", forText: text, run: { [weak self] in self?.focus(id) })
-        notice = text
+        if existing.isActive {
+            let text = String(localized: "「\(existing.title)」正在下载中")
+            noticeAction = NoticeAction(title: L("定位任务"), forText: text, run: { [weak self] in self?.focus(id) })
+            notice = text
+        } else {
+            let link = retryLink ?? (existing.link.isEmpty ? nil : existing.link)
+            if let link {
+                let text = String(localized: "「\(existing.title)」已下载过，需要重新下载吗？")
+                noticeAction = NoticeAction(title: L("重新下载"), forText: text, run: { [weak self] in
+                    self?.notice = nil
+                    self?.noticeAction = nil
+                    self?.start(link: link, headers: headers, name: name, forceVideo: forceVideo, forceNew: true)
+                }, keepVisible: true)
+                notice = text
+            } else {
+                let text = String(localized: "「\(existing.title)」已下载过")
+                noticeAction = NoticeAction(title: L("定位任务"), forText: text, run: { [weak self] in self?.focus(id) })
+                notice = text
+            }
+        }
     }
 
     /// 切到这条任务所在的页面、选中并滚过去（提示里的「定位任务」也走这里）
@@ -1284,7 +1437,7 @@ final class DownloadStore: ObservableObject {
 
     /// shandian://add 带 confirm=0：不弹确认框，按默认规则直接下
     func startWithoutAsking(_ links: [String]) {
-        let downloads = handleFeishuDocuments(in: handleBaiduShares(in: handleWeChatShares(in: links)))
+        let downloads = handleFeishuDocuments(in: handleCloudPanShares(in: handleBaiduShares(in: handleWeChatShares(in: links))))
         if deferUntilEngineReady(downloads, then: { [weak self] in self?.startWithoutAsking(downloads) }) { return }
         downloads.forEach { start(link: $0, showWindow: false) }
     }
@@ -1298,45 +1451,122 @@ final class DownloadStore: ObservableObject {
             return false
         }
         guard !shares.isEmpty else { return downloads }
-        let executable = BaiduDownloads.executable
+        if let executable = BaiduDownloads.executable {
+            BaiduSharePanels.shared.present(shares: shares, executable: executable, store: self)
+            return downloads
+        }
         let alert = NSAlert()
         alert.messageText = L("检测到百度网盘分享链接")
-        alert.informativeText = executable == nil
-            ? L("用闪电下载需要先安装百度官方 bdpan 工具并授权百度账号。也可以在百度网盘分享页选择文件下载。")
-            : L("闪电会先转存分享，再下载到本机。本地下载成功后会自动清理本次转存。网盘目录可在「我的应用数据 → bdpan → Shandian」查看或手动清理。")
-        var codeField: NSTextField?
-        if shares.count == 1, let share = shares.first, executable != nil,
-           URLComponents(url: share, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "pwd" && !($0.value ?? "").isEmpty }) != true {
-            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-            field.placeholderString = L("提取码（如有）")
-            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
-            codeField = field
-            alert.accessoryView = field
-        }
-        alert.addButton(withTitle: executable == nil ? L("打开百度网盘分享页") : L("用闪电下载"))
-        alert.addButton(withTitle: executable == nil ? L("安装与授权说明") : L("打开百度网盘分享页"))
+        alert.informativeText = L("用闪电下载需要先安装百度官方 bdpan 工具并授权百度账号。也可以在百度网盘分享页选择文件下载。")
+        alert.addButton(withTitle: L("打开百度网盘分享页"))
+        alert.addButton(withTitle: L("安装与授权说明"))
         alert.addButton(withTitle: L("取消"))
         NSApp.activate(ignoringOtherApps: true)
         let response = alert.runModal()
-        if response == .alertFirstButtonReturn, let executable {
-            let directory = Prefs.lastDir(.http) ?? Folders.directory(for: .http)
-            for share in shares {
-                var target = share
-                if let value = codeField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty,
-                   var parts = URLComponents(url: share, resolvingAgainstBaseURL: false) {
-                    parts.queryItems = (parts.queryItems ?? []).filter { $0.name != "pwd" } + [URLQueryItem(name: "pwd", value: value)]
-                    target = parts.url ?? share
-                }
-                baiduDownloads.start(share: target, directory: directory, executable: executable,
-                                     cleanCloudCopy: true)
-            }
-            presentActiveWindow()
-        } else if response == .alertSecondButtonReturn, executable == nil {
+        if response == .alertSecondButtonReturn {
             NSWorkspace.shared.open(BaiduDownloads.setupURL)
-        } else if response == .alertFirstButtonReturn || response == .alertSecondButtonReturn {
+        } else if response == .alertFirstButtonReturn {
             for share in shares { NSWorkspace.shared.open(share) }
         }
         return downloads
+    }
+
+    func startBaiduShare(_ share: URL, directory: URL, executable: URL, cleanCloudCopy: Bool) {
+        baiduDownloads.start(share: share, directory: directory, executable: executable, cleanCloudCopy: cleanCloudCopy)
+        presentActiveWindow()
+    }
+
+    /// 夸克网盘 / 阿里云盘分享链接：自动识别提取码；未登录时弹官方网页登录，缺密码/密码错时弹窗输入，解析出直链后直接送入下载队列。
+    private func handleCloudPanShares(in links: [String]) -> [String] {
+        var shares: [URL] = []
+        let downloads = links.filter { link in
+            guard let share = LinkKind.quarkShareURL(link) ?? LinkKind.alipanShareURL(link) else { return true }
+            seenClipboard.insert(link)
+            if !shares.contains(share) { shares.append(share) }
+            return false
+        }
+        guard !shares.isEmpty else { return downloads }
+        if deferUntilEngineReady(shares.map(\.absoluteString), then: { [weak self] in
+            for share in shares { self?.startCloudPanShare(url: share, passcode: LinkKind.sharePasscode(in: share)) }
+        }) {
+            return downloads
+        }
+        for share in shares {
+            startCloudPanShare(url: share, passcode: LinkKind.sharePasscode(in: share))
+        }
+        return downloads
+    }
+
+    func startCloudPanShare(url: URL, passcode: String?) {
+        guard let provider = CloudPanProvider.detect(url: url) else { return }
+        if !CloudPanManager.shared.isLoggedIn(provider) {
+            notice = String(format: L("请先登录%@，登录完成后会自动开始下载"), provider.displayName)
+            CloudPanLoginWindow.present(provider: provider) { [weak self] ok in
+                guard ok else { return }
+                self?.startCloudPanShare(url: url, passcode: passcode)
+            }
+            return
+        }
+        presentActiveWindow()
+        notice = String(format: L("正在读取%@文件列表…"), provider.displayName)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let preview = try await CloudPanManager.shared.previewShare(url: url, passcode: passcode)
+                self.notice = nil
+                CloudPanTaskPanels.shared.present(preview: preview, store: self)
+            } catch let err as CloudPanError {
+                switch err {
+                case .passcodeRequired(let p), .wrongPasscode(let p):
+                    let isWrong: Bool
+                    if case .wrongPasscode = err { isWrong = true } else { isWrong = false }
+                    self.promptCloudPanPasscode(url: url, provider: p, isWrong: isWrong)
+                case .sessionExpired(let p):
+                    CloudPanManager.shared.logout(p)
+                    self.notice = String(format: L("%@登录已过期，请重新登录"), p.displayName)
+                    CloudPanLoginWindow.present(provider: p) { [weak self] ok in
+                        guard ok else { return }
+                        self?.startCloudPanShare(url: url, passcode: passcode)
+                    }
+                case .notLoggedIn(let p):
+                    CloudPanLoginWindow.present(provider: p) { [weak self] ok in
+                        guard ok else { return }
+                        self?.startCloudPanShare(url: url, passcode: passcode)
+                    }
+                default:
+                    self.notice = err.localizedDescription
+                }
+            } catch {
+                self.notice = String(format: L("%@解析失败：%@"), provider.displayName, error.localizedDescription)
+            }
+        }
+    }
+
+    private func promptCloudPanPasscode(url: URL, provider: CloudPanProvider, isWrong: Bool) {
+        let alert = NSAlert()
+        alert.messageText = isWrong
+            ? String(format: L("%@提取码不正确"), provider.displayName)
+            : String(format: L("请输入%@提取码"), provider.displayName)
+        alert.informativeText = isWrong
+            ? L("请核对后重新输入 4 位提取码，确认后会直接开始下载。")
+            : L("这个分享链接设置了访问密码，输入提取码后闪电会自动解析下载。")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        field.placeholderString = L("输入提取码")
+        alert.accessoryView = field
+        alert.addButton(withTitle: L("开始下载"))
+        alert.addButton(withTitle: L("打开网页查看"))
+        alert.addButton(withTitle: L("取消"))
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = field
+        let res = alert.runModal()
+        if res == .alertFirstButtonReturn {
+            let code = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !code.isEmpty else { return }
+            let updated = LinkKind.withSharePasscode(url, passcode: code)
+            startCloudPanShare(url: updated, passcode: code)
+        } else if res == .alertSecondButtonReturn {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     func startZipBundle(archiveName: String, entries: [ArchiveDownloads.Entry]) {
@@ -1404,7 +1634,7 @@ final class DownloadStore: ObservableObject {
 
     /// 所有入口都走这里：去掉已在列表里的，再弹新建任务确认框（关掉询问时直接下载）
     func request(_ links: [String], headers: [String: String] = [:], name: String? = nil, forceVideo: Bool = false, knownSize: Int64? = nil) {
-        let otherLinks = handleFeishuDocuments(in: handleBaiduShares(in: handleWeChatShares(in: links)))
+        let otherLinks = handleFeishuDocuments(in: handleCloudPanShares(in: handleBaiduShares(in: handleWeChatShares(in: links))))
         guard !otherLinks.isEmpty else { return }
         if deferUntilEngineReady(otherLinks, forceVideo: forceVideo, then: { [weak self] in
             self?.request(otherLinks, headers: headers, name: name, forceVideo: forceVideo, knownSize: knownSize)
@@ -1415,19 +1645,26 @@ final class DownloadStore: ObservableObject {
             return
         }
         var fresh: [String] = []
-        var dupes: [String] = []      // 已在列表里的任务（按出现顺序，用来定位）
+        var dupes: [(id: String, link: String)] = []      // 已在列表里的任务（按出现顺序，用来定位或提供重新下载）
         for l in otherLinks where LinkKind.of(l) != nil {
             seenClipboard.insert(l)
             if let existing = items.first(where: { $0.linkKey == Self.linkKey(l) }) {
                 // 之前失败的同一个链接再交过来：当作重试，不挡
                 if case .failed = existing.status { retry(existing); notice = String(localized: "重新下载「\(existing.title)」"); continue }
-                dupes.append(existing.id); continue
+                // 已完成但原文件已被删或移走：自动清掉旧失效记录，放行重新下载
+                if !existing.isActive && existing.fileGone {
+                    remove(existing, moveFiles: false)
+                } else {
+                    dupes.append((existing.id, l)); continue
+                }
             }
             if !fresh.contains(l) { fresh.append(l) }
         }
         guard !fresh.isEmpty else {
-            // 全是老链接：直接跳到第一条，不再留在新建/确认界面
-            if let id = dupes.first { reveal(existingID: id) }
+            // 全是老链接：直接跳到第一条，并给出重新下载入口
+            if let first = dupes.first {
+                reveal(existingID: first.id, retryLink: first.link, headers: headers, name: name, forceVideo: forceVideo)
+            }
             return
         }
         // 有新有旧：新链接照常走确认框，旧的只在提示里说一句，别把人从这里拉走
@@ -1476,7 +1713,8 @@ final class DownloadStore: ObservableObject {
 
     /// 确认框里预读文件名、大小、种子文件列表；网页上的种子先取回
     func resolveForPanel(_ link: String, headers: [String: String]) async -> ResolvedResource? {
-        guard LinkKind.baiduShareURL(link) == nil, let kind = LinkKind.of(link) else { return nil }
+        guard LinkKind.baiduShareURL(link) == nil, LinkKind.quarkShareURL(link) == nil, LinkKind.alipanShareURL(link) == nil,
+              let kind = LinkKind.of(link) else { return nil }
         var url = link
         if kind == .torrentFile {
             if link.lowercased().hasPrefix("http") {
@@ -1491,13 +1729,24 @@ final class DownloadStore: ObservableObject {
     /// carry 用于从迅雷收回：任务解析、校验期间先把迅雷已经下好的量显示出来，别让用户以为从头再来；
     /// title 同样用于收回——本地种子文件名是 `.magent_<hash>.torrent`，不能拿它当标题；
     /// originLink 也用于收回：建任务用本地种子，但原始磁力要留着给右键菜单用
-    func start(link: String, headers: [String: String] = [:], name: String? = nil, dir chosen: URL? = nil, forceVideo: Bool = false, selectFiles chosenFiles: [Int]? = nil, carry: (downloaded: Int64, total: Int64)? = nil, title givenTitle: String? = nil, originLink: String? = nil, verifyExisting: Bool = false, replacingThunderID: String? = nil, showWindow: Bool = true, videoOptions: VideoOptions? = nil, subtitleConfig: SubtitlePolishConfig = .current) {
+    func start(link: String, headers: [String: String] = [:], name: String? = nil, dir chosen: URL? = nil, forceVideo: Bool = false, selectFiles chosenFiles: [Int]? = nil, carry: (downloaded: Int64, total: Int64)? = nil, title givenTitle: String? = nil, originLink: String? = nil, verifyExisting: Bool = false, replacingThunderID: String? = nil, showWindow: Bool = true, videoOptions: VideoOptions? = nil, subtitleConfig: SubtitlePolishConfig = .current, forceNew: Bool = false) {
         if LinkKind.isWeChatChannelShare(link) { requestWeChatDownload(link); return }
+        if let share = LinkKind.quarkShareURL(link) ?? LinkKind.alipanShareURL(link) {
+            startCloudPanShare(url: share, passcode: LinkKind.sharePasscode(in: share)); return
+        }
         guard LinkKind.baiduShareURL(link) == nil, FeishuMedia.documentURL(link) == nil,
               let detectedKind = LinkKind.of(link) else { return }
         let kind: LinkKind = forceVideo ? .videoSite : detectedKind
         let key = Self.linkKey(link)
-        if let existing = items.first(where: { $0.linkKey == key && $0.id != replacingThunderID }) { reveal(existing: existing); if showWindow { presentActiveWindow() }; return }
+        if !forceNew, let existing = items.first(where: { $0.linkKey == key && $0.id != replacingThunderID }) {
+            if !existing.isActive && existing.fileGone {
+                remove(existing, moveFiles: false)
+            } else {
+                reveal(existing: existing, retryLink: link, headers: headers, name: name, forceVideo: forceVideo)
+                if showWindow { presentActiveWindow() }
+                return
+            }
+        }
         let dir = chosen ?? Prefs.lastDir(kind) ?? Folders.directory(for: kind)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
@@ -2618,11 +2867,16 @@ final class DownloadStore: ObservableObject {
         clipboardLinks = links
     }
 
-    /// 一段文字里还没提示过、也不在列表中的链接
-    func newClipboardLinks(in text: String) -> [String] {
+    /// 一段文字里还没提示过、也不在列表中的链接；freshCopy=true 表示用户刚刚重新按了 ⌘C，网盘分享链接允许再次弹出
+    func newClipboardLinks(in text: String, freshCopy: Bool = false) -> [String] {
         guard text.count < 20000 else { return [] }
         return LinkKind.pastedLinks(from: text).filter { link in
-            !seenClipboard.contains(link) && (LinkKind.baiduShareURL(link) != nil || !items.contains { $0.linkKey == Self.linkKey(link) })
+            let isShare = LinkKind.baiduShareURL(link) != nil
+                || LinkKind.quarkShareURL(link) != nil
+                || LinkKind.alipanShareURL(link) != nil
+                || LinkKind.isWeChatChannelShare(link)
+            if !freshCopy && seenClipboard.contains(link) { return false }
+            return isShare || !items.contains { $0.linkKey == Self.linkKey(link) }
         }
     }
 
@@ -2653,6 +2907,7 @@ final class DownloadStore: ObservableObject {
     }
 
     private func didFinish(_ item: Item) {
+        CloudPanManager.shared.markTaskFinished(linkKey: item.linkKey)
         if case .thunder = item.source { notice = String(localized: "「\(item.title)」迅雷已下完。\(countRescue())") }
         if let f = item.location ?? item.file { Self.markQuarantine(f, source: item.link) }
         if Prefs.doneSound { Self.playDoneSound() }
@@ -2667,6 +2922,22 @@ final class DownloadStore: ObservableObject {
             c.categoryIdentifier = Self.doneCategory
             if let f = item.file { c.userInfo = ["path": f.path] }
             center.add(UNNotificationRequest(identifier: item.id, content: c, trigger: nil))
+        }
+    }
+
+    private func notifyExportDone(file: URL) {
+        Self.playDoneSound()
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .authorized else { return }
+            let c = UNMutableNotificationContent()
+            c.title = L("带字幕视频已导出")
+            c.body = file.lastPathComponent
+            c.sound = nil
+            c.categoryIdentifier = Self.doneCategory
+            c.userInfo = ["path": file.path]
+            center.add(UNNotificationRequest(identifier: "export-" + UUID().uuidString, content: c, trigger: nil))
         }
     }
 
@@ -2899,7 +3170,9 @@ final class DownloadStore: ObservableObject {
     }
 
     func retry(_ item: Item) {
-        if LinkKind.baiduShareURL(item.link) != nil { request([item.link]); return }
+        if LinkKind.baiduShareURL(item.link) != nil || LinkKind.quarkShareURL(item.link) != nil || LinkKind.alipanShareURL(item.link) != nil {
+            request([item.link]); return
+        }
         switch item.source {
         case .archive(let id): archives.resume(id)
         case .baidu(let id): baiduDownloads.retry(id)
@@ -3061,11 +3334,16 @@ final class DownloadStore: ObservableObject {
         case .done: .done
         case .failed: .failed(j.error ?? L("下载失败"))
         }
-        return Item(id: j.id.uuidString, source: .video(j.id), title: j.title != j.url ? j.title : j.state == .running ? L("正在读取视频信息") : displayName(j.url), rawTitle: j.title,
+        var it = Item(id: j.id.uuidString, source: .video(j.id), title: j.title != j.url ? j.title : j.state == .running ? L("正在读取视频信息") : displayName(j.url), rawTitle: j.title,
                     origin: j.site, category: .video, status: status, downloaded: j.downloaded, total: j.total, speed: j.speed,
                     file: j.filePath.map { URL(fileURLWithPath: $0) }, createdAt: j.createdAt, thumbRemote: j.thumbnailURL,
                     linkKey: linkKey(j.url), subtitleNotice: j.subtitleNotice, videoStage: j.state == .running ? (j.stage ?? .preparing) : nil,
                     progressOverride: j.progress)
+        if j.state == .done, j.subtitleProcessing == true {
+            let label = j.stage == .transcribing ? L("正在转写语音") : L("正在翻译字幕")
+            it.localProcessing = Item.LocalProcessing(label: label, detail: j.subtitleNotice, progress: max(0.05, min(0.99, j.progress ?? 0.05)))
+        }
+        return it
     }
 
     /// 磁力按 hash 去重（同一资源不同 tracker 参数算同一个）

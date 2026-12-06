@@ -89,6 +89,44 @@ enum LinkKind: Equatable {
         return nil
     }
 
+    static func quarkShareURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(), host == "pan.quark.cn",
+              url.user == nil, url.password == nil else { return nil }
+        let parts = url.path.split(separator: "/")
+        if parts.count >= 2, parts[0].lowercased() == "s", !parts[1].isEmpty { return url }
+        return nil
+    }
+
+    static func alipanShareURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(),
+              ["www.alipan.com", "alipan.com", "www.aliyundrive.com", "aliyundrive.com"].contains(host),
+              url.user == nil, url.password == nil else { return nil }
+        let parts = url.path.split(separator: "/")
+        if parts.count >= 2, parts[0].lowercased() == "s", !parts[1].isEmpty { return url }
+        return nil
+    }
+
+    static func sharePasscode(in url: URL) -> String? {
+        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let raw = items.first(where: { ["pwd", "passcode", "code"].contains($0.name.lowercased()) })?.value else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func withSharePasscode(_ url: URL, passcode: String) -> URL {
+        let code = passcode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.queryItems = (parts.queryItems ?? []).filter { !["pwd", "passcode", "code"].contains($0.name.lowercased()) }
+            + [URLQueryItem(name: "pwd", value: code)]
+        return parts.url ?? url
+    }
+
     static func of(_ raw: String) -> LinkKind? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = s.lowercased()
@@ -128,7 +166,8 @@ enum LinkKind: Equatable {
 
     /// 复制后提示可下载的链接，以及需要引导的分享页。
     static func worthPopup(_ link: String) -> Bool {
-        if isWeChatChannelShare(link) || baiduShareURL(link) != nil { return true }
+        if isWeChatChannelShare(link) || baiduShareURL(link) != nil
+            || quarkShareURL(link) != nil || alipanShareURL(link) != nil { return true }
         guard let kind = of(link) else { return false }
         if kind != .http { return true }
         guard let url = URL(string: link) else { return false }
@@ -153,13 +192,14 @@ enum LinkKind: Equatable {
         var seen = Set<String>()
         return matches.enumerated().compactMap { index, match in
             var s = ns.substring(with: match.range)
-            if let url = baiduShareURL(s),
+                .trimmingCharacters(in: CharacterSet(charactersIn: "）)】》」』,，。.;；!！"))
+            if let url = baiduShareURL(s) ?? quarkShareURL(s) ?? alipanShareURL(s),
                var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-               !(parts.queryItems ?? []).contains(where: { $0.name == "pwd" }) {
+               sharePasscode(in: url) == nil {
                 let start = NSMaxRange(match.range)
                 let end = index + 1 < matches.count ? matches[index + 1].range.location : ns.length
-                let tail = ns.substring(with: NSRange(location: start, length: min(end - start, 120)))
-                if let pattern = try? NSRegularExpression(pattern: #"^\s*(?:提取码|访问码)\s*[:：]\s*([A-Za-z0-9]{4})(?![A-Za-z0-9])"#),
+                let tail = ns.substring(with: NSRange(location: start, length: min(end - start, 160)))
+                if let pattern = try? NSRegularExpression(pattern: #"(?s)^.{0,80}?(?:提取码|访问码|密码|口令)\s*[:：]?\s*([A-Za-z0-9]{4})(?![A-Za-z0-9])"#),
                    let code = pattern.firstMatch(in: tail, range: NSRange(tail.startIndex..., in: tail)),
                    let range = Range(code.range(at: 1), in: tail) {
                     parts.queryItems = (parts.queryItems ?? []) + [URLQueryItem(name: "pwd", value: String(tail[range]))]

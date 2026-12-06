@@ -88,6 +88,38 @@ enum RemovalConfirm {
         if let w = NSApp.keyWindow ?? NSApp.mainWindow { alert.beginSheetModal(for: w, completionHandler: finish) }
         else { finish(alert.runModal()) }
     }
+
+    static func presentBatch(_ items: [Item], store: DownloadStore) {
+        guard !items.isEmpty else { return }
+        if items.count == 1 { present(items[0], store: store); return }
+        let anyActive = items.contains(where: \.isActive)
+        let hasFiles = items.contains { item in
+            if case .pending = item.source { return false }
+            guard !item.fileGone, let f = item.location ?? item.file else { return false }
+            return FileManager.default.fileExists(atPath: f.path)
+        }
+        let alert = NSAlert()
+        alert.messageText = String(format: L("移除所选 %d 个任务？"), items.count)
+        alert.informativeText = anyActive
+            ? L("进行中的下载将停止。")
+            : hasFiles ? L("任务将移到回收站，可以重新下载。") : L("只从列表中移除这些任务。")
+        alert.addButton(withTitle: L("移除"))
+        alert.addButton(withTitle: L("取消"))
+        if hasFiles {
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = anyActive ? L("同时将已下载的部分移到废纸篓") : L("同时将文件移到废纸篓")
+            alert.suppressionButton?.state = UserDefaults.standard.bool(forKey: key) ? .on : .off
+        }
+        let finish: (NSApplication.ModalResponse) -> Void = { r in
+            guard r == .alertFirstButtonReturn else { return }
+            let trash = hasFiles && alert.suppressionButton?.state == .on
+            if hasFiles { UserDefaults.standard.set(trash, forKey: key) }
+            for item in items { store.remove(item, moveFiles: trash) }
+            store.clearSelection()
+        }
+        if let w = NSApp.keyWindow ?? NSApp.mainWindow { alert.beginSheetModal(for: w, completionHandler: finish) }
+        else { finish(alert.runModal()) }
+    }
 }
 
 // MARK: - 侧栏
@@ -309,15 +341,39 @@ private struct Banners: View {
         VStack(spacing: 8) {
             if let links = store.clipboardLinks, let first = links.first {
                 let hasBaiduShare = links.contains { LinkKind.baiduShareURL($0) != nil }
+                let hasQuarkShare = links.contains { LinkKind.quarkShareURL($0) != nil }
+                let hasAlipanShare = links.contains { LinkKind.alipanShareURL($0) != nil }
                 let isWeChatShare = LinkKind.isWeChatChannelShare(first)
                 let text = links.count > 1 ? String(localized: "剪贴板中有 \(links.count) 个链接") :
                     hasBaiduShare ? L("检测到百度网盘分享链接") :
+                    hasQuarkShare ? L("检测到夸克网盘分享链接") :
+                    hasAlipanShare ? L("检测到阿里云盘分享链接") :
                     isWeChatShare ? L("检测到视频号分享链接") : L("剪贴板中有链接：") + DownloadStore.displayName(first)
-                let action = hasBaiduShare ? L("查看下载方式") :
+                let action = hasBaiduShare ? L("闪电下载") :
+                    (hasQuarkShare || hasAlipanShare) ? L("查看文件") :
                     links.count == 1 && isWeChatShare ? L("下载视频号") : L("下载")
                 bar(icon: "doc.on.clipboard", text: text, tint: Theme.tint) {
-                    Button(action) { store.acceptClipboard() }.buttonStyle(.borderedProminent).tint(Theme.tint).controlSize(.small)
-                    Button("忽略") { store.clipboardLinks = nil }.buttonStyle(.plain).foregroundStyle(Theme.sub).font(.system(size: 12))
+                    Button(action) { store.acceptClipboard() }.buttonStyle(.borderedProminent).tint(Theme.tint).controlSize(.regular)
+                    if hasBaiduShare {
+                        Button(L("百度网盘打开")) {
+                            for link in links {
+                                if let url = URL(string: link) { NSWorkspace.shared.open(url) }
+                            }
+                            store.clipboardLinks = nil
+                        }
+                        .controlSize(.regular)
+                    }
+                    Button {
+                        store.clipboardLinks = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Theme.sub)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(Color.primary.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("关闭提示"))
                 }
             }
             if let n = store.notice {
@@ -348,11 +404,11 @@ private struct Banners: View {
             Spacer(minLength: 8)
             actions()
         }
-        .padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 48)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint.opacity(0.10)))
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.window))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(0.35), lineWidth: 1))
-        .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+        .padding(.horizontal, 14).padding(.vertical, 9).frame(minHeight: 46)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(0.28), lineWidth: 1))
+        .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 }
@@ -361,27 +417,131 @@ private struct Banners: View {
 
 private struct ActivePage: View {
     @ObservedObject var store: DownloadStore
+
     var body: some View {
         let items = store.activeItems
+        let selectedItems = items.filter { store.isSelected($0.id) }
         VStack(alignment: .leading, spacing: 0) {
             // 没有任务时不显示速度区，只留空状态
             if items.isEmpty {
                 EmptyState()
             } else {
                 SpeedHero(store: store).frame(height: 156).padding(.top, 8).padding(.bottom, 20)
-                Text(items.allSatisfy(\.isFailed) ? L("未完成") : L("进行中"))
-                    .font(.system(size: 15, weight: .semibold)).padding(.bottom, 6)
+                HStack(spacing: 10) {
+                    Text(items.allSatisfy(\.isFailed) ? L("未完成") : L("进行中"))
+                        .font(.system(size: 15, weight: .semibold))
+                    if items.count > 1 {
+                        Text("\(items.count)")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    if selectedItems.count >= 2 {
+                        Text(String(format: L("已选 %d 项"), selectedItems.count))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Theme.text)
+                            .monospacedDigit()
+                        if selectedItems.contains(where: { $0.canPause && $0.status != .paused && !$0.isFailed }) {
+                            BatchActionButton(title: L("暂停"), symbol: "pause.fill") {
+                                for item in selectedItems where item.canPause && item.status != .paused && !item.isFailed {
+                                    store.togglePause(item)
+                                }
+                            }
+                        }
+                        if selectedItems.contains(where: { $0.status == .paused || $0.isFailed }) {
+                            BatchActionButton(title: L("继续"), symbol: "play.fill") {
+                                for item in selectedItems where item.status == .paused || item.isFailed {
+                                    store.togglePause(item)
+                                }
+                            }
+                        }
+                        BatchActionButton(title: L("移除"), symbol: "trash") {
+                            RemovalConfirm.presentBatch(selectedItems, store: store)
+                        }
+                        BatchCloseButton { store.clearSelection() }
+                    }
+                }
+                .padding(.bottom, 8)
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(items) { TaskRow(store: store, item: $0).id($0.id) }
+                            ForEach(items) { item in
+                                TaskRow(store: store, item: item, siblings: items).id(item.id)
+                            }
                         }
+                        .padding(.bottom, (store.clipboardLinks != nil || store.notice != nil) ? 68 : 8)
                     }
                     .scrollIndicators(.automatic)
                     .modifier(ScrollToTask(store: store, ids: items.map(\.id), proxy: proxy))
                 }
+                // 隐藏快捷键：⌘A 全选进行中任务，Esc 取消选择
+                HStack(spacing: 0) {
+                    Button("") { store.selectAll(in: items) }
+                        .keyboardShortcut("a", modifiers: .command)
+                    Button("") { store.clearSelection() }
+                        .keyboardShortcut(.escape, modifiers: [])
+                }
+                .frame(width: 0, height: 0)
+                .opacity(0)
             }
         }
+    }
+}
+
+/// 中性胶囊批量操作按钮：白底细边 + 深灰文字图标（与顶部「全部暂停」同款克制质感，不抢主按钮风头、不扎眼）。
+private struct BatchActionButton: View {
+    let title: String
+    let symbol: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 11.5, weight: .semibold))
+                Text(title).font(.system(size: 13, weight: .medium))
+            }
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(hovered ? Color.primary.opacity(0.07) : Color(nsColor: .controlBackgroundColor))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(hovered ? 0.18 : 0.12), lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+/// 与 BatchActionButton 同系列的白底细边圆形关闭按钮（取消多选），视觉统一、不显灰暗发虚。
+private struct BatchCloseButton: View {
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(hovered ? Theme.text : Theme.sub)
+                .frame(width: 28, height: 28)
+                .background(
+                    Circle()
+                        .fill(hovered ? Color.primary.opacity(0.07) : Color(nsColor: .controlBackgroundColor))
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.primary.opacity(hovered ? 0.18 : 0.12), lineWidth: 0.8)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(L("取消选择（Esc）"))
     }
 }
 
@@ -413,38 +573,58 @@ private struct ScrollToTask: ViewModifier {
     }
 }
 
-/// 速度横幅：速度曲线铺满整幅当背景，大号速度压在上面
+/// 速度横幅：速度曲线铺满整幅当背景，大号速度压在上面；全部任务都在本地后处理（转写/翻译/合并）时切换为处理状态，不再显示 0 B/s 或残留网速
 private struct SpeedHero: View {
     @ObservedObject var store: DownloadStore
     var body: some View {
         let speed = store.totalSpeed
-        let moving = store.activeItems.contains { $0.status == .running || $0.status == .waiting || $0.isResolving }
-        let parts = moving ? speed.speedText.split(separator: " ").map { String($0) } : [L("已暂停")]
+        let downloading = store.activeItems.contains {
+            ($0.status == .running || $0.status == .waiting || $0.isResolving)
+                && $0.videoStage?.isPostProcessing != true
+                && $0.archiveProgress?.packing != true
+        }
+        let postStage = store.activeItems.first { $0.status == .running && $0.videoStage?.isPostProcessing == true }?.videoStage
+        let onlyPostProcessing = !downloading && postStage != nil
+        let moving = downloading || onlyPostProcessing
+        let postHeadline: String = switch postStage {
+        case .transcribing: L("正在转写语音")
+        case .translating: L("正在翻译字幕")
+        case .merging: L("正在合并音视频")
+        case .converting: L("正在导出视频")
+        default: L("正在处理")
+        }
+        let parts = downloading ? speed.speedText.split(separator: " ").map { String($0) }
+            : onlyPostProcessing ? [postHeadline]
+            : [L("已暂停")]
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         ZStack(alignment: .topLeading) {
             shape.fill(LinearGradient(colors: [Theme.tint.opacity(0.10), Theme.tint.opacity(0.03)], startPoint: .topLeading, endPoint: .bottomTrailing))
             SpeedChart(values: store.speedHistory)
                 .padding(.top, 34)
-                .opacity(store.speedHistory.contains { $0 > 0 } ? 1 : 0.0)
+                .opacity(!onlyPostProcessing && store.speedHistory.contains { $0 > 0 } ? 1 : 0.0)
                 .clipShape(shape)
             VStack(alignment: .leading, spacing: 0) {
-                Text("本机下载速度").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.sub)
+                Text(onlyPostProcessing ? L("本地处理中") : L("本机下载速度")).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.sub)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(parts.first ?? "0").font(.system(size: 52, weight: .bold, design: .rounded)).monospacedDigit()
+                    Text(parts.first ?? "0").font(.system(size: onlyPostProcessing ? 36 : 52, weight: .bold, design: .rounded)).monospacedDigit()
                         .contentTransition(.numericText())
-                    Text(parts.dropFirst().joined(separator: " ")).font(.system(size: 19, weight: .semibold, design: .rounded)).foregroundStyle(Theme.sub)
+                    if !onlyPostProcessing {
+                        Text(parts.dropFirst().joined(separator: " ")).font(.system(size: 19, weight: .semibold, design: .rounded)).foregroundStyle(Theme.sub)
+                    }
                 }
+                .frame(minHeight: 62, alignment: .bottomLeading)
                 HStack(spacing: 14) {
                     let failed = store.activeItems.filter(\.isFailed).count
                     let n = store.activeItems.count - failed
                     if n > 0 { Text("\(n) 项进行中") }
                     if failed > 0 { Text("\(failed) 项失败") }
+                    if onlyPostProcessing { Text(L("视频已下载完成")) }
                     let reclaiming = store.activeItems.filter { $0.checking && $0.fromThunder }.count
                     let checking = store.activeItems.filter(\.checking).count - reclaiming
                     if reclaiming > 0 { Text("\(reclaiming) 项正在取回迅雷素材") }
                     if checking > 0 { Text("\(checking) 项正在校验已下载的部分") }
                     let eta = remainingText(store.etaAll).replacingOccurrences(of: "剩余 ", with: "").replacingOccurrences(of: " left", with: "")
-                    if moving, !eta.isEmpty { Text("预计 \(eta)后全部完成") }
+                    if moving, !onlyPostProcessing, !eta.isEmpty { Text("预计 \(eta)后全部完成") }
                 }
                 .font(.system(size: 13)).foregroundStyle(Theme.sub).padding(.top, 4)
             }
@@ -697,7 +877,7 @@ private struct Thumb: View {
                 Image(nsImage: poster).resizable().aspectRatio(contentMode: .fit)
                     .shadow(color: .black.opacity(0.35), radius: 4)
                     .padding(.vertical, h * 0.06)
-            } else if let img = thumbs.image(for: item.id) ?? localImage {
+            } else if let img = thumbs.image(for: item.id) ?? (item.isActive ? nil : localImage) {
                 Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
             } else {
                 let style = visualStyle
@@ -727,6 +907,7 @@ private struct Thumb: View {
 struct TaskRow: View {
     @ObservedObject var store: DownloadStore
     let item: Item
+    var siblings: [Item] = []
     @StateObject private var hover = HoverBox()
 
     var body: some View {
@@ -744,18 +925,30 @@ struct TaskRow: View {
                     if let archive = item.archiveProgress {
                         Text("已下载 \(archive.saved)/\(archive.total) 个文件")
                     }
-                    if item.videoStage == .translating {
+                    if item.videoStage == .transcribing {
+                        Text(L("视频已下载 · 正在转写语音")).foregroundStyle(Theme.tint)
+                    } else if item.videoStage == .translating {
                         Text(L("视频已下载 · 正在翻译双语字幕")).foregroundStyle(Theme.tint)
                     }
-                    if case .failed(let m) = item.status { Text(m).foregroundStyle(Theme.failed) }
                 }
                 .font(.system(size: 13)).foregroundStyle(Theme.sub).lineLimit(1)
                 .frame(height: 18)
-                ProgressBar(value: item.cloudProgress.map { Double($0) / 100 } ?? item.progress, dim: item.status == .paused || item.isResolving || item.checking,
-                            busy: item.videoStage == .preparing || item.videoStage == .transcribing,
-                            finishing: item.videoStage == .merging || item.videoStage == .converting || item.archiveProgress?.packing == true)
-                    .padding(.top, 7)
+                if case .failed(let m) = item.status {
+                    Text(m)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color(red: 0.72, green: 0.34, blue: 0.22))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(m)
+                        .padding(.top, 2)
+                } else {
+                    ProgressBar(value: item.cloudProgress.map { Double($0) / 100 } ?? item.progress, dim: item.status == .paused || item.isResolving || item.checking,
+                                busy: item.videoStage == .preparing,
+                                finishing: item.videoStage == .merging || (item.videoStage == .converting && item.progress <= 0.05) || item.archiveProgress?.packing == true)
+                        .padding(.top, 7)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .trailing, spacing: 3) {
                 Text(L(primary)).font(.system(size: 15, weight: .medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).frame(height: 20)
                 if item.thunderClosed {
@@ -805,25 +998,41 @@ struct TaskRow: View {
                 CircleIconButton(symbol: "xmark", help: L("移除这条任务")) { store.removalTarget = item }
             }
             .frame(width: 164, alignment: .trailing)
-            .opacity(hover.on || selected ? 1 : 0)
+            .opacity(hover.on || (selected && store.selectedIDs.count <= 1) ? 1 : 0)
         }
         .padding(.vertical, 10).padding(.horizontal, 10)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(store.flashID == item.id ? Theme.tint.opacity(0.22) : (selected ? Theme.tint.opacity(0.13) : .clear)))
+        .background(selectionShape
+            .fill(store.flashID == item.id ? Theme.tint.opacity(0.22)
+                  : selected ? Theme.tint.opacity(0.14)
+                  : hover.on ? Color.primary.opacity(0.055)
+                  : .clear))
         .overlay {
-            // 刚被「定位」过来的那条：描一圈亮边，眼睛能跟上（重复添加链接时）
             if store.flashID == item.id {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(Theme.tint.opacity(0.9), lineWidth: 2)
+            } else if !selected && hover.on {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
             }
         }
+        .animation(.easeInOut(duration: 0.14), value: hover.on)
         .animation(.easeInOut(duration: 0.45), value: store.flashID == item.id)
-        .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 0.5).padding(.horizontal, 10).opacity(selected ? 0 : 1) }
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(selected && prevSelected ? Theme.tint.opacity(0.26) : Theme.line)
+                .frame(height: selected && prevSelected ? 0.75 : 0.5)
+                .padding(.horizontal, 10)
+                .opacity((selected && !prevSelected) || hover.on ? 0 : 1)
+        }
         .contentShape(Rectangle())
         .onHover { hover.on = $0 }
-        // 单击立即选中（不等双击判定），双击暂停 / 继续
+        // 单击选中（支持 ⌘ / Shift 多选），双击暂停 / 继续
         .onTapGesture(count: 2) { store.primaryAction(item) }
-        .simultaneousGesture(TapGesture().onEnded { store.selectedID = item.id })
+        .simultaneousGesture(TapGesture().onEnded {
+            let flags = NSEvent.modifierFlags
+            let list = siblings.isEmpty ? store.activeItems : siblings
+            store.selectItem(item.id, in: list, command: flags.contains(.command), shift: flags.contains(.shift))
+        })
         .contextMenu {
             ItemMenu(store: store, item: item)
                 .onAppear {
@@ -832,7 +1041,29 @@ struct TaskRow: View {
         }
     }
 
-    private var selected: Bool { store.selectedID == item.id }
+    private var selected: Bool { store.isSelected(item.id) }
+
+    private var prevSelected: Bool {
+        guard selected, let idx = siblings.firstIndex(where: { $0.id == item.id }), idx > 0 else { return false }
+        return store.isSelected(siblings[idx - 1].id)
+    }
+
+    private var nextSelected: Bool {
+        guard selected, let idx = siblings.firstIndex(where: { $0.id == item.id }), idx + 1 < siblings.count else { return false }
+        return store.isSelected(siblings[idx + 1].id)
+    }
+
+    private var selectionShape: UnevenRoundedRectangle {
+        let top: CGFloat = (selected && prevSelected) ? 0 : 12
+        let bottom: CGFloat = (selected && nextSelected) ? 0 : 12
+        return UnevenRoundedRectangle(
+            topLeadingRadius: top,
+            bottomLeadingRadius: bottom,
+            bottomTrailingRadius: bottom,
+            topTrailingRadius: top,
+            style: .continuous
+        )
+    }
 
     private var sizeText: String {
         if item.total == 0 {
@@ -850,8 +1081,10 @@ struct TaskRow: View {
         case .running where item.isBaidu && item.avgSpeed == 0: L("正在等待数据")
         case .running where item.videoStage == .preparing: L("正在解析")
         case .running where item.videoStage == .merging: L("正在合并")
-        case .running where item.videoStage == .converting: L("正在转换")
-        case .running where item.videoStage == .transcribing: L("正在转写语音")
+        case .running where item.videoStage == .converting:
+            item.progress > 0.05 ? String(localized: "导出中 \(Int(item.progress * 100))%") : L("正在导出")
+        case .running where item.videoStage == .transcribing:
+            item.progress > 0.05 ? String(localized: "转写语音 \(Int(item.progress * 100))%") : L("正在转写语音")
         case .running where item.videoStage == .translating:
             item.progress > 0.05 ? String(localized: "翻译字幕 \(Int(item.progress * 100))%") : L("正在翻译字幕")
         case .running where item.thunderClosed: L("迅雷没打开")
@@ -882,7 +1115,7 @@ struct TaskRow: View {
         case .running where item.archiveProgress != nil && item.total == 0 && item.avgSpeed > 0: ""
         case .running where item.videoStage == .preparing: ""   // 标题已写「正在读取视频信息」
         case .running where item.videoStage == .merging: L("合并视频和音频")
-        case .running where item.videoStage == .converting: L("转换为 M4A")
+        case .running where item.videoStage == .converting: item.subtitleNotice ?? L("转换为 M4A")
         case .running where item.videoStage == .transcribing: item.subtitleNotice ?? ""
         case .running where item.videoStage == .translating: item.subtitleNotice ?? L("准备中…")
         case .running where item.videoStage == .audio && item.avgSpeed == 0: L("正在下载音频")
@@ -1002,7 +1235,36 @@ private struct ItemMenu: View {
     @ObservedObject var store: DownloadStore
     let item: Item
     var body: some View {
-        if item.fileGone {
+        let multiSelected = store.isSelected(item.id) ? store.items.filter { store.isSelected($0.id) } : []
+        if multiSelected.count > 1 {
+            if multiSelected.allSatisfy(\.isActive) {
+                if multiSelected.contains(where: { $0.canPause && $0.status != .paused && !$0.isFailed }) {
+                    Button(String(format: L("暂停所选 %d 项"), multiSelected.count)) {
+                        for target in multiSelected where target.canPause && target.status != .paused && !target.isFailed {
+                            store.togglePause(target)
+                        }
+                    }
+                }
+                if multiSelected.contains(where: { $0.status == .paused || $0.isFailed }) {
+                    Button(String(format: L("继续所选 %d 项"), multiSelected.count)) {
+                        for target in multiSelected where target.status == .paused || target.isFailed {
+                            store.togglePause(target)
+                        }
+                    }
+                }
+            } else {
+                let urls = multiSelected.compactMap { $0.location ?? $0.file }
+                if !urls.isEmpty {
+                    Button(String(format: L("在访达中显示所选 %d 项"), multiSelected.count)) {
+                        NSWorkspace.shared.activateFileViewerSelecting(urls)
+                    }
+                }
+            }
+            Divider()
+            Button(String(format: L("移除所选 %d 项…"), multiSelected.count)) {
+                RemovalConfirm.presentBatch(multiSelected, store: store)
+            }
+        } else if item.fileGone {
             Button("从列表移除") { store.remove(item, moveFiles: false) }
         } else {
             if !item.isActive { Button("打开") { store.open(item) } }
@@ -1012,9 +1274,15 @@ private struct ItemMenu: View {
             }
             if !item.isActive, !item.fileGone, let file = item.file {
                 let hasSub = SubtitlePolisher.findSubtitle(for: file) != nil
+                let alreadyTranslated = SubtitlePolisher.hasTranslatedSubtitle(for: file)
                 let isVideo = FileSelection.videoExt.contains(file.pathExtension.lowercased())
                 if hasSub || isVideo {
-                    SubtitleActions(store: store, videoURL: file, hasExternalSubtitle: hasSub)
+                    if !alreadyTranslated {
+                        SubtitleActions(store: store, videoURL: file, hasExternalSubtitle: hasSub)
+                    }
+                    if hasSub && isVideo {
+                        Button("导出带字幕视频") { store.burnHardSubtitles(for: file) }
+                    }
                     if SubtitlePolisher.hasBackup(for: file) {
                         Button("恢复原字幕") { store.restoreSubtitles(for: file) }
                     }
@@ -1081,25 +1349,23 @@ struct DonePage: View {
             if let subtitle { Text(subtitle).font(.system(size: 15, weight: .semibold)).padding(.bottom, 10) }
             if selectedItems.count > 1 {
                 HStack(spacing: 10) {
-                    Text(String(localized: "已选 \(selectedItems.count) 项"))
-                        .font(.system(size: 12.5, weight: .medium))
+                    Text(String(format: L("已选 %d 项"), selectedItems.count))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .monospacedDigit()
                     Spacer()
-                    Button("在访达中显示") {
+                    BatchActionButton(title: L("访达显示"), symbol: "folder") {
                         let urls = selectedItems.compactMap { $0.location ?? $0.file }
                         if !urls.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(urls) }
                     }
-                    .buttonStyle(.bordered).controlSize(.small)
-                    Button("全部移除") {
-                        for it in selectedItems { store.remove(it, moveFiles: false) }
-                        store.clearSelection()
+                    BatchActionButton(title: L("移除"), symbol: "trash") {
+                        RemovalConfirm.presentBatch(selectedItems, store: store)
                     }
-                    .buttonStyle(.bordered).controlSize(.small)
-                    Button("取消选择") { store.clearSelection() }
-                        .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Theme.sub)
+                    BatchCloseButton { store.clearSelection() }
                 }
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.tint.opacity(0.08)))
-                .padding(.bottom, 8)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.04)))
+                .padding(.bottom, 10)
             }
             if items.isEmpty {
                 Text("暂无").font(.system(size: 14)).foregroundStyle(Theme.sub)
@@ -1112,7 +1378,7 @@ struct DonePage: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture { store.clearSelection() }
                             if rowLayout {
-                                LazyVStack(spacing: 4) {
+                                LazyVStack(spacing: 0) {
                                     ForEach(items) { DoneRow(store: store, item: $0, siblings: items, hoveredID: $hoveredID).id($0.id) }
                                 }
                                 .padding(.bottom, 24)
@@ -1162,18 +1428,29 @@ private struct DoneRow: View {
                         CircleIconButton(symbol: "trash", help: L("移除")) { store.clearSelection(); store.removalTarget = item }
                     }
                     .frame(width: 66, alignment: .trailing)
-                    .opacity(hovering || selected ? 1 : 0)
-                    .allowsHitTesting(hovering || selected)
-                    Text(item.fileGone ? L("文件不在原位置") : L("已完成"))
-                        .font(.system(size: 12.5)).foregroundStyle(Theme.sub)
-                        .fixedSize()
+                    .opacity(hovering || (selected && store.selectedIDs.count <= 1) ? 1 : 0)
+                    .allowsHitTesting(hovering || (selected && store.selectedIDs.count <= 1))
+                    if let proc = item.localProcessing {
+                        Text("\(proc.label) \(Int(proc.progress * 100))%")
+                            .font(.system(size: 12.5, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(Theme.tint)
+                            .fixedSize()
+                    } else {
+                        Text(item.fileGone ? L("文件不在原位置") : L("已完成"))
+                            .font(.system(size: 12.5)).foregroundStyle(Theme.sub)
+                            .fixedSize()
+                    }
                 }
                 HStack(spacing: 8) {
-                    if let cleanupNotice = item.cleanupNotice {
-                        Text(cleanupNotice).lineLimit(1).help(cleanupNotice)
-                    }
-                    if let subtitleNotice = item.subtitleNotice {
-                        Text(subtitleNotice).lineLimit(1).help(subtitleNotice)
+                    if let proc = item.localProcessing, let detail = proc.detail, !detail.isEmpty {
+                        Text(detail).foregroundStyle(Theme.tint).lineLimit(1)
+                    } else {
+                        if let cleanupNotice = item.cleanupNotice {
+                            Text(cleanupNotice).lineLimit(1).help(cleanupNotice)
+                        }
+                        if let subtitleNotice = item.subtitleNotice {
+                            Text(subtitleNotice).lineLimit(1).help(subtitleNotice)
+                        }
                     }
                     if !item.origin.isEmpty { Text(L(item.origin)) }
                     if item.total > 0 { Text(item.total.bytesText) }
@@ -1182,11 +1459,20 @@ private struct DoneRow: View {
                     }
                 }
                 .font(.system(size: 12.5)).foregroundStyle(Theme.sub).lineLimit(1)
+                if let proc = item.localProcessing {
+                    ProgressBar(value: proc.progress, dim: false, busy: false, finishing: false)
+                        .padding(.top, 2)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(8)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.tint.opacity(selected ? 0.12 : (hovering ? 0.04 : 0))))
+        .background(selectionShape.fill(selected ? Theme.tint.opacity(0.13) : (hovering ? Color.primary.opacity(0.05) : .clear)))
+        .overlay(alignment: .top) {
+            if selected && prevSelected {
+                Rectangle().fill(Theme.tint.opacity(0.26)).frame(height: 0.75).padding(.horizontal, 10)
+            }
+        }
         .contentShape(Rectangle())
         .onHover { isOver in
             if isOver { hoveredID = item.id }
@@ -1204,6 +1490,28 @@ private struct DoneRow: View {
                 }
         }
         .help(item.fileGone ? L("文件已不在原位置，可右键从列表移除") : L("双击打开（支持 ⌘ / Shift 多选）"))
+    }
+
+    private var prevSelected: Bool {
+        guard selected, let idx = siblings.firstIndex(where: { $0.id == item.id }), idx > 0 else { return false }
+        return store.isSelected(siblings[idx - 1].id)
+    }
+
+    private var nextSelected: Bool {
+        guard selected, let idx = siblings.firstIndex(where: { $0.id == item.id }), idx + 1 < siblings.count else { return false }
+        return store.isSelected(siblings[idx + 1].id)
+    }
+
+    private var selectionShape: UnevenRoundedRectangle {
+        let top: CGFloat = (selected && prevSelected) ? 0 : 10
+        let bottom: CGFloat = (selected && nextSelected) ? 0 : 10
+        return UnevenRoundedRectangle(
+            topLeadingRadius: top,
+            bottomLeadingRadius: bottom,
+            bottomTrailingRadius: bottom,
+            topTrailingRadius: top,
+            style: .continuous
+        )
     }
 
 }

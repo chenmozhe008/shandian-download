@@ -322,6 +322,146 @@ enum SubtitlePolisher {
         return candidates.sorted { $0.rank != $1.rank ? $0.rank < $1.rank : $0.url.lastPathComponent < $1.url.lastPathComponent }.first?.url
     }
 
+    /// 判断该视频是否已经过翻译（已生成双语字幕或存在原字幕隐藏备份），避免右键菜单重复显示翻译入口。
+    static func hasTranslatedSubtitle(for videoURL: URL) -> Bool {
+        if hasBackup(for: videoURL) { return true }
+        let dir = videoURL.deletingLastPathComponent()
+        let stem = videoURL.deletingPathExtension().lastPathComponent.lowercased()
+        let prefix = stem + "."
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return false
+        }
+        return entries.contains { url in
+            let raw = url.lastPathComponent
+            guard !raw.hasPrefix("."), subtitleExts.contains(url.pathExtension.lowercased()) else { return false }
+            let name = raw.lowercased()
+            guard name.hasPrefix(prefix), isRegularSubtitle(url) else { return false }
+            let tail = String(name.dropFirst(prefix.count))
+            return isBilingualTail(tail)
+        }
+    }
+
+    /// 压制硬字幕时优先选精排双语 ASS，其次中文 ASS，再回退到 SRT/VTT。
+    static func preferredBurnSubtitle(for videoURL: URL) -> URL? {
+        let dir = videoURL.deletingLastPathComponent()
+        let stem = videoURL.deletingPathExtension().lastPathComponent.lowercased()
+        let prefix = stem + "."
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return nil
+        }
+        var candidates: [(rank: Int, url: URL)] = []
+        for url in entries {
+            let rawName = url.lastPathComponent
+            guard !rawName.hasPrefix(".") else { continue }
+            let ext = url.pathExtension.lowercased()
+            guard subtitleExts.contains(ext) else { continue }
+            let name = rawName.lowercased()
+            guard name.hasPrefix(prefix), isRegularSubtitle(url) else { continue }
+            let tail = String(name.dropFirst(prefix.count))
+            let isZh = tail.hasPrefix("zh.") || tail.hasPrefix("zh-hans.") || tail.hasPrefix("zh-cn.") || tail.hasPrefix("zh-hant.") || tail.hasPrefix("zh-tw.") || tail.hasPrefix("ai-zh.")
+            let rank: Int
+            if ext == "ass" && isBilingualTail(tail) { rank = 0 }
+            else if ext == "ass" && isZh { rank = 1 }
+            else if ext == "ass" { rank = 2 }
+            else if isBilingualTail(tail) { rank = 3 }
+            else if isZh { rank = 4 }
+            else { rank = 5 }
+            candidates.append((rank, url))
+        }
+        return candidates.sorted { $0.rank != $1.rank ? $0.rank < $1.rank : $0.url.lastPathComponent < $1.url.lastPathComponent }.first?.url
+    }
+
+    /// 从 ffmpeg 输出解析总时长（Duration: HH:MM:SS.xx）或当前进度时间（time=HH:MM:SS.xx），返回秒数。
+    static func parseFFmpegTimeSeconds(in line: String, prefix: String) -> Double? {
+        let escaped = NSRegularExpression.escapedPattern(for: prefix)
+        guard let re = try? NSRegularExpression(pattern: escaped + #"(\d+):(\d{2}):(\d{2}(?:\.\d+)?)"#),
+              let m = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+              let r1 = Range(m.range(at: 1), in: line),
+              let r2 = Range(m.range(at: 2), in: line),
+              let r3 = Range(m.range(at: 3), in: line),
+              let h = Double(line[r1]), let min = Double(line[r2]), let s = Double(line[r3]) else { return nil }
+        return h * 3600 + min * 60 + s
+    }
+
+    /// 将外挂精排双语字幕硬压进新 MP4 文件（不覆盖原片），优先使用 macOS VideoToolbox 硬件加速，失败回退 libx264，并实时回调 0–1 进度。
+    static func burnHardSubtitles(videoURL: URL, progress: (@Sendable (Double) -> Void)? = nil) -> URL? {
+        guard let ffmpeg = Thumbnails.ffmpeg,
+              let subURL = preferredBurnSubtitle(for: videoURL) else { return nil }
+        let fm = FileManager.default
+        let dir = videoURL.deletingLastPathComponent()
+        let stem = videoURL.deletingPathExtension().lastPathComponent
+        var dest = dir.appendingPathComponent("\(stem)（带字幕）.mp4")
+        var suffix = 2
+        while fm.fileExists(atPath: dest.path) {
+            dest = dir.appendingPathComponent("\(stem)（带字幕 \(suffix)）.mp4")
+            suffix += 1
+        }
+        let subExt = subURL.pathExtension.lowercased()
+        let tempSub = fm.temporaryDirectory.appendingPathComponent("shandian-burn-\(UUID().uuidString).\(subExt)")
+        let tempOut = dir.appendingPathComponent(".\(stem).burn.\(UUID().uuidString.prefix(8)).mp4")
+        defer {
+            try? fm.removeItem(at: tempSub)
+            try? fm.removeItem(at: tempOut)
+        }
+        guard (try? fm.copyItem(at: subURL, to: tempSub)) != nil else { return nil }
+        let filterName = subExt == "ass" ? "ass" : "subtitles"
+        let vf = "\(filterName)=\(tempSub.path)"
+
+        let attempts: [[String]] = [
+            ["-y", "-nostdin", "-v", "info", "-stats", "-i", videoURL.path, "-vf", vf, "-sn",
+             "-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p",
+             "-c:a", "copy", "-movflags", "+faststart", tempOut.path],
+            ["-y", "-nostdin", "-v", "info", "-stats", "-i", videoURL.path, "-vf", vf, "-sn",
+             "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
+             "-c:a", "copy", "-movflags", "+faststart", tempOut.path],
+        ]
+        for args in attempts {
+            try? fm.removeItem(at: tempOut)
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: ffmpeg)
+            proc.arguments = args
+            proc.standardOutput = FileHandle.nullDevice
+            let errPipe = Pipe()
+            proc.standardError = errPipe
+            do {
+                try proc.run()
+                let reader = errPipe.fileHandleForReading
+                var pending = Data()
+                var totalDuration: Double = 0
+                var lastReport = Date.distantPast
+                while true {
+                    let chunk = reader.availableData
+                    if chunk.isEmpty { break }
+                    pending.append(chunk)
+                    while let idx = pending.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
+                        let lineData = pending.prefix(upTo: idx)
+                        pending.removeSubrange(...idx)
+                        guard let line = String(data: lineData, encoding: .utf8), !line.isEmpty else { continue }
+                        if totalDuration <= 0, let d = parseFFmpegTimeSeconds(in: line, prefix: "Duration: "), d > 0 {
+                            totalDuration = d
+                        }
+                        if totalDuration > 0, let t = parseFFmpegTimeSeconds(in: line, prefix: "time="),
+                           Date().timeIntervalSince(lastReport) >= 0.25 {
+                            lastReport = Date()
+                            progress?(min(0.99, max(0.05, t / totalDuration)))
+                        }
+                    }
+                }
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0,
+                   let size = (try? tempOut.resourceValues(forKeys: [.fileSizeKey]).fileSize),
+                   size >= 65_536 {
+                    try fm.moveItem(at: tempOut, to: dest)
+                    progress?(1.0)
+                    return dest
+                }
+            } catch {
+                continue
+            }
+        }
+        return nil
+    }
+
     private static func isRegularSubtitle(_ url: URL) -> Bool {
         let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         return values?.isRegularFile == true && values?.isSymbolicLink == false && (values?.fileSize ?? 0) > 0
@@ -456,9 +596,10 @@ enum SubtitlePolisher {
         return target
     }
 
-    /// 翻译完成后无损将新译文字幕封装为视频默认字幕轨（替换旧内嵌英文轨），确保 QuickTime / IINA / VLC 双击即加载翻译字幕。
-    /// MP4 / MOV 的 mov_text 不识别 ASS 的 PlayResY 缩放，直接转 ASS 会写入超大 <font size="40">；
-    /// 因此封装 mov_text 时先剥离 ASS 样式写成干净纯文本 SRT，让 QuickTime 按系统原生舒适字号渲染。
+    /// 翻译完成后处理视频内嵌字幕轨：
+    /// - MKV 支持无损内嵌 ASS 样式，直接封装为默认字幕轨；
+    /// - MP4 / MOV 的 mov_text 无法保留 ASS 样式，且 FFmpeg 封装后容器层会强制写入 default=1 导致 IINA 总是抢先加载大号无样式内嵌字幕；
+    ///   因此 MP4 / MOV 仅清理旧内嵌字幕轨（-sn），让 IINA / VLC 双击即自动加载同目录精排双语 .ass（需要单文件成品时走右键「导出带字幕视频」）。
     static func embedSubtitle(subtitleURL: URL, into videoURL: URL) {
         guard let ffmpeg = Thumbnails.ffmpeg else { return }
         let ext = videoURL.pathExtension.lowercased()
@@ -471,38 +612,36 @@ enum SubtitlePolisher {
         let tmp = dir.appendingPathComponent(".\(stem).submux.\(UUID().uuidString.prefix(8)).\(ext)")
         defer { try? fm.removeItem(at: tmp) }
 
-        var inputSubURL = subtitleURL
-        var tempCleanSRT: URL? = nil
-        defer { if let tempCleanSRT { try? fm.removeItem(at: tempCleanSRT) } }
-        if ext != "mkv", subtitleURL.pathExtension.lowercased() == "ass",
-           let assText = try? String(contentsOf: subtitleURL, encoding: .utf8) {
-            let plainCues = parseASSPlainText(assText)
-            if !plainCues.isEmpty {
-                let srtURL = dir.appendingPathComponent(".\(stem).submux.\(UUID().uuidString.prefix(8)).srt")
-                if (try? Data(renderSRT(plainCues).utf8).write(to: srtURL)) != nil {
-                    inputSubURL = srtURL
-                    tempCleanSRT = srtURL
-                }
-            }
+        var args: [String]
+        if ext == "mkv" {
+            args = [
+                "-y", "-nostdin", "-v", "error",
+                "-i", videoURL.path,
+                "-i", subtitleURL.path,
+                "-map", "0:v",
+                "-map", "0:a?",
+                "-map", "1:0",
+                "-c:v", "copy",
+                "-c:a", "copy",
+                "-c:s", "copy",
+                "-metadata:s:s:0", "language=chi",
+                "-metadata:s:s:0", "title=中文字幕",
+                "-disposition:s:0", "default",
+                tmp.path,
+            ]
+        } else {
+            args = [
+                "-y", "-nostdin", "-v", "error",
+                "-i", videoURL.path,
+                "-map", "0:v",
+                "-map", "0:a?",
+                "-sn",
+                "-c:v", "copy",
+                "-c:a", "copy",
+                "-movflags", "+faststart",
+                tmp.path,
+            ]
         }
-
-        let subCodec = ext == "mkv" ? "copy" : "mov_text"
-        var args = [
-            "-y", "-nostdin", "-v", "error",
-            "-i", videoURL.path,
-            "-i", inputSubURL.path,
-            "-map", "0:v",
-            "-map", "0:a?",
-            "-map", "1:0",
-            "-c:v", "copy",
-            "-c:a", "copy",
-            "-c:s", subCodec,
-            "-metadata:s:s:0", "language=chi",
-            "-metadata:s:s:0", "title=中文字幕",
-            "-disposition:s:0", "default",
-        ]
-        if ext != "mkv" { args += ["-movflags", "+faststart"] }
-        args.append(tmp.path)
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: ffmpeg)
         proc.arguments = args
@@ -876,17 +1015,34 @@ enum SubtitlePolisher {
         for i in 0..<(out.count - 1) {
             let gap = out[i + 1].startMs - out[i].endMs
             guard gap <= 320 else { continue }
-            let left = out[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let right = out[i + 1].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var left = out[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var right = out[i + 1].text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !left.contains(where: \.isCJK), !right.contains(where: \.isCJK) else { continue }
+
+            // 1. 若上一句未结束而下一句开头只有一个紧贴句末标点的词（如 "you? Well..." / "it. What..."），把该词拉回上一句末尾，避免劈碎句子
+            if !(left.last.map { ".!?".contains($0) } ?? false),
+               let firstSpace = right.firstIndex(of: " ") {
+                let firstWord = String(right[..<firstSpace]).trimmingCharacters(in: .whitespaces)
+                let rest = String(right[right.index(after: firstSpace)...]).trimmingCharacters(in: .whitespaces)
+                if !rest.isEmpty, firstWord.count <= 10,
+                   firstWord.last.map({ ".!?".contains($0) }) == true {
+                    left = left + " " + firstWord
+                    right = rest
+                    out[i].text = left
+                    out[i + 1].text = right
+                    continue
+                }
+            }
+
             guard let lastSpace = left.lastIndex(of: " ") else { continue }
             let head = String(left[..<lastSpace]).trimmingCharacters(in: .whitespaces)
             let tailWord = String(left[left.index(after: lastSpace)...]).trimmingCharacters(in: .whitespaces)
             guard !head.isEmpty, !tailWord.isEmpty else { continue }
             let tailClean = tailWord.trimmingCharacters(in: CharacterSet.punctuationCharacters).lowercased()
             let rightFirstWord = right.split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
-            let isDangling = danglingTrailingWords.contains(tailClean)
-            let isSplitProperNoun = !(tailWord.last.map { ".!?,".contains($0) } ?? false)
+            let hasEndingPunctuation = tailWord.last.map { ".!?,;:".contains($0) } ?? false
+            let isDangling = !hasEndingPunctuation && danglingTrailingWords.contains(tailClean)
+            let isSplitProperNoun = !hasEndingPunctuation
                 && (tailWord.first.map { $0.isASCII && $0.isUppercase } ?? false)
                 && (rightFirstWord.first.map { $0.isASCII && $0.isUppercase } ?? false)
                 && !(rightFirstWord == "I" || rightFirstWord.hasPrefix("I'"))
@@ -1049,7 +1205,7 @@ enum SubtitlePolisher {
     }
 
     /// 生成影视规范样式的 ASS 字幕（1920×1080 基准）：
-    /// 中文主行 PingFang SC 38px 加粗纯白细黑边，英文副行 Helvetica Neue 23px 柔和浅灰紧贴下方；
+    /// 中文主行 PingFang SC 50px 加粗纯白细黑边，英文副行 Helvetica Neue 32px 柔和浅灰紧贴下方；
     /// 两个字体均为 macOS libass / CoreText 100% 公开可命中字体，避免私有字体回退导致字形怪异。
     static func renderASS(_ cues: [Cue], bilingual: Bool) -> String {
         let header = """
@@ -1062,8 +1218,8 @@ enum SubtitlePolisher {
 
         [V4+ Styles]
         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-        Style: Default,PingFang SC,38,&H00FFFFFF,&H000000FF,&H00181818,&H64000000,1,0,0,0,100,100,0,0,1,1.6,0.8,2,60,60,34,1
-        Style: Secondary,Helvetica Neue,23,&H00E0E0E0,&H000000FF,&H00181818,&H64000000,0,0,0,0,100,100,0,0,1,1.2,0.6,2,60,60,34,1
+        Style: Default,PingFang SC,50,&H00FFFFFF,&H000000FF,&H00181818,&H64000000,1,0,0,0,100,100,0,0,1,2.2,1.0,2,60,60,40,1
+        Style: Secondary,Helvetica Neue,32,&H00E0E0E0,&H000000FF,&H00181818,&H64000000,0,0,0,0,100,100,0,0,1,1.6,0.8,2,60,60,40,1
 
         [Events]
         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -1137,26 +1293,37 @@ enum SubtitlePolisher {
         let key = config.effectiveAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !base.isEmpty, !config.model.isEmpty,
               let url = URL(string: base + (config.provider == .anthropic ? "/messages" : "/chat/completions")) else { return [] }
-        let head = cues.prefix(12).map(\.text)
-        let midStart = cues.count > 36 ? cues.count / 2 - 5 : cues.count
-        let mid = midStart < cues.count ? Array(cues.dropFirst(midStart).prefix(10).map(\.text)) : []
-        let tailStart = max(head.count, cues.count - 12)
-        let tail = cues.count > 24 ? Array(cues.dropFirst(tailStart).map(\.text)) : []
-        let sample = (head + mid + tail).joined(separator: "\n")
+        // 覆盖全片均匀抽样（最多 60 行），确保中后段出现的产品名、人名和疑似听写错词也能进入术语表
+        let sampleLines: [String]
+        if cues.count <= 60 {
+            sampleLines = cues.map(\.text)
+        } else {
+            let slices = 6
+            let perSlice = 10
+            var picked: [String] = []
+            for s in 0..<slices {
+                let start = (cues.count - perSlice) * s / max(1, slices - 1)
+                picked += cues[start..<min(cues.count, start + perSlice)].map(\.text)
+            }
+            sampleLines = picked
+        }
+        let sample = sampleLines.joined(separator: "\n")
         let prompt = """
-        从下面视频标题与字幕片段（含片头、片中、片尾）中提取 3 到 10 个需要全片统一译法的专有名词、产品名或核心技术术语（品牌/产品名如 ChatGPT、Claude Code、Anthropic 保留英文，AI agent 译为 AI 智能体等；若片段中出现明显简称或听写词如指代 ChatGPT 的 Chat，也请标明对应译法）。
+        从下面视频标题与全片字幕抽样中提取 5 到 20 条「术语与听写纠错表」，包含：
+        1. 全片需统一译法的人名、品牌、产品名与核心术语（如 ChatGPT、OpenAI、Anthropic、Codex 保留英文，AI agent 译为 AI 智能体等）；
+        2. 明显的语音听写同音错词（例如把 Anthropic 误听成 on the tropics、把 Demis 误听成 demos、把 Jalapeno 误听成 Palopenia 等），直接写出正确对应。
         每行输出一条，格式严格为「原文 = 译文」，不要输出任何解释或编号。
         """
         let userContent = "标题：\(title)\n\n片段：\n\(sample)"
         var payload: [String: Any] = ["model": config.model]
-        var req = URLRequest(url: url, timeoutInterval: 20)
+        var req = URLRequest(url: url, timeoutInterval: 25)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if config.provider == .anthropic {
             req.setValue(key, forHTTPHeaderField: "x-api-key")
             req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
             payload["system"] = prompt
-            payload["max_tokens"] = 400
+            payload["max_tokens"] = 600
             payload["messages"] = [["role": "user", "content": userContent]]
         } else {
             if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
@@ -1178,13 +1345,13 @@ enum SubtitlePolisher {
         return content.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { $0.contains("=") && $0.count <= 80 }
-            .prefix(10)
+            .prefix(20)
             .map { $0 }
     }
 
     private static func callAI(batch: [String], config: SubtitlePolishConfig, translate: Bool, bilingual: Bool,
                                glossary: [String] = [], toEnglish: Bool = false,
-                               title: String = "", prevContext: [String] = []) async -> (texts: [String], accepted: Int, error: String?) {
+                               title: String = "", prevContext: [String] = [], nextContext: [String] = []) async -> (texts: [String], accepted: Int, error: String?) {
         let base = config.effectiveBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let key = config.effectiveAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !base.isEmpty, !config.model.isEmpty,
@@ -1204,6 +1371,10 @@ enum SubtitlePolisher {
             userBlocks.append("前文语境（仅供参考，绝不要输出到 JSON 中）：\n\(ctx)")
         }
         userBlocks.append("待处理字幕 JSON（共 \(batch.count) 条，键为 \"1\" 到 \"\(batch.count)\"）：\n\(numberedJSON)")
+        if !nextContext.isEmpty {
+            let ctx = nextContext.map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") }.joined(separator: "\n")
+            userBlocks.append("后文语境（仅供参考，用来理解跨行未完的句子，绝不要输出到 JSON 中）：\n\(ctx)")
+        }
         let userContent = userBlocks.joined(separator: "\n\n")
         let glossaryBlock = glossary.isEmpty ? "" : "\n全片统一术语表（务必严格遵守）：\n" + glossary.joined(separator: "\n")
         let systemPrompt = toEnglish
@@ -1446,7 +1617,7 @@ enum SubtitlePolisher {
 
     /// 单批翻译：按模式分流到测试注入、中英双语或常规翻译 / 校对。
     private static func translateBatch(
-        texts: [String], prev: [String], config: SubtitlePolishConfig, translate: Bool, bilingual: Bool,
+        texts: [String], prev: [String], next: [String] = [], config: SubtitlePolishConfig, translate: Bool, bilingual: Bool,
         chineseEnglish: Bool, srcIsEnglish: Bool, isChineseSource: Bool, glossary: [String], title: String,
         aiTranslator: (@Sendable (_ batch: [String], _ isChineseSource: Bool, _ bilingual: Bool) async -> (texts: [String], succeeded: Bool))?
     ) async -> (texts: [String], accepted: Int, error: String?) {
@@ -1456,9 +1627,9 @@ enum SubtitlePolisher {
         }
         if chineseEnglish && !srcIsEnglish {
             async let english = callAI(batch: texts, config: config, translate: true, bilingual: false, toEnglish: true,
-                                       title: title, prevContext: prev)
+                                       title: title, prevContext: prev, nextContext: next)
             async let chinese = callAI(batch: texts, config: config, translate: true, bilingual: false, glossary: glossary,
-                                       title: title, prevContext: prev)
+                                       title: title, prevContext: prev, nextContext: next)
             let (en, zh) = await (english, chinese)
             if zh.accepted == texts.count && en.accepted == texts.count {
                 return (zip(zh.texts, en.texts).map { $0 + "\n" + $1 }, texts.count, nil)
@@ -1466,17 +1637,18 @@ enum SubtitlePolisher {
             return (texts, 0, en.error ?? zh.error)
         }
         let primary = await callAI(batch: texts, config: config, translate: translate, bilingual: bilingual, glossary: glossary,
-                                   title: title, prevContext: prev)
+                                   title: title, prevContext: prev, nextContext: next)
         // 若模型漏翻/错位导致返回条目数不完整，自动拆半重翻一次，避免整批错位或回退原文
         if primary.error == nil && primary.accepted < texts.count && texts.count >= 4 {
             let mid = texts.count / 2
             let leftTexts = Array(texts[..<mid])
             let rightTexts = Array(texts[mid...])
+            let leftNext = Array(rightTexts.prefix(3))
             let rightPrev = Array(leftTexts.suffix(3))
             async let left = callAI(batch: leftTexts, config: config, translate: translate, bilingual: bilingual,
-                                    glossary: glossary, title: title, prevContext: prev)
+                                    glossary: glossary, title: title, prevContext: prev, nextContext: leftNext)
             async let right = callAI(batch: rightTexts, config: config, translate: translate, bilingual: bilingual,
-                                     glossary: glossary, title: title, prevContext: rightPrev)
+                                     glossary: glossary, title: title, prevContext: rightPrev, nextContext: next)
             let (l, r) = await (left, right)
             if l.error == nil && r.error == nil && (l.accepted + r.accepted) > primary.accepted {
                 return (l.texts + r.texts, l.accepted + r.accepted, nil)
@@ -1513,6 +1685,123 @@ enum SubtitlePolisher {
             if !text.isEmpty && map[n] == nil { map[n] = text }
         }
         return map
+    }
+
+    /// 解析稀疏反思校对返回的 JSON 补丁（只包含需要修正的键 "1".."count"），安全容错 Markdown 代码块。
+    static func parseSparseJSONFixes(_ content: String, count: Int) -> [Int: String] {
+        var cleaned = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("```") {
+            let lines = cleaned.components(separatedBy: .newlines)
+            let body = lines.dropFirst().prefix(while: { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("```") })
+            cleaned = body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let start = cleaned.firstIndex(of: "{"), let end = cleaned.lastIndex(of: "}"), start <= end,
+              let data = String(cleaned[start...end]).data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        var fixes: [Int: String] = [:]
+        for (k, v) in dict {
+            guard let idx = Int(k.trimmingCharacters(in: .whitespaces)), idx >= 1, idx <= count,
+                  let text = (v as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { continue }
+            fixes[idx] = text
+        }
+        return fixes
+    }
+
+    /// VideoLingo 风格稀疏反思校对：按 24 条一批复核全片初译，只让模型输出确有误听、错译或生硬直译腔的条目补丁，
+    /// 速度快且不破坏时间轴对齐，能抓住上下文逻辑违和的隐蔽错误。
+    private static func reflectTranslations(
+        cues: [Cue], sources: [String], bilingual: Bool,
+        config: SubtitlePolishConfig, glossary: [String], title: String,
+        progress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil
+    ) async -> [Cue] {
+        let base = config.effectiveBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let key = config.effectiveAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty, !config.model.isEmpty, !cues.isEmpty,
+              let url = URL(string: base + (config.provider == .anthropic ? "/messages" : "/chat/completions")) else { return cues }
+
+        let reviewBatchSize = 24
+        var ranges: [Range<Int>] = []
+        var cursor = 0
+        while cursor < cues.count {
+            let end = min(cursor + reviewBatchSize, cues.count)
+            ranges.append(cursor..<end)
+            cursor = end
+        }
+        let flat: (String) -> String = { $0.split(whereSeparator: \.isNewline).joined(separator: " ") }
+        let zhLine: (String) -> String = { String($0.split(whereSeparator: \.isNewline).first ?? "") }
+        let glossaryBlock = glossary.isEmpty ? "" : "\n全片统一术语表（务必严格遵守）：\n" + glossary.joined(separator: "\n")
+        let system = """
+        你是资深影视双语字幕审校。下面给出一段连续字幕的「原文」与「初译」，请结合视频主题、术语表和前后上下文整体通读，专门揪出：
+        1. 语音识别同音听错导致违背生活常识或剧情语境的离谱误译（例如把 rode three hours 听成 wrote three hours、把 letter I tore 听成 letter I tour、把人名/公司名/产品名听错），请大胆按真实语境纠正并重译；
+        2. 明显的直译腔、逻辑不通、主语错位、跨行割裂导致的语义残缺；
+        3. 未遵守术语表或漏翻的条目。
+        只输出需要修改的条目 JSON 补丁，键为原编号（如 "3"、"14"），值为润色后的中文译文；如果本批全部准确流畅，直接输出 {}。
+        中文不用句号、逗号、顿号，句中停顿用空格（仅保留问号、感叹号、引号）。\(glossaryBlock)
+        只输出合法 JSON 对象，不要解释，不要输出 Markdown 代码块。
+        """
+
+        let concurrency = config.usesLocalEndpoint ? 1 : 3
+        var allFixes: [Int: String] = [:]
+        await withTaskGroup(of: (Range<Int>, [Int: String]).self) { group in
+            var next = 0
+            var doneCount = 0
+            func enqueue(_ idx: Int) {
+                let range = ranges[idx]
+                let lines = range.enumerated().map { offset, i in
+                    "\"\(offset + 1)\": {\"src\": \"\(flat(sources[i]).replacingOccurrences(of: "\"", with: "\\\""))\", \"zh\": \"\(zhLine(cues[i].text).replacingOccurrences(of: "\"", with: "\\\""))\"}"
+                }.joined(separator: ",\n")
+                let user = "视频主题：\(title)\n\n本批字幕（共 \(range.count) 条）：\n{\n\(lines)\n}"
+                group.addTask {
+                    var payload: [String: Any] = ["model": config.model]
+                    var req = URLRequest(url: url, timeoutInterval: 45)
+                    req.httpMethod = "POST"
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    if config.provider == .anthropic {
+                        req.setValue(key, forHTTPHeaderField: "x-api-key")
+                        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+                        payload["system"] = system
+                        payload["max_tokens"] = 2000
+                        payload["messages"] = [["role": "user", "content": user]]
+                    } else {
+                        if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+                        payload["temperature"] = 0.1
+                        payload["messages"] = [["role": "system", "content": system], ["role": "user", "content": user]]
+                    }
+                    applyLowThinkingOptions(to: &payload, provider: config.provider, model: config.model)
+                    req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+                    let cfg = URLSessionConfiguration.ephemeral
+                    if config.usesLocalEndpoint { cfg.connectionProxyDictionary = [:] }
+                    let session = URLSession(configuration: cfg)
+                    defer { session.finishTasksAndInvalidate() }
+                    guard let (data, response) = try? await session.data(for: req),
+                          (response as? HTTPURLResponse)?.statusCode == 200,
+                          let content = responseText(data, provider: config.provider) else { return (range, [:]) }
+                    return (range, parseSparseJSONFixes(content, count: range.count))
+                }
+            }
+            while next < min(concurrency, ranges.count) { enqueue(next); next += 1 }
+            while let (range, fixes) = await group.next() {
+                for (localIdx, fixed) in fixes {
+                    allFixes[range.lowerBound + localIdx - 1] = fixed
+                }
+                doneCount += range.count
+                // 进度映射在总量的 80%–99% 区间
+                let ratio = Double(doneCount) / Double(max(1, cues.count))
+                let mapped = Int(Double(cues.count) * (0.80 + 0.19 * ratio))
+                progress?(min(cues.count - 1, max(1, mapped)), cues.count)
+                if next < ranges.count { enqueue(next); next += 1 }
+            }
+        }
+
+        var output = cues
+        for (i, fixed) in allFixes where i >= 0 && i < output.count {
+            let clean = sanitizeChineseSubtitleLine(fixed)
+            guard !clean.isEmpty else { continue }
+            let parts = output[i].text.components(separatedBy: "\n")
+            let text = bilingual && parts.count > 1 ? ([clean] + parts.dropFirst()).joined(separator: "\n") : clean
+            output[i] = Cue(startMs: output[i].startMs, endMs: output[i].endMs, text: text)
+        }
+        return output
     }
 
     /// 对可疑条目做一次带语境的轻量复核：准确的原样保留，误译的替换为修正译文；失败时保持原译文不变。
@@ -1667,8 +1956,9 @@ enum SubtitlePolisher {
                 let range = ranges[i]
                 let texts = Array(sourceTexts[range])
                 let prev = Array(sourceTexts[max(0, range.lowerBound - 3)..<range.lowerBound])
+                let nextCtx = Array(sourceTexts[range.upperBound..<min(sourceTexts.count, range.upperBound + 3)])
                 group.addTask {
-                    let r = await translateBatch(texts: texts, prev: prev, config: config, translate: translate,
+                    let r = await translateBatch(texts: texts, prev: prev, next: nextCtx, config: config, translate: translate,
                                                  bilingual: effectiveBilingual, chineseEnglish: chineseEnglish,
                                                  srcIsEnglish: srcIsEnglish, isChineseSource: isChineseSource,
                                                  glossary: glossary, title: videoStem, aiTranslator: aiTranslator)
@@ -1676,6 +1966,7 @@ enum SubtitlePolisher {
                 }
             }
             while next < min(concurrency, ranges.count) { enqueue(next); next += 1 }
+            let willReflect = translate && aiTranslator == nil
             while let (i, texts, accepted, error) = await group.next() {
                 batchTexts[i] = texts
                 aiCuesAccepted += accepted
@@ -1683,8 +1974,9 @@ enum SubtitlePolisher {
                 if let error {
                     if serviceError == nil { serviceError = error }
                     stopped = true
-                } else if completed < cleanedCues.count {
-                    progress?(completed, cleanedCues.count)
+                } else if completed < cleanedCues.count || willReflect {
+                    let mapped = willReflect ? max(1, Int(Double(completed) * 0.80)) : completed
+                    progress?(min(cleanedCues.count - 1, mapped), cleanedCues.count)
                 }
                 if !stopped && next < ranges.count { enqueue(next); next += 1 }
             }
@@ -1698,10 +1990,10 @@ enum SubtitlePolisher {
             }
         }
 
-        // 定向校对：只把规则筛出的可疑条目（附前后语境）打包做一次轻量复核，不整片重译
-        if translate && !chineseEnglish && aiTranslator == nil && serviceError == nil && aiCuesAccepted > 0 {
-            updated = await reviewSuspicious(cues: updated, sources: sourceTexts, bilingual: effectiveBilingual,
-                                             config: config, glossary: glossary, title: videoStem)
+        // VideoLingo 风格稀疏反思校对：全片初译完成后，按 24 条一批轻量复审，只修正误听、错译或生硬直译腔
+        if translate && aiTranslator == nil && serviceError == nil && aiCuesAccepted > 0 {
+            updated = await reflectTranslations(cues: updated, sources: sourceTexts, bilingual: effectiveBilingual,
+                                                config: config, glossary: glossary, title: videoStem, progress: progress)
         }
 
         let outputTargetURL: URL

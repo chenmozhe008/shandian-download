@@ -85,6 +85,7 @@ struct SettingsView: View {
     @AppStorage(DownloadStore.rescuedKey) private var rescuedCount = 0
     @State private var pkState = PikPak.loggedInUser
     @State private var pkProblem = UserDefaults.standard.bool(forKey: "pikpakSessionProblem")
+    @ObservedObject private var cloudPan = CloudPanManager.shared
     @Environment(\.openWindow) private var openWindow
     @AppStorage(ClipboardWatcher.enabledKey) private var watchClipboard = true
     @AppStorage(NewTaskPanels.askKey) private var confirmNew = true
@@ -217,6 +218,53 @@ struct SettingsView: View {
                 }
             }
             ThunderSettingsSection()
+
+            Section("网盘分享直下（夸克 / 阿里云盘）") {
+                Text("复制带提取码的分享文案即可自动识别密码并解析下载；登录完全在官方网页内完成，不保存账号密码。")
+                    .font(.system(size: 12)).foregroundStyle(Theme.sub)
+                ForEach(CloudPanProvider.allCases, id: \.rawValue) { provider in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(provider.displayName).font(.system(size: 13, weight: .medium))
+                            if let label = cloudPan.accountLabel(provider) {
+                                Text(String(format: L("已关联：%@"), label))
+                                    .font(.system(size: 11.5)).foregroundStyle(Color(nsColor: .systemGreen))
+                            } else {
+                                Text("未登录").font(.system(size: 11.5)).foregroundStyle(Theme.sub)
+                            }
+                        }
+                        Spacer()
+                        if cloudPan.isLoggedIn(provider) {
+                            if provider == .quark {
+                                Button("清理临时转存") {
+                                    let alert = NSAlert()
+                                    alert.messageText = L("清理夸克临时转存？")
+                                    alert.informativeText = L("仅删除夸克网盘「Shandian_Temp」文件夹里的临时文件，不动其他内容。")
+                                    alert.addButton(withTitle: L("确认清理"))
+                                    alert.addButton(withTitle: L("取消"))
+                                    guard alert.runModal() == .alertFirstButtonReturn else { return }
+                                    Task {
+                                        if let count = try? await CloudPanManager.shared.clearAllQuarkTemp() {
+                                            store.notice = count > 0
+                                                ? String(format: L("已清理 %d 个夸克临时转存文件"), count)
+                                                : L("夸克临时目录「Shandian_Temp」已是空的")
+                                        }
+                                    }
+                                }
+                                .controlSize(.small)
+                            }
+                            Button("重新登录") { CloudPanLoginWindow.present(provider: provider) { _ in } }
+                                .controlSize(.small)
+                            Button("退出") { cloudPan.logout(provider) }
+                                .controlSize(.small)
+                        } else {
+                            Button("登录账号") { CloudPanLoginWindow.present(provider: provider) { _ in } }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            }
 
             Section("云盘离线（PikPak）") {
                 Text("PikPak 需要科学上网才能使用。")
@@ -418,42 +466,90 @@ struct SubtitleSettingsSection: View {
                         .controlSize(.small)
                     }
                 }
-                HStack(spacing: 8) {
-                    ForEach(SubtitleTranscriber.PresetModel.presets) { preset in
+                VStack(spacing: 0) {
+                    ForEach(Array(SubtitleTranscriber.PresetModel.presets.enumerated()), id: \.element.id) { index, preset in
                         let localFile = SubtitleTranscriber.localURL(for: preset)
                         let isActive = localFile != nil && localFile?.path == transcriptionModel
                         let isDownloading = modelDownloader.activeModelID == preset.id
                         let hasPartial = localFile == nil && SubtitleTranscriber.partialBytes(for: preset) > 0
-                        let label: String = {
-                            if isDownloading { return String(localized: "下载中 \(Int(modelDownloader.progress * 100))%") }
-                            if isActive { return String(localized: "已启用 · \(L(preset.title))") }
-                            if localFile != nil { return String(localized: "使用\(L(preset.title))（已下载）") }
-                            if hasPartial { return String(localized: "继续下载\(L(preset.title))") }
-                            return String(localized: "下载\(L(preset.title))（\(preset.sizeMB) MB）")
-                        }()
-                        Button(label) {
+                        let canSelectRow = localFile != nil && !isActive && modelDownloader.activeModelID == nil
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .center, spacing: 10) {
+                                Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(isActive ? Color.green : (localFile != nil ? Theme.sub : Theme.sub.opacity(0.35)))
+                                    .frame(width: 20)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(L(preset.title))
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                        if preset.recommended {
+                                            Text("推荐")
+                                                .font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(Theme.tint)
+                                                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                                                .background(Capsule().fill(Theme.tint.opacity(0.14)))
+                                        }
+                                        Text("\(preset.sizeMB) MB")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Theme.sub)
+                                    }
+                                    Text(L(preset.subtitle))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.sub)
+                                }
+                                Spacer()
+                                if isDownloading {
+                                    Text("\(Int(modelDownloader.progress * 100))%")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(Theme.sub)
+                                    Button("暂停") { modelDownloader.cancel() }
+                                } else if isActive {
+                                    Text("当前使用")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(Color.green)
+                                } else if localFile != nil {
+                                    Text("已下载")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.sub)
+                                } else {
+                                    Button(hasPartial ? L("继续下载") : L("下载")) {
+                                        cliStatus = nil
+                                        modelDownloader.start(preset)
+                                    }
+                                    .disabled(modelDownloader.activeModelID != nil)
+                                }
+                            }
+                            if isDownloading {
+                                ProgressView(value: modelDownloader.progress)
+                                    .progressViewStyle(.linear)
+                                    .tint(Color.green)
+                            }
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                        .background(isActive ? Color.green.opacity(0.06) : Color.clear)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            guard canSelectRow else { return }
                             cliStatus = nil
                             modelDownloader.start(preset)
                         }
-                        .disabled(isActive || modelDownloader.activeModelID != nil)
-                        .controlSize(.small)
+                        if index < SubtitleTranscriber.PresetModel.presets.count - 1 {
+                            Divider().padding(.leading, 42)
+                        }
                     }
-                    if modelDownloader.activeModelID != nil {
-                        Button("暂停") { modelDownloader.cancel() }
-                            .controlSize(.small)
-                    }
-                    Spacer()
                 }
-                if modelDownloader.activeModelID != nil {
-                    ProgressView(value: modelDownloader.progress).progressViewStyle(.linear)
-                }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.raised))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line))
                 if let st = cliStatus ?? modelDownloader.status {
                     Text(st.message)
-                        .font(.caption)
-                        .foregroundStyle(st.ok ? Color.secondary : Color.red)
+                        .font(.system(size: 12))
+                        .foregroundStyle(st.ok ? Color.green : Color.red)
                 } else {
-                    Text("模型保存在应用支持目录，关闭窗口也会继续下载并支持断点续传；已下载的模型可直接切换或点「在访达中显示」定位。")
-                        .font(.caption).foregroundStyle(Theme.sub)
+                    Text("已下载的模型点击整行即可切换；模型保存在应用支持目录，关闭窗口也会继续下载并支持断点续传。")
+                        .font(.system(size: 12)).foregroundStyle(Theme.sub)
                 }
                 Picker("服务", selection: $config.provider) {
                     ForEach(SubtitlePolishConfig.Provider.allCases) { p in
@@ -538,7 +634,7 @@ struct SubtitleSettingsSection: View {
 
     private func statusPill(_ label: String, ready: Bool) -> some View {
         Label(label, systemImage: ready ? "checkmark.circle.fill" : "circle")
-            .font(.caption)
+            .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(ready ? Color.green : Theme.sub)
     }
 

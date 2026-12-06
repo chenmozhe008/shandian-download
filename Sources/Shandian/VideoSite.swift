@@ -75,7 +75,16 @@ struct VideoJob: Codable, Identifiable {
 
     enum State: String, Codable { case running, done, failed }
     /// 解析网页 → 下视频 → 下音频 → 合并（或只下音频 → 转换）→ 翻译字幕。解析、合并、翻译时没有字节进度，界面不能停在 0
-    enum Stage: String, Codable { case preparing, video, audio, merging, converting, transcribing, translating }
+    enum Stage: String, Codable {
+        case preparing, video, audio, merging, converting, transcribing, translating
+        /// 本地后处理阶段（不再有网络下载流量）
+        var isPostProcessing: Bool {
+            switch self {
+            case .merging, .converting, .transcribing, .translating: true
+            case .preparing, .video, .audio: false
+            }
+        }
+    }
 }
 
 /// App 自带一份 yt-dlp，放在配置目录、每周检查新版。视频站改版快，旧版会直接失效
@@ -598,26 +607,39 @@ final class VideoSiteRunner: @unchecked Sendable {
         let video = URL(fileURLWithPath: path)
         var subtitle = SubtitlePolisher.findSubtitle(for: video)
         if transcribe && subtitle == nil {
+            // 视频文件已下载完成，直接留在「已完成」原卡片上就地显示语音转写进度，不再退回「正在下载」。
             var working = finished
-            working.state = .running
+            working.state = .done
             working.stage = .transcribing
             working.speed = 0
+            working.progress = 0.05
             working.subtitleProcessing = true
-            working.subtitleNotice = L("正在从视频原声生成字幕时间轴…")
+            working.subtitleNotice = L("正在提取音轨…")
             update(working)
 
+            let baseWorking = working
             let outcome = transcriptionTools().flatMap { tools in
                 try? SubtitleTranscriber.transcribe(video, tools: tools) { executable, args in
-                    try self.run(executable, args, id: id, state: state, output: { _ in }).code == 0
+                    try self.run(executable, args, id: id, state: state, output: { _ in }, onStderr: { line in
+                        guard let pct = SubtitleTranscriber.parseWhisperProgress(line: line) else { return }
+                        var live = baseWorking
+                        live.progress = max(0.05, min(0.99, 0.05 + pct * 0.94))
+                        live.subtitleNotice = L("本地识别语音中…")
+                        update(live)
+                    }).code == 0
                 }
             }
             switch outcome {
             case .generated(let file): subtitle = file
             case .skippedChinese:
+                finished.stage = nil
+                finished.subtitleProcessing = nil
                 finished.subtitleNotice = L("识别到中文原声，已跳过双语字幕。")
                 update(finished)
                 return true
             case nil:
+                finished.stage = nil
+                finished.subtitleProcessing = nil
                 finished.subtitleNotice = L("视频已下载，未能从原声生成字幕。")
                 update(finished)
                 return true
@@ -631,10 +653,9 @@ final class VideoSiteRunner: @unchecked Sendable {
         let config = subtitleConfig
         let mode = transcribe ? .translate : finished.options?.subtitleMode ?? .original
         if subtitle != nil && mode.isAI {
-            // 翻译字幕是选了 AI 翻译后的最后一步：任务留在「正在下载」里显示实时进度，
-            // 等双语字幕全部写入文件夹后再标记完成移入「已完成」，避免点开文件夹时还没字幕。
+            // 视频文件已下完，直接在「已完成」原卡片上就地显示翻译进度条，不再占着「正在下载」。
             var translating = finished
-            translating.state = .running
+            translating.state = .done
             translating.stage = .translating
             translating.speed = 0
             translating.progress = 0.05
@@ -714,7 +735,8 @@ final class VideoSiteRunner: @unchecked Sendable {
     }
 
     private func run(_ bin: String, _ args: [String], id: UUID, state: JobState,
-                     output: (@Sendable (String) -> Void)?) throws -> (code: Int32, data: Data) {
+                     output: (@Sendable (String) -> Void)?,
+                     onStderr: (@Sendable (String) -> Void)? = nil) throws -> (code: Int32, data: Data) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: bin)
         process.arguments = args
@@ -736,7 +758,10 @@ final class VideoSiteRunner: @unchecked Sendable {
         let errors = DispatchGroup()
         errors.enter()
         DispatchQueue.global(qos: .utility).async {
-            Self.readLines(stderr.fileHandleForReading, consume: state.recordDiagnostic)
+            Self.readLines(stderr.fileHandleForReading) { line in
+                state.recordDiagnostic(line)
+                onStderr?(line)
+            }
             errors.leave()
         }
         let data: Data
