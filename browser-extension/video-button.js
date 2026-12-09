@@ -10,6 +10,8 @@
     fail: zh ? "未能添加，可点工具栏图标重试" : "Couldn't add. Retry from the toolbar icon",
   };
   const hostName = location.hostname.toLowerCase();
+  const isBilibiliLiveHome = /(^|\.)live\.bilibili\.com$/.test(hostName) && !/^\/(?:blanc\/)?\d+(?:\/|$)/.test(location.pathname);
+  if (isBilibiliLiveHome) return;
   const isStockSite = /(^|\.)(vjshi|pixabay)\.com$/.test(hostName);
   const isPixabay = /(^|\.)pixabay\.com$/.test(hostName);
   // 信息流里的小预览不出按钮（素材站卡片尺寸较小，允许 ≥ 180×100）

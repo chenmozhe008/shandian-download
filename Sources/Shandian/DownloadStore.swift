@@ -40,6 +40,7 @@ struct Item: Identifiable, Equatable {
     var cleanupNotice: String?
     var subtitleNotice: String?
     var videoStage: VideoJob.Stage?  // 视频站任务下载中处在哪一步
+    var isLive = false           // 直播流录制任务（无总大小与自动完成终点）
     var waitingLastPiece = false // 离完成只差一点、速度归零在干等（末块常和没选中的小文件共用，或源很慢）
     var thunderHasOriginal = false
     var thunderDiskEstimate = false // 迅雷记录滞后时显示的是磁盘占用，不作为完成依据
@@ -508,7 +509,7 @@ final class DownloadStore: ObservableObject {
     static func unrecordedCloudPulls(_ job: CloudJob, tasks: [EngineTask]) -> [String] {
         let directory = URL(fileURLWithPath: job.dir).standardizedFileURL
         guard directory.lastPathComponent == job.id,
-              directory.deletingLastPathComponent().lastPathComponent == "PikPak 下载" else { return [] }
+              HandoffFiles.isCloudHolderName(directory.deletingLastPathComponent().lastPathComponent) else { return [] }
         let known = Set(job.pulling ?? [])
         return tasks.compactMap { task in
             guard !known.contains(task.id), task.id != job.engineID,
@@ -950,9 +951,30 @@ final class DownloadStore: ObservableObject {
         Task.detached { await YtDlp.ensureFresh() }
         BrowserExtension.install()
         updates.checkIfDue()
+        checkExtensionReloadPrompt()
+        NotificationCenter.default.addObserver(forName: BrowserExtension.statusChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.checkExtensionReloadPrompt() }
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.checkClipboard() }
         }
+    }
+
+    private func checkExtensionReloadPrompt() {
+        guard notice == nil, let browser = BrowserExtension.needsReloadBrowser else { return }
+        let text: String
+        if browser == "Chrome" {
+            text = L("浏览器扩展已随软件更新，去 Chrome 扩展页点闪电卡片右下角的刷新图标 ↻ 即可生效")
+        } else {
+            text = L("浏览器扩展已随软件更新，去 Edge 扩展页点闪电卡片上的「重新加载」即可生效")
+        }
+        noticeAction = NoticeAction(title: L("去浏览器刷新"), forText: text, run: { [weak self] in
+            BrowserExtension.dismissReloadPrompt()
+            BrowserExtension.openExtensionsPage(for: browser)
+            self?.notice = nil
+            self?.noticeAction = nil
+        }, keepVisible: true)
+        notice = text
     }
 
     // MARK: 启动与轮询
@@ -1308,6 +1330,7 @@ final class DownloadStore: ObservableObject {
         if items.contains(where: { item in
             guard item.isActive else { return false }
             if case .thunder = item.source { return true }
+            if item.isLive { return true }
             return item.status != .running || item.checking || item.videoStage?.isPostProcessing == true
         }) { return .infinity }
         let left = items.filter(\.isActive).reduce(Int64(0)) { $0 + max(0, $1.total - $1.downloaded) }
@@ -1323,6 +1346,13 @@ final class DownloadStore: ObservableObject {
         case .trash: []
         case .category(let c): items(in: c).filter(\.isActive) + items(in: c).filter { !$0.isActive }
         }
+    }
+
+    /// 停止正在进行的直播录制并保存已录下的片段，进入「已完成」。
+    func stopLiveRecording(_ item: Item) {
+        guard case .video(let id) = item.source, item.isLive, item.status == .running else { return }
+        videoRunner.stopAndSave(id)
+        notice = L("正在停止录制并保存已录视频…")
     }
 
     /// 双击 / 回车：下载中的暂停或继续，失败的重试，下完的打开
@@ -1400,6 +1430,20 @@ final class DownloadStore: ObservableObject {
     }
 
     /// 切到这条任务所在的页面、选中并滚过去（提示里的「定位任务」也走这里）
+    func openCompletedFromNotification(itemID: String?, path: String?) {
+        if let itemID, items.contains(where: { $0.id == itemID }) {
+            focus(itemID)
+            return
+        }
+        if let path, let match = doneItems.first(where: { $0.file?.path == path || $0.location?.path == path }) {
+            focus(match.id)
+            return
+        }
+        section = .done
+        NSApp.activate(ignoringOtherApps: true)
+        for w in NSApp.windows where !(w is NSPanel) && w.canBecomeMain { w.makeKeyAndOrderFront(nil) }
+    }
+
     func focus(_ id: String) {
         guard let item = items.first(where: { $0.id == id }) else { return }
         section = item.isActive ? .active : .done
@@ -1471,8 +1515,12 @@ final class DownloadStore: ObservableObject {
         return downloads
     }
 
-    func startBaiduShare(_ share: URL, directory: URL, executable: URL, cleanCloudCopy: Bool) {
-        baiduDownloads.start(share: share, directory: directory, executable: executable, cleanCloudCopy: cleanCloudCopy)
+    func startBaiduShare(_ share: URL, directory: URL, executable: URL, cleanCloudCopy: Bool,
+                         knownTitle: String? = nil, knownTotalBytes: Int64? = nil,
+                         selectedFSIDs: [String]? = nil) {
+        baiduDownloads.start(share: share, directory: directory, executable: executable,
+                             cleanCloudCopy: cleanCloudCopy, knownTitle: knownTitle,
+                             knownTotalBytes: knownTotalBytes, selectedFSIDs: selectedFSIDs)
         presentActiveWindow()
     }
 
@@ -1633,8 +1681,23 @@ final class DownloadStore: ObservableObject {
     }
 
     /// 所有入口都走这里：去掉已在列表里的，再弹新建任务确认框（关掉询问时直接下载）
+    /// 迅雷云盘分享页暂不支持闪电直接下载：用户手动粘贴时友好提示，不作为普通直链下 HTML，也不强制拉起迅雷。
+    private func handleXunleiShares(in links: [String]) -> [String] {
+        var found = false
+        let rest = links.filter { link in
+            guard LinkKind.xunleiShareURL(link) != nil else { return true }
+            seenClipboard.insert(link)
+            found = true
+            return false
+        }
+        if found {
+            notice = L("迅雷云盘暂不支持闪电直接下载，请先在网页点「保存到云盘」后用迅雷下载")
+        }
+        return rest
+    }
+
     func request(_ links: [String], headers: [String: String] = [:], name: String? = nil, forceVideo: Bool = false, knownSize: Int64? = nil) {
-        let otherLinks = handleFeishuDocuments(in: handleCloudPanShares(in: handleBaiduShares(in: handleWeChatShares(in: links))))
+        let otherLinks = handleFeishuDocuments(in: handleXunleiShares(in: handleCloudPanShares(in: handleBaiduShares(in: handleWeChatShares(in: links)))))
         guard !otherLinks.isEmpty else { return }
         if deferUntilEngineReady(otherLinks, forceVideo: forceVideo, then: { [weak self] in
             self?.request(otherLinks, headers: headers, name: name, forceVideo: forceVideo, knownSize: knownSize)
@@ -1734,7 +1797,11 @@ final class DownloadStore: ObservableObject {
         if let share = LinkKind.quarkShareURL(link) ?? LinkKind.alipanShareURL(link) {
             startCloudPanShare(url: share, passcode: LinkKind.sharePasscode(in: share)); return
         }
-        guard LinkKind.baiduShareURL(link) == nil, FeishuMedia.documentURL(link) == nil,
+        if LinkKind.isBilibiliLiveHomePage(link) {
+            notice = L("这是 B 站直播首页，请先点进具体直播间再下载")
+            return
+        }
+        guard LinkKind.baiduShareURL(link) == nil, LinkKind.xunleiShareURL(link) == nil, FeishuMedia.documentURL(link) == nil,
               let detectedKind = LinkKind.of(link) else { return }
         let kind: LinkKind = forceVideo ? .videoSite : detectedKind
         let key = Self.linkKey(link)
@@ -1751,10 +1818,23 @@ final class DownloadStore: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         if kind == .videoSite {
-            let job = VideoJob(url: link, title: link, site: VideoSiteRunner.siteName(link), options: videoOptions ?? VideoOptions.current, outputDirectory: dir.path)
+            let isLive = LinkKind.isLiveStreamURL(link)
+            if isLive {
+                let alert = NSAlert()
+                alert.messageText = L("检测到正在进行的直播")
+                alert.informativeText = L("直播没有固定大小和结束时间，普通下载无法自动完成。\n\n你可以等直播结束后再下载回放，或者作为「录制直播」持续保存，需要时手动停止。")
+                alert.addButton(withTitle: L("暂不下载"))
+                alert.addButton(withTitle: L("继续录制直播"))
+                NSApp.activate(ignoringOtherApps: true)
+                guard alert.runModal() == .alertSecondButtonReturn else { return }
+            }
+            var job = VideoJob(url: link, title: link, site: VideoSiteRunner.siteName(link), options: videoOptions ?? VideoOptions.current, outputDirectory: dir.path)
+            if isLive { job.isLive = true }
             videoJobs.append(job); saveVideos(); rebuild()
             selectedID = job.id.uuidString
-            notice = String(localized: "已添加：\(L(VideoSiteRunner.siteName(link))) 视频")
+            notice = isLive
+                ? String(localized: "已开始录制：\(L(VideoSiteRunner.siteName(link))) 直播")
+                : String(localized: "已添加：\(L(VideoSiteRunner.siteName(link))) 视频")
             if showWindow { presentActiveWindow() }
             videoRunner.start(job, into: dir, headers: headers, subtitleConfig: subtitleConfig) { [weak self] updated in
                 Task { @MainActor in self?.updateVideo(updated) }
@@ -2033,7 +2113,7 @@ final class DownloadStore: ObservableObject {
         default: return
         }
         let cloudID = "cloud-" + UUID().uuidString
-        let cloudDir = URL(fileURLWithPath: dir).appendingPathComponent("PikPak 下载").appendingPathComponent(cloudID).path
+        let cloudDir = URL(fileURLWithPath: dir).appendingPathComponent(HandoffFiles.hiddenCloudFolder).appendingPathComponent(cloudID).path
         do { try FileManager.default.createDirectory(atPath: cloudDir, withIntermediateDirectories: true) }
         catch { notice = L("无法创建云盘保存位置，原任务仍保留"); return }
         let job = CloudJob(id: cloudID, title: item.title, link: item.link, dir: cloudDir,
@@ -2052,7 +2132,18 @@ final class DownloadStore: ObservableObject {
             do {
                 if let engineID { try await host.client.pause(engineID) }
                 await PikPak.shared.makeRoom(need: item.total)
-                let t = try await PikPak.shared.offline(item.link)
+                let t: PikPak.Task
+                do {
+                    t = try await PikPak.shared.offline(item.link)
+                } catch {
+                    let msg = error.localizedDescription.lowercased()
+                    let isSpace = ["空间", "容量", "space", "storage", "quota"].contains { msg.contains($0) }
+                    if isSpace, let emptied = try? await PikPak.shared.emptyAllTrash(), emptied > 0 {
+                        t = try await PikPak.shared.offline(item.link)
+                    } else {
+                        throw error
+                    }
+                }
                 if let k = cloudJobs.firstIndex(where: { $0.id == job.id }) {
                     cloudJobs[k].taskID = t.id; cloudJobs[k].fileID = t.fileID; cloudJobs[k].progress = t.progress; saveCloud()
                 }
@@ -2068,6 +2159,11 @@ final class DownloadStore: ObservableObject {
         guard let job = cloudJobs.first(where: { $0.id == id }) else { return }
         let message = message.replacingOccurrences(of: "继续使用需开通会员", with: L("请检查云盘容量或服务限制"))
         cloudJobs.removeAll { $0.id == id }; saveCloud()
+        let dirURL = URL(fileURLWithPath: job.dir)
+        if HandoffFiles.cloudBase(of: dirURL) != nil {
+            HandoffFiles.removeIfEmpty(dirURL)
+            HandoffFiles.removeIfEmpty(dirURL.deletingLastPathComponent())
+        }
         rebuild()
         if let e = job.engineID {
             Task {
@@ -2347,7 +2443,7 @@ final class DownloadStore: ObservableObject {
         let used = items.compactMap { ($0.location ?? $0.file)?.deletingLastPathComponent() }
         let roots = Set(([Folders.movies, Folders.downloads, Folders.others] + used).map(\.standardizedFileURL))
         for root in roots {
-            for name in ["PikPak 下载", "迅雷下载"] {
+            for name in ["PikPak 下载", HandoffFiles.hiddenCloudFolder, "迅雷下载"] {
                 let holder = root.appendingPathComponent(name)
                 for child in (try? FileManager.default.contentsOfDirectory(at: holder, includingPropertiesForKeys: nil)) ?? []
                 where !inUse.contains(child.standardizedFileURL.path) {
@@ -2358,12 +2454,16 @@ final class DownloadStore: ObservableObject {
         }
     }
 
-    /// 空间不足：清掉回收站里离线任务留下的东西，重交一次。清不出东西就算真的放不下
+    /// 空间不足：先清离线任务留下的回收站，不够则彻底清空回收站，再重交一次
     private func retryAfterEmptyingTrash(_ job: CloudJob) async -> Bool {
         guard let index = cloudJobs.firstIndex(where: { $0.id == job.id }) else { return false }
         cloudJobs[index].spaceRetried = true
         saveCloud()
-        guard let removed = try? await PikPak.shared.emptyOfflineTrash(), removed > 0,
+        var removed = (try? await PikPak.shared.emptyOfflineTrash()) ?? 0
+        if removed == 0 {
+            removed = (try? await PikPak.shared.emptyAllTrash()) ?? 0
+        }
+        guard removed > 0,
               let retried = try? await PikPak.shared.offline(job.link),
               let k = cloudJobs.firstIndex(where: { $0.id == job.id }) else { return false }
         cloudJobs[k].taskID = retried.id; cloudJobs[k].fileID = retried.fileID; cloudJobs[k].progress = retried.progress
@@ -2494,7 +2594,7 @@ final class DownloadStore: ObservableObject {
                         let files = selection.files
                         guard !files.isEmpty else { cloudFailed(job.id, L("云端没有可下载的文件")); continue }
                         let currentDir = URL(fileURLWithPath: job.dir)
-                        let pullDir = currentDir.lastPathComponent == job.id ? currentDir : currentDir.appendingPathComponent("PikPak 下载").appendingPathComponent(job.id)
+                        let pullDir = currentDir.lastPathComponent == job.id ? currentDir : currentDir.appendingPathComponent(HandoffFiles.hiddenCloudFolder).appendingPathComponent(job.id)
                         try FileManager.default.createDirectory(at: pullDir, withIntermediateDirectories: true)
                         guard let initial = cloudJobs.firstIndex(where: { $0.id == job.id }) else { continue }
                         cloudJobs[initial].pulling = []
@@ -2847,7 +2947,7 @@ final class DownloadStore: ObservableObject {
     }
 
     func reveal(_ item: Item) {
-        guard let f = item.file else { return }
+        guard let f = item.file ?? item.location else { return }
         if FileManager.default.fileExists(atPath: f.path) { NSWorkspace.shared.activateFileViewerSelecting([f]) }
         else { NSWorkspace.shared.open(f.deletingLastPathComponent()) }
     }
@@ -2920,7 +3020,9 @@ final class DownloadStore: ObservableObject {
             c.body = item.title
             c.sound = nil   // 提示音由 App 自己放（不受通知权限影响），这里再响就重了
             c.categoryIdentifier = Self.doneCategory
-            if let f = item.file { c.userInfo = ["path": f.path] }
+            var info: [AnyHashable: Any] = ["itemID": item.id]
+            if let f = item.file { info["path"] = f.path }
+            c.userInfo = info
             center.add(UNNotificationRequest(identifier: item.id, content: c, trigger: nil))
         }
     }
@@ -3338,7 +3440,7 @@ final class DownloadStore: ObservableObject {
                     origin: j.site, category: .video, status: status, downloaded: j.downloaded, total: j.total, speed: j.speed,
                     file: j.filePath.map { URL(fileURLWithPath: $0) }, createdAt: j.createdAt, thumbRemote: j.thumbnailURL,
                     linkKey: linkKey(j.url), subtitleNotice: j.subtitleNotice, videoStage: j.state == .running ? (j.stage ?? .preparing) : nil,
-                    progressOverride: j.progress)
+                    isLive: j.isLive == true, progressOverride: j.progress)
         if j.state == .done, j.subtitleProcessing == true {
             let label = j.stage == .transcribing ? L("正在转写语音") : L("正在翻译字幕")
             it.localProcessing = Item.LocalProcessing(label: label, detail: j.subtitleNotice, progress: max(0.05, min(0.99, j.progress ?? 0.05)))
@@ -3364,7 +3466,12 @@ final class DownloadStore: ObservableObject {
             if let handle = LinkKind.xHandle(link) { return "X 视频 · @\(handle)" }
             return "X 视频"
         }
-        return URL(string: link)?.lastPathComponent.removingPercentEncoding ?? link
+        if let url = URL(string: link) {
+            let last = (url.lastPathComponent.removingPercentEncoding ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !last.isEmpty && last != "/" { return last }
+            if let host = url.host, !host.isEmpty { return host }
+        }
+        return link
     }
 
     /// 取回网页上的种子文件；海外站点走代理（常被墙），国内站直连

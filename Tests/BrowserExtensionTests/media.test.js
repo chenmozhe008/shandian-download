@@ -11,7 +11,8 @@ vm.createContext(context);
 vm.runInContext(fragment, context);
 (async () => {
   const found = await context.scanPageMedia(1);
-  assert.equal(found.length, 7);
+  // 每个媒体元素只取最优地址：视频 currentSrc、音频 currentSrc、字幕，加上页面资源里的动态清单与音频，共 6 条
+  assert.equal(found.length, 6);
   assert.equal(found[0].kind, '视频');
   assert.equal(found[0].ext, 'mp4');
   const subtitle = found.find(x => x.kind === '字幕');

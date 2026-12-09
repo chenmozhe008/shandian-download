@@ -842,3 +842,32 @@
 "正在连接闪电完整版扩展。如果页面没有变化，请确认扩展已启用或重新加载扩展。" = "Connecting to the full Shandian extension. If this page does not change, make sure the extension is enabled or reload it.";
 "视频下载失败，请重试" = "Video download failed. Please try again.";
 "这条帖子没有可下载的视频" = "No downloadable video found in this post";
+
+/* 0.22.67 UI & Cloud Drive Polish */
+"网盘直接下载" = "Cloud Drive Direct";
+"给 Agent 工具用（MCP）" = "For Agent Tools (MCP)";
+"Agent 工具" = "Agent Tools";
+"让 Agent 助手帮你提交下载、查看进度、暂停和继续。仅在本机运行，不能删除任务或本地文件。" = "Let your Agent assistant submit downloads, check progress, pause, and resume. Runs locally only and cannot delete tasks or files.";
+"一键复制通用指令" = "Copy Universal Instruction";
+"仅复制 MCP 路径" = "Copy MCP Path Only";
+"✓ 已复制通用指令" = "✓ Instruction Copied";
+"✓ 已复制 MCP 路径" = "✓ MCP Path Copied";
+"适用工具" = "Compatible Tools";
+"一键清空回收站" = "Empty Trash";
+"PikPak 登录授权已过期" = "PikPak Authorization Expired";
+"立即重新授权" = "Re-authorize Now";
+"视频解析与合并组件" = "Media Components";
+"一键补齐组件" = "Install Missing Components";
+"正在下载" = "Downloading";
+"安装浏览器扩展" = "Install Browser Extension";
+"去浏览器刷新" = "Reload in Browser";
+"有新版本" = "Update Available";
+"去刷新" = "Reload";
+"浏览器扩展已随软件更新，去 %@ 扩展页点一下「重新加载」即可生效" = "The browser extension was updated. Open %@ Extensions and click Reload to apply it.";
+"浏览器扩展已随软件更新，去 Chrome 扩展页点闪电卡片右下角的刷新图标 ↻ 即可生效" = "The browser extension was updated. Open Chrome Extensions and click the reload icon ↻ on the Shandian card to apply it.";
+"浏览器扩展已随软件更新，去 Edge 扩展页点闪电卡片上的「重新加载」即可生效" = "The browser extension was updated. Open Edge Extensions and click Reload on the Shandian card to apply it.";
+"一键复制配置指令" = "Copy Setup Instruction";
+"✓ 已复制配置指令" = "✓ Instruction Copied";
+"操作演示" = "Interactive Demo";
+"演示 1 · 安装扩展" = "Demo 1 · Install Extension";
+"演示 2 · 固定到工具栏" = "Demo 2 · Pin to Toolbar";

@@ -161,4 +161,33 @@ struct VideoSiteTests {
         #expect(merging?.downloaded == 8_900)
         #expect(merging?.total == 8_900)
     }
+
+    @MainActor
+    @Test func liveStreamDetectionMarksJobAndMatchesLiveURLs() {
+        #expect(LinkKind.isLiveStreamURL("https://live.bilibili.com/123456") == true)
+        #expect(LinkKind.isLiveStreamURL("https://live.bilibili.com/blanc/25929837") == true)
+        #expect(LinkKind.isLiveStreamURL("https://live.bilibili.com/?spm_id_from=333.1007.0.0") == false)
+        #expect(LinkKind.isBilibiliLiveHomePage("https://live.bilibili.com/?spm_id_from=333.1007.0.0") == true)
+        #expect(LinkKind.isLiveStreamURL("https://www.bilibili.com/video/BV1xx411c7mD") == false)
+        #expect(DownloadStore.displayName("https://live.bilibili.com/?spm_id_from=333.1007.0.0") == "live.bilibili.com")
+
+        let state = JobState(VideoJob(url: "https://www.bilibili.com/video/BV1xx411c7mD", title: "Test", site: "B 站"))
+        #expect(state.apply("SDISLIVE False")?.isLive != true)
+        #expect(state.apply("SDISLIVE True")?.isLive == true)
+        _ = state.apply("SDDEST /tmp/live-clip.mp4")
+        #expect(state.plannedDestination == "/tmp/live-clip.mp4")
+    }
+
+    @Test func smartNamerCleansSocialPostTitlesInTopicAuthorFormatWithoutSplittingWords() {
+        let raw = "Rami - Astra 6.3 Max：  ＂In threeJS, make a quick game demo scene： (I trust you to build it)"
+        let cleaned = VideoSmartNamer.cleanFileStem(rawTitle: raw, url: "https://x.com/rami/status/123456789")
+        #expect(cleaned != nil)
+        #expect(cleaned?.hasSuffix(" - Rami") == true)
+        #expect(cleaned?.contains("＂") == false)
+        #expect(cleaned?.contains("：") == false)
+        #expect(cleaned?.contains("(I trust y") == false)
+
+        // B 站 / YouTube 等自带正式标题的站点不做正文改写
+        #expect(VideoSmartNamer.cleanFileStem(rawTitle: "长辈泡的“药酒”，里面到底有什么？", url: "https://www.bilibili.com/video/BV1nzsq6BERu") == nil)
+    }
 }

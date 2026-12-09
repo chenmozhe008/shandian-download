@@ -268,10 +268,10 @@ struct SubtitlePolisherTests {
 
     @Test func videoOptionsOutputTemplateAndTrashTarget() {
         let withSubs = VideoOptions(maxHeight: 0, subtitles: true, audioOnly: false)
-        #expect(withSubs.outputTemplate == "%(title).80s [%(id)s]/%(title).80s [%(id)s].%(ext)s")
+        #expect(withSubs.outputTemplate == "%(title).80s/%(title).80s.%(ext)s")
 
         let noSubs = VideoOptions(maxHeight: 0, subtitles: false, audioOnly: false)
-        #expect(noSubs.outputTemplate == "%(title).80s [%(id)s].%(ext)s")
+        #expect(noSubs.outputTemplate == "%(title).80s.%(ext)s")
 
         let root = URL(fileURLWithPath: "/Users/test/Downloads/Shandian")
         let dedicatedVideo = root
@@ -659,5 +659,17 @@ struct SubtitlePolisherTests {
         #expect(LinkKind.worthPopup(aliExtracted[0]) == true)
         #expect(URL(string: aliExtracted[0]).flatMap(LinkKind.sharePasscode) == "k9m2")
         #expect(URL(string: aliExtracted[0]).flatMap(AlipanShareAPI.shareID) == "XyZ123456")
+    }
+
+    @Test func candidateEntitiesScanCapturesLongTailModelsAndProperNouns() {
+        let cues = [
+            SubtitlePolisher.Cue(startMs: 0, endMs: 2000, text: "Today we are testing Qwen3-Omni and GPT-4o."),
+            SubtitlePolisher.Cue(startMs: 2000, endMs: 4000, text: "Many people compare Qwen3-Omni with Sam Altman demos."),
+            SubtitlePolisher.Cue(startMs: 4000, endMs: 6000, text: "In the benchmarks, GPT-4o and Sam Altman were mentioned again."),
+        ]
+        let candidates = SubtitlePolisher.extractCandidateEntities(from: cues)
+        #expect(candidates.contains("Qwen3-Omni"))
+        #expect(candidates.contains("GPT-4o"))
+        #expect(candidates.contains("Sam Altman"))
     }
 }

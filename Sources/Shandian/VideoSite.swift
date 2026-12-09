@@ -31,12 +31,24 @@ struct VideoOptions: Codable, Equatable {
     /// 对应的 yt-dlp 参数
     var arguments: [String] { arguments(for: "") }
 
-    func arguments(for rawURL: String) -> [String] {
-        if audioOnly { return ["-f", "ba/b", "-x", "--audio-format", "m4a"] }
+    func arguments(for rawURL: String, hasFFmpeg: Bool = MediaRuntime.ffmpegPath != nil) -> [String] {
+        if audioOnly {
+            if hasFFmpeg {
+                return ["-f", "ba[ext=m4a]/ba/b", "-x", "--audio-format", "m4a"]
+            }
+            return ["-f", "ba[ext=m4a]/ba/b"]
+        }
         // 优先选择 macOS 原生兼容的 H.264 / HEVC + AAC，避免把 VP9 / AV1 硬封进 MP4 导致访达无缩略图、QuickTime 播不了。
         let hLimit = maxHeight > 0 ? "[height<=\(maxHeight)]" : ""
-        let format = "bv*\(hLimit)[vcodec^=avc1]+ba[acodec^=mp4a]/bv*\(hLimit)[vcodec^=hvc1]+ba[acodec^=mp4a]/bv*\(hLimit)+ba/b"
-        var args = ["-f", format, "-S", (maxHeight > 0 ? "res:\(maxHeight)" : "res") + ",vcodec:h264,acodec:aac", "--merge-output-format", "mp4"]
+        let format: String
+        var args: [String]
+        if hasFFmpeg {
+            format = "bv*\(hLimit)[vcodec^=avc1]+ba[acodec^=mp4a]/bv*\(hLimit)[vcodec^=hvc1]+ba[acodec^=mp4a]/bv*\(hLimit)+ba/b"
+            args = ["-f", format, "-S", (maxHeight > 0 ? "res:\(maxHeight)" : "res") + ",vcodec:h264,acodec:aac", "--merge-output-format", "mp4"]
+        } else {
+            format = "b\(hLimit)[ext=mp4]/b\(hLimit)/b"
+            args = ["-f", format, "-S", (maxHeight > 0 ? "res:\(maxHeight)" : "res") + ",ext:mp4:m4a"]
+        }
         if subtitles && !VideoSiteRunner.isYouTube(rawURL) {
             args += ["--write-subs", "--write-auto-subs", "--sub-format", "srt/vtt/best", "--sub-langs", Self.subtitleLanguages.joined(separator: ",")]
             if subtitleMode != .translate { args += ["--embed-subs"] }
@@ -47,8 +59,8 @@ struct VideoOptions: Codable, Equatable {
     /// 勾选字幕时为视频建独立文件夹，视频与各语种字幕集中存放；未勾选时平铺存放。
     var outputTemplate: String {
         ((subtitles || transcribeForBilingual == true) && !audioOnly)
-            ? "%(title).80s [%(id)s]/%(title).80s [%(id)s].%(ext)s"
-            : "%(title).80s [%(id)s].%(ext)s"
+            ? "%(title).80s/%(title).80s.%(ext)s"
+            : "%(title).80s.%(ext)s"
     }
 }
 
@@ -71,6 +83,7 @@ struct VideoJob: Codable, Identifiable {
     var outputDirectory: String?    // 重试沿用创建任务时的目录
     var subtitleNotice: String?
     var subtitleProcessing: Bool?
+    var isLive: Bool?              // 直播流录制标记（没有总大小和自动完成终点）
     var stage: Stage?              // 下载中处在哪一步，界面据此显示（旧记录没有）
 
     enum State: String, Codable { case running, done, failed }
@@ -84,6 +97,196 @@ struct VideoJob: Codable, Identifiable {
             case .preparing, .video, .audio: false
             }
         }
+    }
+}
+
+/// 借鉴 DownVid 的零配置自愈模式：优先使用应用支持目录或 Homebrew 已有工具；
+/// 缺失 ffmpeg 或 JS 运行时（Deno）时自动静默拉取官方二进制到本地 bin 目录，不污染系统且不暴涨安装包体积。
+enum MediaRuntime {
+    static let binDir = EngineConfig.supportDir.appendingPathComponent("bin", isDirectory: true)
+
+    private static var archSuffix: String {
+        #if arch(arm64)
+        return "arm64"
+        #else
+        return "x64"
+        #endif
+    }
+
+    private static var denoTriple: String {
+        #if arch(arm64)
+        return "aarch64-apple-darwin"
+        #else
+        return "x86_64-apple-darwin"
+        #endif
+    }
+
+    static var ffmpegPath: String? {
+        let fm = FileManager.default
+        return [
+            binDir.appendingPathComponent("ffmpeg").path,
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+        ].first { fm.isExecutableFile(atPath: $0) }
+    }
+
+    static var ffprobePath: String? {
+        let fm = FileManager.default
+        return [
+            binDir.appendingPathComponent("ffprobe").path,
+            "/opt/homebrew/bin/ffprobe",
+            "/usr/local/bin/ffprobe",
+        ].first { fm.isExecutableFile(atPath: $0) }
+    }
+
+    static var denoPath: String? {
+        let fm = FileManager.default
+        return [
+            binDir.appendingPathComponent("deno").path,
+            "/opt/homebrew/bin/deno",
+            "/usr/local/bin/deno",
+        ].first { fm.isExecutableFile(atPath: $0) }
+    }
+
+    static var nodePath: String? {
+        let fm = FileManager.default
+        return ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first { fm.isExecutableFile(atPath: $0) }
+    }
+
+    static var jsRuntimeArgument: String? {
+        if let deno = denoPath { return "deno:" + deno }
+        if let node = nodePath { return "node:" + node }
+        return nil
+    }
+
+    private actor Coordinator {
+        static let shared = Coordinator()
+        private var ffmpegTask: Task<Bool, Never>?
+        private var jsTask: Task<Bool, Never>?
+
+        func ensureFFmpeg() async -> Bool {
+            if MediaRuntime.ffmpegPath != nil { return true }
+            if let existing = ffmpegTask { return await existing.value }
+            let task = Task { await MediaRuntime.installFFmpeg() }
+            ffmpegTask = task
+            let ok = await task.value
+            ffmpegTask = nil
+            return ok
+        }
+
+        func ensureJS() async -> Bool {
+            if MediaRuntime.jsRuntimeArgument != nil { return true }
+            if let existing = jsTask { return await existing.value }
+            let task = Task { await MediaRuntime.installDeno() }
+            jsTask = task
+            let ok = await task.value
+            jsTask = nil
+            return ok
+        }
+    }
+
+    @discardableResult
+    static func ensureFFmpeg() async -> Bool { await Coordinator.shared.ensureFFmpeg() }
+
+    @discardableResult
+    static func ensureJSRuntime() async -> Bool { await Coordinator.shared.ensureJS() }
+
+    @discardableResult
+    static func ensureAll() async -> (ffmpeg: Bool, js: Bool) {
+        async let f = ensureFFmpeg()
+        async let j = ensureJSRuntime()
+        return await (f, j)
+    }
+
+    /// 同步预备（供后台视频下载线程在启动 yt-dlp 前调用，最多等待 60 秒）。
+    static func prepareForDownload(needsJS: Bool) {
+        if ffmpegPath != nil && (!needsJS || jsRuntimeArgument != nil) { return }
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .utility) {
+            async let f = ensureFFmpeg()
+            if needsJS { _ = await ensureJSRuntime() }
+            _ = await f
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 60)
+    }
+
+    private static func installFFmpeg() async -> Bool {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let okMain = await downloadGunzip(
+            from: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-\(archSuffix).gz",
+            to: binDir.appendingPathComponent("ffmpeg")
+        )
+        _ = await downloadGunzip(
+            from: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-\(archSuffix).gz",
+            to: binDir.appendingPathComponent("ffprobe")
+        )
+        return okMain && ffmpegPath != nil
+    }
+
+    private static func installDeno() async -> Bool {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+        guard let url = URL(string: "https://github.com/denoland/deno/releases/latest/download/deno-\(denoTriple).zip") else { return false }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 120
+        cfg.connectionProxyDictionary = LocalProxy.sessionDictionary
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (zip, resp) = try? await session.download(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        defer { try? fm.removeItem(at: zip) }
+        let staging = binDir.appendingPathComponent(".deno-stage-\(UUID().uuidString)", isDirectory: true)
+        try? fm.removeItem(at: staging)
+        defer { try? fm.removeItem(at: staging) }
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        unzip.arguments = ["-x", "-k", zip.path, staging.path]
+        guard (try? unzip.run()) != nil else { return false }
+        unzip.waitUntilExit()
+        let extracted = staging.appendingPathComponent("deno")
+        guard unzip.terminationStatus == 0, fm.fileExists(atPath: extracted.path) else { return false }
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: extracted.path)
+        let target = binDir.appendingPathComponent("deno")
+        if fm.fileExists(atPath: target.path) { _ = try? fm.replaceItemAt(target, withItemAt: extracted) }
+        else { try? fm.moveItem(at: extracted, to: target) }
+        return fm.isExecutableFile(atPath: target.path)
+    }
+
+    private static func downloadGunzip(from raw: String, to destination: URL) async -> Bool {
+        let fm = FileManager.default
+        guard let url = URL(string: raw) else { return false }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 120
+        cfg.connectionProxyDictionary = LocalProxy.sessionDictionary
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (gzFile, resp) = try? await session.download(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        defer { try? fm.removeItem(at: gzFile) }
+        let tmp = destination.deletingLastPathComponent().appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+        let gunzip = Process()
+        gunzip.executableURL = URL(fileURLWithPath: "/usr/bin/gunzip")
+        gunzip.arguments = ["-c", gzFile.path]
+        fm.createFile(atPath: tmp.path, contents: nil, attributes: [.posixPermissions: 0o755])
+        guard let handle = try? FileHandle(forWritingTo: tmp) else { return false }
+        gunzip.standardOutput = handle
+        gunzip.standardError = FileHandle.nullDevice
+        guard (try? gunzip.run()) != nil else { try? handle.close(); return false }
+        gunzip.waitUntilExit()
+        try? handle.close()
+        guard gunzip.terminationStatus == 0,
+              let size = try? fm.attributesOfItem(atPath: tmp.path)[.size] as? Int64, size > 1_000_000 else {
+            return false
+        }
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmp.path)
+        if fm.fileExists(atPath: destination.path) { _ = try? fm.replaceItemAt(destination, withItemAt: tmp) }
+        else { try? fm.moveItem(at: tmp, to: destination) }
+        return fm.isExecutableFile(atPath: destination.path)
     }
 }
 
@@ -108,6 +311,14 @@ enum YtDlp {
     private static let packagedVersion = Bundle.main.resourceURL
         .flatMap { try? String(contentsOf: $0.appendingPathComponent("yt-dlp-version.txt"), encoding: .utf8) }?
         .trimmingCharacters(in: .whitespacesAndNewlines)
+
+    static var isAvailable: Bool {
+        let fm = FileManager.default
+        if packaged.map({ fm.isExecutableFile(atPath: $0.path) }) == true { return true }
+        return [bundled.path, legacy.path, "/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp"].contains {
+            fm.isExecutableFile(atPath: $0)
+        }
+    }
 
     static var path: String? {
         let fm = FileManager.default
@@ -199,6 +410,7 @@ final class VideoSiteRunner: @unchecked Sendable {
     private final class Transfer {
         var process: Process?
         var cancelled = false
+        var stoppingToSave = false
     }
 
     private var transfers: [UUID: Transfer] = [:]
@@ -506,6 +718,7 @@ final class VideoSiteRunner: @unchecked Sendable {
 
         let options = job.options ?? VideoOptions()
         let youtube = Self.isYouTube(job.url)
+        MediaRuntime.prepareForDownload(needsJS: youtube)
         let temporaryCookies = Self.temporaryCookieFile(headers, for: job.url)
         defer { if let temporaryCookies { try? FileManager.default.removeItem(at: temporaryCookies) } }
         let common = Self.requestArguments(for: job.url, headers: headers, cookies: temporaryCookies)
@@ -533,8 +746,11 @@ final class VideoSiteRunner: @unchecked Sendable {
         args += SiteCookies.ytdlpArguments(for: url)
         args += safeRequestArguments(headers)
         if let cookies { args += ["--cookies", cookies.path] }
-        if let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
-            args += ["--js-runtimes", "node:" + node]
+        if let ffmpeg = MediaRuntime.ffmpegPath {
+            args += ["--ffmpeg-location", URL(fileURLWithPath: ffmpeg).deletingLastPathComponent().path]
+        }
+        if let js = MediaRuntime.jsRuntimeArgument {
+            args += ["--js-runtimes", js]
         }
         return args
     }
@@ -583,6 +799,8 @@ final class VideoSiteRunner: @unchecked Sendable {
             "--print", "before_dl:SDFMT %(format_id)s",
             "--print", "before_dl:SDSIZE %(filesize)s %(requested_formats.0.filesize)s %(requested_formats.1.filesize)s",
             "--print", "before_dl:SDTHUMB %(thumbnail)s",
+            "--print", "before_dl:SDISLIVE %(is_live)s",
+            "--print", "before_dl:SDDEST %(filename)s",
             "--print", "after_move:SDFILE %(filepath)s",
             "--progress-template", "download:SDPROG %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.fragment_index)s %(progress.fragment_count)s %(progress.status)s",
         ]
@@ -590,13 +808,23 @@ final class VideoSiteRunner: @unchecked Sendable {
             if let job = state.apply(line) { update(job) }
         })
         if result.code != 0 && canRetry && state.shouldRetryYouTube { return false }
-        var finished = state.finish(ok: result.code == 0)
+        let stoppedToSave = lock.withLock { transfers[id]?.stoppingToSave == true }
+        if stoppedToSave {
+            finalizeStoppedLiveRecording(state: state)
+        }
+        var finished = state.finish(ok: result.code == 0 || stoppedToSave)
         if finished.state == .done, finished.options?.audioOnly != true, let path = finished.filePath {
             ensureMacCompatibleMP4(video: URL(fileURLWithPath: path), id: id, state: state, finished: finished, update: update)
             if let size = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
                 finished.total = Int64(size)
                 finished.downloaded = Int64(size)
             }
+        }
+        if finished.state == .done, let path = finished.filePath,
+           let smartStem = VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig) {
+            let renamed = VideoSmartNamer.renameIfNeeded(video: URL(fileURLWithPath: path), newStem: smartStem)
+            finished.filePath = renamed.path
+            finished.title = renamed.deletingPathExtension().lastPathComponent
         }
         let transcribe = finished.options?.transcribeForBilingual == true
         guard finished.state == .done, finished.options?.subtitles == true || transcribe,
@@ -701,10 +929,11 @@ final class VideoSiteRunner: @unchecked Sendable {
         guard video.pathExtension.lowercased() == "mp4", let ffmpeg = Thumbnails.ffmpeg else { return }
         let fm = FileManager.default
         let ffprobeCandidates = [
+            MediaRuntime.ffprobePath,
             URL(fileURLWithPath: ffmpeg).deletingLastPathComponent().appendingPathComponent("ffprobe").path,
             "/opt/homebrew/bin/ffprobe",
             "/usr/local/bin/ffprobe",
-        ]
+        ].compactMap { $0 }
         guard let ffprobe = ffprobeCandidates.first(where: fm.isExecutableFile(atPath:)),
               let origSize = try? video.resourceValues(forKeys: [.fileSizeKey]).fileSize, origSize >= 65_536 else { return }
         guard let probe = try? run(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", video.path],
@@ -741,7 +970,7 @@ final class VideoSiteRunner: @unchecked Sendable {
         process.executableURL = URL(fileURLWithPath: bin)
         process.arguments = args
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        env["PATH"] = "\(MediaRuntime.binDir.path):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         process.environment = env
         process.standardInput = FileHandle.nullDevice
         let stdout = Pipe()
@@ -848,6 +1077,49 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
     }
 
+    func stopAndSave(_ id: UUID) {
+        lock.withLock {
+            transfers[id]?.stoppingToSave = true
+            if let process = transfers[id]?.process, process.isRunning { process.interrupt() }
+        }
+    }
+
+    private func finalizeStoppedLiveRecording(state: JobState) {
+        let fm = FileManager.default
+        if let existing = state.currentFilePath,
+           let size = (try? fm.attributesOfItem(atPath: existing)[.size] as? Int64), size > 0 {
+            return
+        }
+        guard let planned = state.plannedDestination else { return }
+        if let size = (try? fm.attributesOfItem(atPath: planned)[.size] as? Int64), size > 0 {
+            state.setFilePath(planned)
+            return
+        }
+        let part = planned + ".part"
+        guard let partSize = (try? fm.attributesOfItem(atPath: part)[.size] as? Int64), partSize > 0 else { return }
+        if let ffmpeg = Thumbnails.ffmpeg {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: ffmpeg)
+            p.arguments = ["-nostdin", "-v", "error", "-y", "-i", part, "-c", "copy", "-movflags", "+faststart", planned]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+            p.waitUntilExit()
+            if p.terminationStatus == 0,
+               let outSize = (try? fm.attributesOfItem(atPath: planned)[.size] as? Int64), outSize > 0 {
+                try? fm.removeItem(atPath: part)
+                state.setFilePath(planned)
+                return
+            }
+        }
+        try? fm.removeItem(atPath: planned)
+        if (try? fm.moveItem(atPath: part, toPath: planned)) != nil {
+            state.setFilePath(planned)
+        } else {
+            state.setFilePath(part)
+        }
+    }
+
     func cancel(_ id: UUID) {
         lock.withLock {
             transfers[id]?.cancelled = true
@@ -879,7 +1151,12 @@ final class JobState: @unchecked Sendable {
     private var lastEmit = Date.distantPast
     private var lastError: String?
     private var challengeFailed = false
+    private var plannedFilePath: String?
     private let lock = NSLock()
+
+    var currentFilePath: String? { lock.withLock { job.filePath } }
+    var plannedDestination: String? { lock.withLock { plannedFilePath } }
+    func setFilePath(_ path: String) { lock.withLock { job.filePath = path } }
 
     init(_ job: VideoJob) { self.job = job }
 
@@ -887,6 +1164,14 @@ final class JobState: @unchecked Sendable {
         lock.withLock {
             if line.hasPrefix("SDTITLE ") { job.title = String(line.dropFirst(8)) }
             else if line.hasPrefix("SDTHUMB ") { let t = String(line.dropFirst(8)); job.thumbnailURL = t == "NA" ? nil : t }
+            else if line.hasPrefix("SDISLIVE ") {
+                let flag = String(line.dropFirst(9)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if flag == "true" { job.isLive = true }
+            }
+            else if line.hasPrefix("SDDEST ") {
+                let dest = String(line.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !dest.isEmpty && dest != "NA" { plannedFilePath = dest }
+            }
             else if line.hasPrefix("SDFILE ") { job.filePath = String(line.dropFirst(7)) }
             else if line.hasPrefix("SDFMT ") {
                 resetMediaProgress()
@@ -1030,6 +1315,15 @@ final class JobState: @unchecked Sendable {
         }
         if lower.contains("ffmpeg") && (lower.contains("not installed") || lower.contains("not found")) {
             return L("缺少 FFmpeg，无法合并音视频或转换格式")
+        }
+        if lower.contains("sign in to confirm") || lower.contains("not a bot") {
+            return L("YouTube 需要验证身份，请检查代理节点或换一条线路后重试")
+        }
+        if lower.contains("no supported javascript runtime") || lower.contains("challenge solving failed") {
+            return L("缺少 YouTube 解析组件，请在「设置 → 下载」点击补齐组件后重试")
+        }
+        if lower.contains("private video") || lower.contains("video unavailable") || lower.contains("this video is unavailable") {
+            return L("这个视频已被设为私密或不可访问")
         }
         if lower.contains("http error 429") {
             return L("网站限制了下载请求，请稍后重试")

@@ -7,6 +7,29 @@ enum LinkKind: Equatable {
     static let videoHosts = ["bilibili.com", "b23.tv", "youtube.com", "youtu.be", "douyin.com", "xiaohongshu.com",
                              "xhslink.com", "kuaishou.com", "weibo.com", "ixigua.com", "vimeo.com", "xinpianchang.com"]
 
+    /// 识别明确指向具体直播间的链接（如 live.bilibili.com/25929837），排除直播首页大厅（live.bilibili.com/）。
+    static func isLiveStreamURL(_ raw: String) -> Bool {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased() else { return false }
+        if host == "live.bilibili.com" || host.hasSuffix(".live.bilibili.com") {
+            let segs = url.path.split(separator: "/").map(String.init)
+            if let first = segs.first, first.allSatisfy(\.isNumber), !first.isEmpty { return true }
+            if segs.count >= 2, segs[0].lowercased() == "blanc", segs[1].allSatisfy(\.isNumber), !segs[1].isEmpty { return true }
+            return false
+        }
+        return false
+    }
+
+    /// B 站直播首页/分区页（没有具体房间号，不能直接下载）。
+    static func isBilibiliLiveHomePage(_ raw: String) -> Bool {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(),
+              host == "live.bilibili.com" || host.hasSuffix(".live.bilibili.com") else { return false }
+        return !isLiveStreamURL(raw)
+    }
+
     static func isWeChatChannelShare(_ raw: String) -> Bool {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
@@ -85,7 +108,11 @@ enum LinkKind: Equatable {
               let host = url.host?.lowercased(), ["pan.baidu.com", "yun.baidu.com"].contains(host),
               url.user == nil, url.password == nil else { return nil }
         let path = "/" + url.path.lowercased().split(separator: "/").joined(separator: "/")
-        if path.hasPrefix("/s/") || ["/s", "/share/link", "/share/init", "/wap/link"].contains(path) { return url }
+        if path.hasPrefix("/s/") || ["/s", "/share/link", "/share/init", "/wap/link"].contains(path) {
+            guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+            parts.fragment = nil
+            return parts.url ?? url
+        }
         return nil
     }
 
@@ -110,6 +137,20 @@ enum LinkKind: Equatable {
         return nil
     }
 
+    static func xunleiShareURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(), host == "pan.xunlei.com",
+              url.user == nil, url.password == nil else { return nil }
+        let parts = url.path.split(separator: "/")
+        if parts.count >= 2, parts[0].lowercased() == "s", !parts[1].isEmpty {
+            guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+            comps.fragment = nil
+            return comps.url ?? url
+        }
+        return nil
+    }
+
     static func sharePasscode(in url: URL) -> String? {
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let raw = items.first(where: { ["pwd", "passcode", "code"].contains($0.name.lowercased()) })?.value else {
@@ -122,6 +163,7 @@ enum LinkKind: Equatable {
     static func withSharePasscode(_ url: URL, passcode: String) -> URL {
         let code = passcode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !code.isEmpty, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.fragment = nil
         parts.queryItems = (parts.queryItems ?? []).filter { !["pwd", "passcode", "code"].contains($0.name.lowercased()) }
             + [URLQueryItem(name: "pwd", value: code)]
         return parts.url ?? url
@@ -146,6 +188,7 @@ enum LinkKind: Equatable {
             || isXStatus(host: host, path: path) {
             return .videoSite
         }
+        if isBilibiliLiveHomePage(s) { return .http }
         if videoHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return .videoSite }
         if url.path.lowercased().hasSuffix(".torrent") { return .torrentFile }  // 网页上的种子链接，按种子处理（存影片目录、只选正片）
         return .http
@@ -173,6 +216,9 @@ enum LinkKind: Equatable {
         guard let url = URL(string: link) else { return false }
         let host = url.host?.lowercased() ?? ""
         if host == "pcs.baidu.com" || host.hasSuffix(".pcs.baidu.com") { return true }
+        if ["pan.xunlei.com", "pan.quark.cn", "www.alipan.com", "alipan.com", "www.aliyundrive.com", "aliyundrive.com"].contains(host) {
+            return false
+        }
         if DownloadStore.panHosts.contains(where: { domain, _ in domain != "baidu.com" && host.contains(domain) }) { return true }
         return fileExtensions.contains(url.pathExtension.lowercased())
     }
@@ -193,7 +239,7 @@ enum LinkKind: Equatable {
         return matches.enumerated().compactMap { index, match in
             var s = ns.substring(with: match.range)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "）)】》」』,，。.;；!！"))
-            if let url = baiduShareURL(s) ?? quarkShareURL(s) ?? alipanShareURL(s),
+            if let url = baiduShareURL(s) ?? quarkShareURL(s) ?? alipanShareURL(s) ?? xunleiShareURL(s),
                var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
                sharePasscode(in: url) == nil {
                 let start = NSMaxRange(match.range)

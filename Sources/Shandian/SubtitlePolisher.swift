@@ -1287,7 +1287,82 @@ enum SubtitlePolisher {
         return map
     }
 
-    /// 翻译前抽取全片统一术语表（头 + 中 + 尾三段抽样，3–10 条核心专有名词/术语），确保前后批次译名 100% 一致。
+    /// 从全片字幕中扫描疑似专有名词/实体候选（多词大写短语、带数字/版本号词、缩写词、高频专名），
+    /// 避免仅抽样 60 行时漏掉中后段出现的长尾人名、模型名或产品名。
+    static func extractCandidateEntities(from cues: [Cue], limit: Int = 30) -> [String] {
+        let stopWords: Set<String> = [
+            "the", "this", "that", "these", "those", "there", "here", "what", "when", "where", "which", "who",
+            "why", "how", "and", "but", "for", "with", "from", "into", "about", "after", "before", "because",
+            "just", "really", "actually", "basically", "obviously", "however", "therefore", "meanwhile",
+            "today", "tomorrow", "yesterday", "now", "then", "well", "yeah", "yes", "okay", "sure", "right",
+            "thank", "thanks", "please", "sorry", "hello", "hey", "welcome", "everyone", "guys", "folks",
+            "i", "we", "you", "he", "she", "it", "they", "my", "our", "your", "his", "her", "its", "their",
+            "so", "if", "as", "in", "on", "at", "to", "of", "by", "or", "an", "a", "is", "are", "was", "were"
+        ]
+        let phrasePattern = try? NSRegularExpression(pattern: #"\b(?:[A-Z][a-zA-Z0-9._+-]*\s+){1,3}[A-Z][a-zA-Z0-9._+-]*\b"#)
+        let techTokenPattern = try? NSRegularExpression(pattern: #"\b(?:[A-Za-z]+[-._]?\d+(?:\.\d+)*(?:[A-Za-z0-9-]*)|[A-Z]{2,}[A-Za-z0-9-]*)\b"#)
+        let capWordPattern = try? NSRegularExpression(pattern: #"\b[A-Z][a-z]{2,}\b"#)
+
+        var counts: [String: Int] = [:]
+        var firstSeenOrder: [String: Int] = [:]
+        var seq = 0
+
+        func record(_ raw: String, weight: Int = 1) {
+            let token = raw.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+            guard token.count >= 2, token.count <= 48 else { return }
+            let lower = token.lowercased()
+            guard !stopWords.contains(lower) else { return }
+            if firstSeenOrder[token] == nil {
+                firstSeenOrder[token] = seq
+                seq += 1
+            }
+            counts[token, default: 0] += weight
+        }
+
+        for cue in cues {
+            let text = cue.text
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            if let phrasePattern {
+                for m in phrasePattern.matches(in: text, range: range) {
+                    if let r = Range(m.range, in: text) {
+                        let phrase = String(text[r])
+                        let words = phrase.split(separator: " ")
+                        if words.contains(where: { !stopWords.contains($0.lowercased()) }) {
+                            record(phrase, weight: 3)
+                        }
+                    }
+                }
+            }
+            if let techTokenPattern {
+                for m in techTokenPattern.matches(in: text, range: range) {
+                    if let r = Range(m.range, in: text) {
+                        record(String(text[r]), weight: 2)
+                    }
+                }
+            }
+            if let capWordPattern {
+                for m in capWordPattern.matches(in: text, range: range) {
+                    if let r = Range(m.range, in: text) {
+                        // 跳过句首单词，减少普通句首大写词噪音
+                        if m.range.location > 0 {
+                            record(String(text[r]), weight: 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        return counts
+            .filter { $0.value >= 2 }
+            .sorted { a, b in
+                if a.value != b.value { return a.value > b.value }
+                return (firstSeenOrder[a.key] ?? 0) < (firstSeenOrder[b.key] ?? 0)
+            }
+            .prefix(limit)
+            .map(\.key)
+    }
+
+    /// 翻译前抽取全片统一术语表（头 + 中 + 尾三段抽样 + 全片候选实体扫描，5–20 条核心专有名词/术语），确保前后批次译名 100% 一致。
     private static func extractGlossary(title: String, cues: [Cue], config: SubtitlePolishConfig) async -> [String] {
         let base = config.effectiveBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let key = config.effectiveAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1308,13 +1383,15 @@ enum SubtitlePolisher {
             sampleLines = picked
         }
         let sample = sampleLines.joined(separator: "\n")
+        let candidates = extractCandidateEntities(from: cues)
+        let candidateSection = candidates.isEmpty ? "" : "\n\n全片高频专名/实体候选（供核对拼写与统一译法）：\n" + candidates.joined(separator: "、")
         let prompt = """
-        从下面视频标题与全片字幕抽样中提取 5 到 20 条「术语与听写纠错表」，包含：
-        1. 全片需统一译法的人名、品牌、产品名与核心术语（如 ChatGPT、OpenAI、Anthropic、Codex 保留英文，AI agent 译为 AI 智能体等）；
-        2. 明显的语音听写同音错词（例如把 Anthropic 误听成 on the tropics、把 Demis 误听成 demos、把 Jalapeno 误听成 Palopenia 等），直接写出正确对应。
+        从下面视频标题、全片候选实体与字幕抽样中提取 5 到 20 条「术语与听写纠错表」，包含：
+        1. 全片需统一译法的人名、品牌、模型/产品名、版本号与核心术语（如 ChatGPT、OpenAI、Anthropic、Qwen、Codex 保留英文，AI agent 译为 AI 智能体等）；
+        2. 明显的语音听写同音错词与长尾实体拼写核对（结合视频标题与上下文，纠正 ASR 把新词/专名听偏的拼写，例如把 Qwen 3.8-Max 误听成 Quin 3.8 Max、把 Anthropic 误听成 on the tropics、把 Demis 误听成 demos 等），直接写出「错词或原文 = 规范译文/规范拼写」。
         每行输出一条，格式严格为「原文 = 译文」，不要输出任何解释或编号。
         """
-        let userContent = "标题：\(title)\n\n片段：\n\(sample)"
+        let userContent = "标题：\(title)\(candidateSection)\n\n片段：\n\(sample)"
         var payload: [String: Any] = ["model": config.model]
         var req = URLRequest(url: url, timeoutInterval: 25)
         req.httpMethod = "POST"

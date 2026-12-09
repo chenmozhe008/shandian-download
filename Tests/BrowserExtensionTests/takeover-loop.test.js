@@ -61,5 +61,9 @@ const wallpaper = { id: 1, url: 'https://cdn.example/img/MzA1Njk5NTc0MjYwNjk1MTE
   recordClick('https://example.com/readme.pdf');
   await download({ id: 5, url: 'https://example.com/readme.pdf', mime: 'application/pdf', totalBytes: 40e3 });
   assert.equal(sent, 5);
-  console.log('接管测试通过：自动下载留给浏览器，点击重定向、种子、重复下载和小文件按规则处理');
+  // 现代网页按钮异步请求签名直链后导出（无 <a href> 指向最终 CDN URL）：有受信任交互时照常接管
+  context.rememberPageAction({ time: Date.now() - 50 }, { url: 'https://app.example.com/project/1', tab: { incognito: false } });
+  await download({ id: 7, url: 'https://cdn.volces.example/export/final.mp4?sign=xyz', mime: 'video/mp4', totalBytes: 74e6 }, 'https://app.example.com/project/1');
+  assert.equal(sent, 6);
+  console.log('接管测试通过：自动下载留给浏览器，点击重定向、按钮异步导出、种子、重复下载和小文件按规则处理');
 })().catch(e => { console.error(e); process.exitCode = 1; });

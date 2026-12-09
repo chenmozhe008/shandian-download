@@ -262,4 +262,136 @@ final class BaiduShareTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("unexpected-cleanup").path))
         XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: root.path).contains { $0.hasPrefix(".shandian-baidu-") })
     }
+
+    @MainActor
+    func testBaiduShareURLAndArgumentsStripBrowserListFragment() {
+        let raw = "https://pan.baidu.com/s/11sYM1cri4rjEHfW9SwKVKg?pwd=hpyr#list/path=%2F&vmode=list"
+        let cleaned = LinkKind.baiduShareURL(raw)
+        XCTAssertEqual(cleaned?.absoluteString, "https://pan.baidu.com/s/11sYM1cri4rjEHfW9SwKVKg?pwd=hpyr")
+
+        let direct = URL(string: raw)!
+        let args = BaiduDownloads.arguments(share: direct, local: URL(fileURLWithPath: "/tmp/out"), id: UUID())
+        XCTAssertEqual(args[1], "https://pan.baidu.com/s/11sYM1cri4rjEHfW9SwKVKg?pwd=hpyr")
+    }
+
+    @MainActor
+    func testRetrySucceedsWhenCloudListingReturnsObfuscatedOrMismatchedMD5ForFreshCandidate() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = root.appendingPathComponent("bdpan")
+        let fixture = #"""
+        #!/bin/sh
+        root="$(dirname "$0")"
+        if [ "$1" = transfer ] && [ "$2" = list ]; then
+            printf '%s' '{"has_more":false,"items":[{"name":"clip.mp4","size":9,"is_dir":false}]}'
+        elif [ "$1" = ls ]; then
+            [ "$2" = "$(cat "$root/transfer-path")" ] || exit 1
+            # Use a valid-length 32-char obfuscated server md5 that decodes to a different hex than "video1234"
+            printf '[{"path":"/apps/bdpan/%s/clip.mp4","size":9,"md5":"189abf57dpf457acaced2382abc3c7a9","isdir":false}]' "$2"
+        elif [ "$1" = download ] && [ "$2" = "https://pan.baidu.com/s/test?pwd=aB12" ]; then
+            printf '%s' "$5" > "$root/transfer-path"
+            printf '%s' '{"code":1,"error":"interrupted"}'
+        elif [ "$1" = download ]; then
+            [ "$2" = "$(cat "$root/transfer-path")/clip.mp4" ] || exit 1
+            printf 'video1234' > "$3"
+            printf '%s' '{"code":0}'
+        elif [ "$1" = rm ]; then
+            printf '%s' '{"status":"ok"}'
+        else
+            exit 1
+        fi
+        """#
+        try Data(fixture.utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let storage = root.appendingPathComponent("history.json")
+        let share = URL(string: "https://pan.baidu.com/s/test?pwd=aB12")!
+        let store = BaiduDownloads(storage: storage)
+        defer { store.shutdown() }
+
+        store.start(share: share, directory: root, executable: helper, cleanCloudCopy: true)
+        for _ in 0..<120 where store.items.first?.status == .running {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard case .failed = store.items.first?.status else {
+            return XCTFail("Expected initial share download failure before retry")
+        }
+
+        let taskID = try XCTUnwrap(UUID(uuidString: try XCTUnwrap(store.items.first?.id)))
+        store.retry(taskID, executable: helper)
+        for _ in 0..<120 where store.items.first?.status == .running || store.items.first?.cleanupNotice == L("正在清理网盘转存") {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        let completed = try XCTUnwrap(store.items.first)
+        XCTAssertEqual(completed.status, .done)
+        XCTAssertEqual(completed.file, root.appendingPathComponent("clip.mp4"))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("clip.mp4"), encoding: .utf8), "video1234")
+    }
+
+    @MainActor
+    func testSelectiveDownloadTransfersAndDownloadsOnlyChosenFSIDs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = root.appendingPathComponent("bdpan")
+        let fixture = #"""
+        #!/bin/sh
+        root="$(dirname "$0")"
+        if [ "$1" = transfer ] && [ "$2" = select ]; then
+            echo "$*" > "$root/select-args"
+            transfer_dir=""
+            fsid=""
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    -d) transfer_dir="$2"; shift 2 ;;
+                    --fsid) fsid="$2"; shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            [ "$fsid" = "2002" ] || { printf '{"code":1,"error":"wrong fsid"}' ; exit 1; }
+            printf '%s' "$transfer_dir" > "$root/transfer-path"
+            printf '{"status":"submitted","selected_count":1}'
+        elif [ "$1" = ls ]; then
+            [ "$2" = "$(cat "$root/transfer-path")" ] || exit 1
+            printf '[{"path":"/apps/bdpan/%s/part2.mp4","size":9,"md5":"189abf57dpf457acaced2382abc3c7a9","isdir":false}]' "$2"
+        elif [ "$1" = download ]; then
+            [ "$2" = "$(cat "$root/transfer-path")/part2.mp4" ] || exit 1
+            printf 'video5678' > "$3"
+            printf '{"code":0}'
+        elif [ "$1" = rm ]; then
+            [ "$2" = "$(cat "$root/transfer-path")" ] || exit 1
+            touch "$root/cleaned"
+            printf '{"status":"ok"}'
+        else
+            exit 1
+        fi
+        """#
+        try Data(fixture.utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let storage = root.appendingPathComponent("history.json")
+        let share = URL(string: "https://pan.baidu.com/s/1selective?pwd=aB12")!
+        let store = BaiduDownloads(storage: storage)
+        defer { store.shutdown() }
+
+        store.start(share: share, directory: root, executable: helper, cleanCloudCopy: true,
+                    knownTitle: "part2.mp4", knownTotalBytes: 9, selectedFSIDs: ["2002"])
+        for _ in 0..<120 where store.items.first?.status == .running || store.items.first?.cleanupNotice == L("正在清理网盘转存") {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        let completed = try XCTUnwrap(store.items.first)
+        XCTAssertEqual(completed.status, .done)
+        XCTAssertEqual(completed.file, root.appendingPathComponent("part2.mp4"))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("part2.mp4"), encoding: .utf8), "video5678")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("cleaned").path))
+    }
+
+    func testXunleiShareIsRecognizedAndHomePageDoesNotPopupAsDirectLink() {
+        let share = "https://pan.xunlei.com/s/VOx5JWDWdgTCPIXSqUEPOlmkA1?pwd=wt54"
+        XCTAssertEqual(LinkKind.xunleiShareURL(share)?.absoluteString, share)
+        XCTAssertEqual(URL(string: share).flatMap(LinkKind.sharePasscode), "wt54")
+        XCTAssertFalse(LinkKind.worthPopup(share))
+        XCTAssertFalse(LinkKind.worthPopup("https://pan.xunlei.com/home"))
+    }
 }

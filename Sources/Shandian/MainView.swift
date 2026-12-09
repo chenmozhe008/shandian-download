@@ -50,6 +50,11 @@ struct MainView: View {
             return true
         }
         .sheet(isPresented: $store.showNewSheet) { NewDownloadSheet(store: store) }
+        .sheet(item: $store.folderDrawerTarget) { target in
+            if let folder = target.location {
+                FolderDrawerSheet(store: store, title: target.title, folder: folder)
+            }
+        }
         // 移除一律先确认：一个「移除」按钮 + 「同时将文件移到废纸篓」勾选框（同迅雷、qBittorrent），记住上次的选择
         .onChange(of: store.removalTarget?.id) {
             guard let item = store.removalTarget else { return }
@@ -127,6 +132,7 @@ enum RemovalConfirm {
 private struct Sidebar: View {
     @ObservedObject var store: DownloadStore
     @Environment(\.openWindow) private var openWindow
+    @State private var reloadBrowser = BrowserExtension.needsReloadBrowser
 
     var body: some View {
         List(selection: $store.section) {
@@ -143,9 +149,42 @@ private struct Sidebar: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 diskStatus
+                if let browser = reloadBrowser {
+                    SettingsLink {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.clockwise.circle.fill")
+                                .font(.system(size: 12.5))
+                            Text("更新扩展")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Spacer(minLength: 0)
+                            Text(browser)
+                                .font(.system(size: 11))
+                                .opacity(0.8)
+                        }
+                        .foregroundStyle(Theme.tint)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Theme.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .simultaneousGesture(TapGesture().onEnded {
+                        SettingsNavigation.shared.requestedTab = .browser
+                        NSApp.activate(ignoringOtherApps: true)
+                    })
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 14)
+                    .help(L("浏览器扩展有新版本，点击前往更新"))
+                }
                 versionRow
             }
             .padding(.bottom, 12)
+        }
+        .onAppear { reloadBrowser = BrowserExtension.needsReloadBrowser }
+        .onReceive(NotificationCenter.default.publisher(for: BrowserExtension.statusChanged)) { _ in
+            reloadBrowser = BrowserExtension.needsReloadBrowser
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            let next = BrowserExtension.needsReloadBrowser
+            if reloadBrowser != next { reloadBrowser = next }
         }
 
     }
@@ -314,15 +353,17 @@ private struct ToolbarItems: ToolbarContent {
                 }
                 .help(completedRowLayout ? L("切换为卡片排列") : L("切换为逐行排列"))
             }
-            Button { store.toggleAll() } label: {
-                // 带文字：只有图标时看不出是总开关（11-05 用户反馈）
-                Label(store.allPaused ? L("全部继续") : L("全部暂停"), systemImage: store.allPaused ? "play.fill" : "pause.fill")
-                    .labelStyle(.titleAndIcon).font(.system(size: 13, weight: .semibold))
-                    .padding(.horizontal, 4)
+            if store.section == .active || !store.items.filter(\.isActive).isEmpty {
+                Button { store.toggleAll() } label: {
+                    // 带文字：只有图标时看不出是总开关（11-05 用户反馈）
+                    Label(store.allPaused ? L("全部继续") : L("全部暂停"), systemImage: store.allPaused ? "play.fill" : "pause.fill")
+                        .labelStyle(.titleAndIcon).font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 4)
+                }
+                .buttonStyle(.bordered)
+                .help(store.allPaused ? L("全部继续（包括迅雷里的任务）") : L("全部暂停（包括迅雷里的任务）"))
+                .disabled(store.items.filter(\.isActive).isEmpty)
             }
-            .buttonStyle(.bordered)
-            .help(store.allPaused ? L("全部继续（包括迅雷里的任务）") : L("全部暂停（包括迅雷里的任务）"))
-            .disabled(store.items.filter(\.isActive).isEmpty)
             Button { store.showNewSheet = true } label: {
                 Label("新建下载", systemImage: "plus").labelStyle(.titleAndIcon).font(.system(size: 13, weight: .semibold))
                     .padding(.horizontal, 4)
@@ -343,14 +384,17 @@ private struct Banners: View {
                 let hasBaiduShare = links.contains { LinkKind.baiduShareURL($0) != nil }
                 let hasQuarkShare = links.contains { LinkKind.quarkShareURL($0) != nil }
                 let hasAlipanShare = links.contains { LinkKind.alipanShareURL($0) != nil }
+                let hasXunleiShare = links.contains { LinkKind.xunleiShareURL($0) != nil }
                 let isWeChatShare = LinkKind.isWeChatChannelShare(first)
                 let text = links.count > 1 ? String(localized: "剪贴板中有 \(links.count) 个链接") :
                     hasBaiduShare ? L("检测到百度网盘分享链接") :
                     hasQuarkShare ? L("检测到夸克网盘分享链接") :
                     hasAlipanShare ? L("检测到阿里云盘分享链接") :
+                    hasXunleiShare ? L("检测到迅雷云盘分享链接") :
                     isWeChatShare ? L("检测到视频号分享链接") : L("剪贴板中有链接：") + DownloadStore.displayName(first)
                 let action = hasBaiduShare ? L("闪电下载") :
                     (hasQuarkShare || hasAlipanShare) ? L("查看文件") :
+                    hasXunleiShare ? (ThunderBridge.installed ? L("闪电下载") : L("打开迅雷云盘")) :
                     links.count == 1 && isWeChatShare ? L("下载视频号") : L("下载")
                 bar(icon: "doc.on.clipboard", text: text, tint: Theme.tint) {
                     Button(action) { store.acceptClipboard() }.buttonStyle(.borderedProminent).tint(Theme.tint).controlSize(.regular)
@@ -667,6 +711,7 @@ private struct SpeedChart: View {
 
 /// 无进行中任务时介绍浏览器扩展和常用下载来源。
 private struct EmptyState: View {
+    @State private var hasExtension = BrowserExtension.hasConnectedExtension
     private struct Capability: Identifiable {
         let id: String
         let icon: String
@@ -677,7 +722,7 @@ private struct EmptyState: View {
     private let capabilities = [
         Capability(id: "video", icon: "play.rectangle", title: "视频与字幕",
                    lines: ["YouTube · B 站 · 抖音", "小红书 · 微信视频号 · X", "微博 · 新片场 · 豆瓣预告"]),
-        Capability(id: "cloud", icon: "cloud", title: "网盘直下",
+        Capability(id: "cloud", icon: "cloud", title: "网盘直接下载",
                    lines: ["百度网盘 · 阿里云盘", "夸克网盘 · UC 网盘"]),
         Capability(id: "links", icon: "link", title: "种子与直链",
                    lines: ["磁力链接 · BT 种子", "ed2k · HTTP 直链", "GitHub · Hugging Face"]),
@@ -725,9 +770,30 @@ private struct EmptyState: View {
                 .font(.system(size: 13.5))
                 .foregroundStyle(Theme.text.opacity(0.68))
                 .padding(.horizontal, 16)
+
+            if !hasExtension {
+                SettingsLink {
+                    Label("安装浏览器扩展", systemImage: "puzzlepiece.extension")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Theme.faint, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.line))
+                        .foregroundStyle(Theme.text.opacity(0.85))
+                }
+                .simultaneousGesture(TapGesture().onEnded {
+                    SettingsNavigation.shared.requestedTab = .browser
+                    NSApp.activate(ignoringOtherApps: true)
+                })
+                .buttonStyle(.plain)
+                .padding(.top, 6)
+            }
         }
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
+        .onAppear { hasExtension = BrowserExtension.hasConnectedExtension }
+        .onReceive(NotificationCenter.default.publisher(for: BrowserExtension.statusChanged)) { _ in
+            hasExtension = BrowserExtension.hasConnectedExtension
+        }
     }
 
     @ViewBuilder
@@ -821,15 +887,20 @@ private struct Thumb: View {
     }
 
     private var isFolder: Bool {
-        guard let loc = item.location else { return false }
+        guard let target = item.file ?? (item.status == .done ? item.location : nil) else { return false }
         var isDir: ObjCBool = false
-        return FileManager.default.fileExists(atPath: loc.path, isDirectory: &isDir) && isDir.boolValue
+        return FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir) && isDir.boolValue
     }
 
     private var fileExtension: String {
         let ext = (item.file?.pathExtension ?? "").lowercased()
         if !ext.isEmpty { return ext }
-        return (item.rawTitle as NSString).pathExtension.lowercased()
+        let raw = item.rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = raw.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return "" }
+        let candidate = (raw as NSString).pathExtension.lowercased()
+        if item.category == .video && !FileSelection.videoExt.contains(candidate) { return "" }
+        return candidate
     }
 
     private var localImage: NSImage? {
@@ -897,6 +968,16 @@ private struct Thumb: View {
                         .padding(6)
                 }
             }
+            if item.fileGone {
+                Image(systemName: "questionmark.folder.fill")
+                    .font(.system(size: max(10, width * 0.105), weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.black.opacity(0.50)))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(6)
+            }
         }
         .frame(width: width, height: h)
         .clipShape(RoundedRectangle(cornerRadius: width > 150 ? 10 : 8, style: .continuous))
@@ -934,16 +1015,53 @@ struct TaskRow: View {
                 .font(.system(size: 13)).foregroundStyle(Theme.sub).lineLimit(1)
                 .frame(height: 18)
                 if case .failed(let m) = item.status {
-                    Text(m)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Color(red: 0.72, green: 0.34, blue: 0.22))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .help(m)
-                        .padding(.top, 2)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(m)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Color(red: 0.72, green: 0.34, blue: 0.22))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(m)
+                        if item.isBaidu {
+                            let needsBaiduSetup = BaiduDownloads.executable == nil
+                                || m.contains("未检测到有效")
+                                || m.contains("授权已失效")
+                                || m.contains("重新授权")
+                                || m.contains("完成 bdpan")
+                                || m.contains("未登录")
+                            if needsBaiduSetup {
+                                Button("安装与授权说明") { NSWorkspace.shared.open(BaiduDownloads.setupURL) }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Theme.tint)
+                                    .fixedSize()
+                            } else {
+                                SettingsLink {
+                                    Text("打开设置")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(Theme.tint)
+                                }
+                                .simultaneousGesture(TapGesture().onEnded {
+                                    SettingsNavigation.shared.requestedTab = .acceleration
+                                    NSApp.activate(ignoringOtherApps: true)
+                                })
+                                .buttonStyle(.plain)
+                                .fixedSize()
+                            }
+                        } else if m.contains("设置") || m.contains("组件") || m.contains("FFmpeg") || m.contains("科学上网") {
+                            SettingsLink {
+                                Text("打开设置")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Theme.tint)
+                            }
+                            .buttonStyle(.plain)
+                            .fixedSize()
+                        }
+                    }
+                    .padding(.top, 2)
                 } else {
                     ProgressBar(value: item.cloudProgress.map { Double($0) / 100 } ?? item.progress, dim: item.status == .paused || item.isResolving || item.checking,
-                                busy: item.videoStage == .preparing,
+                                busy: item.videoStage == .preparing || (item.status == .running && item.total == 0 && item.cloudProgress == nil && !item.isThunder),
                                 finishing: item.videoStage == .merging || (item.videoStage == .converting && item.progress <= 0.05) || item.archiveProgress?.packing == true)
                         .padding(.top, 7)
                 }
@@ -988,14 +1106,16 @@ struct TaskRow: View {
                         CircleIconButton(symbol: "arrow.up.forward.app", help: L("打开迅雷查看这条任务")) { store.openThunder() }
                     }
                 }
-                if item.canPause {
+                if item.isLive && item.status == .running {
+                    CircleIconButton(symbol: "stop.fill", help: L("停止录制并保存已录内容")) { store.stopLiveRecording(item) }
+                } else if item.canPause {
                     CircleIconButton(symbol: item.status == .paused || item.isFailed ? "play.fill" : "pause.fill",
                                      help: item.status == .paused ? L("继续下载") : item.isFailed ? L("重新开始") : L("暂停下载")) { store.togglePause(item) }
                 } else if item.isFailed {
                     CircleIconButton(symbol: "arrow.clockwise",
                                      help: item.isThunder && item.thunderGone != nil ? L("重新交给迅雷") : L("重试")) { store.retry(item) }
                 }
-                CircleIconButton(symbol: "xmark", help: L("移除这条任务")) { store.removalTarget = item }
+                CircleIconButton(symbol: "xmark", help: item.isLive && item.status == .running ? L("取消录制并移除") : L("移除这条任务")) { store.removalTarget = item }
             }
             .frame(width: 164, alignment: .trailing)
             .opacity(hover.on || (selected && store.selectedIDs.count <= 1) ? 1 : 0)
@@ -1067,7 +1187,7 @@ struct TaskRow: View {
 
     private var sizeText: String {
         if item.total == 0 {
-            return (item.isBaidu || item.videoStage != nil || item.archiveProgress != nil) && item.downloaded > 0 ? item.downloaded.bytesText : ""
+            return item.downloaded > 0 ? String(localized: "已下载 \(item.downloaded.bytesText)") : ""
         }
         if item.thunderDiskEstimate { return String(localized: "占用约 \(item.downloaded.bytesText) / \(item.total.bytesText)") }
         if item.fromThunder, item.checking { return String(localized: "已取回 \(item.downloaded.bytesText) / \(item.total.bytesText)") }
@@ -1111,7 +1231,9 @@ struct TaskRow: View {
         case .running where item.waitingLastPiece: L("漏了最后一小块，正在补")
         case .running where item.archiveProgress?.packing == true: ""
         case .running where item.isBaidu:
-            item.total > 0 ? "\(Int(item.progress * 100))%" : item.downloaded > 0 ? L("正在下载") : ""
+            (item.total > 0 && item.avgSpeed >= 1024 && !remainingText(Double(max(0, item.total - item.downloaded)) / Double(item.avgSpeed)).isEmpty)
+                ? remainingText(Double(max(0, item.total - item.downloaded)) / Double(item.avgSpeed))
+                : (item.total > 0 ? "\(Int(item.progress * 100))%" : item.downloaded > 0 ? L("正在下载") : "")
         case .running where item.archiveProgress != nil && item.total == 0 && item.avgSpeed > 0: ""
         case .running where item.videoStage == .preparing: ""   // 标题已写「正在读取视频信息」
         case .running where item.videoStage == .merging: L("合并视频和音频")
@@ -1119,8 +1241,12 @@ struct TaskRow: View {
         case .running where item.videoStage == .transcribing: item.subtitleNotice ?? ""
         case .running where item.videoStage == .translating: item.subtitleNotice ?? L("准备中…")
         case .running where item.videoStage == .audio && item.avgSpeed == 0: L("正在下载音频")
+        case .running where item.isLive:
+            L("正在录制直播")
         case .running:
-            item.avgSpeed >= 1024 ? (remainingText(Double(item.total - item.downloaded) / Double(item.avgSpeed)).isEmpty ? L("速度较慢") : remainingText(Double(item.total - item.downloaded) / Double(item.avgSpeed))) : L("正在连接")
+            item.avgSpeed < 1024 ? L("正在连接")
+                : item.total <= 0 ? L("正在下载")
+                : { let eta = remainingText(Double(max(0, item.total - item.downloaded)) / Double(item.avgSpeed)); return eta.isEmpty ? L("速度较慢") : eta }()
         case .resolving(let since):
             Date().timeIntervalSince(since) > 180 ? L("资源较冷门，仍在尝试") : L("正在寻找资源")
         case .paused, .waiting: item.total > 0 ? "\(Int(item.progress * 100))%" : ""
@@ -1269,7 +1395,7 @@ private struct ItemMenu: View {
         } else {
             if !item.isActive { Button("打开") { store.open(item) } }
             Button("在访达中显示") { store.reveal(item) }
-            if let folder = item.location, Self.isDirectory(folder) {
+            if !item.isActive, let folder = item.location, Self.isDirectory(folder) {
                 Button("查看文件列表…") { store.folderDrawerTarget = item }
             }
             if !item.isActive, !item.fileGone, let file = item.file {
@@ -1397,11 +1523,6 @@ struct DonePage: View {
                 }
             }
         }
-        .sheet(item: $store.folderDrawerTarget) { target in
-            if let folder = target.location {
-                FolderDrawerSheet(store: store, title: target.title, folder: folder)
-            }
-        }
     }
 }
 
@@ -1415,7 +1536,7 @@ private struct DoneRow: View {
     var body: some View {
         HStack(spacing: 14) {
             Thumb(thumbs: store.thumbs, item: item, width: 112)
-                .opacity(item.fileGone ? 0.45 : 1)
+                .opacity(item.fileGone ? 0.85 : 1)
             VStack(alignment: .leading, spacing: 7) {
                 HStack(alignment: .center, spacing: 8) {
                     Text(item.title).font(.system(size: 14.5, weight: .medium))
@@ -1525,7 +1646,7 @@ private struct DoneCard: View {
         VStack(alignment: .leading, spacing: 0) {
             GeometryReader { g in Thumb(thumbs: store.thumbs, item: item, width: g.size.width) }
                 .aspectRatio(16 / 9, contentMode: .fit)
-                .opacity(item.fileGone ? 0.45 : 1)
+                .opacity(item.fileGone ? 0.85 : 1)
                 .overlay {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(Theme.tint,
@@ -1786,8 +1907,18 @@ private struct TrashPage: View {
             } else {
                 ScrollView {
                     if rowLayout {
+                        let records = store.removedRecords
                         LazyVStack(spacing: 0) {
-                            ForEach(store.removedRecords) { r in TrashRow(store: store, r: r, selectedID: $selectedID) }
+                            ForEach(Array(records.enumerated()), id: \.element.id) { idx, r in
+                                TrashRow(store: store, r: r, selectedID: $selectedID)
+                                if idx < records.count - 1 {
+                                    Rectangle()
+                                        .fill(Theme.line.opacity(0.65))
+                                        .frame(height: 0.75)
+                                        .padding(.leading, 58)
+                                        .padding(.trailing, 10)
+                                }
+                            }
                         }
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 196, maximum: 240), spacing: 18)], spacing: 18) {
@@ -1800,6 +1931,54 @@ private struct TrashPage: View {
     }
 }
 
+private struct TrashFileIcon: View {
+    let title: String
+    let origin: String
+
+    private var appearance: (colors: [Color], symbol: String) {
+        let ext = (title as NSString).pathExtension.lowercased()
+        if ["dmg", "pkg", "iso", "app", "msi", "exe"].contains(ext) {
+            return ([Color(red: 0.36, green: 0.48, blue: 0.62), Color(red: 0.24, green: 0.34, blue: 0.47)],
+                    ext == "dmg" || ext == "iso" ? "opticaldiscdrive.fill" : "shippingbox.fill")
+        }
+        if ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"].contains(ext) {
+            return ([Color(red: 0.24, green: 0.56, blue: 0.60), Color(red: 0.16, green: 0.40, blue: 0.46)], "doc.zipper")
+        }
+        if ["mp3", "wav", "m4a", "flac", "aac", "ogg", "opus", "aiff"].contains(ext) {
+            return ([Color(red: 0.78, green: 0.34, blue: 0.52), Color(red: 0.54, green: 0.24, blue: 0.56)], "waveform")
+        }
+        if ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "md", "txt", "epub"].contains(ext) {
+            return ([Color(red: 0.76, green: 0.34, blue: 0.30), Color(red: 0.56, green: 0.22, blue: 0.22)], "doc.text.fill")
+        }
+        if ["jpg", "jpeg", "png", "webp", "heic", "gif", "bmp", "svg"].contains(ext) {
+            return ([Color(red: 0.22, green: 0.64, blue: 0.54), Color(red: 0.14, green: 0.48, blue: 0.42)], "photo.fill")
+        }
+        if FileSelection.videoExt.contains(ext) || ["B站", "YouTube", "抖音", "小红书", "视频号", "X"].contains(origin) {
+            return ([Theme.tint.opacity(0.92), Theme.tint.opacity(0.65)], "film.fill")
+        }
+        if origin.contains("网盘") || origin.contains("云盘") {
+            return ([Color(red: 0.24, green: 0.54, blue: 0.90), Color(red: 0.16, green: 0.38, blue: 0.78)], "icloud.fill")
+        }
+        if origin == "磁力" || origin == "种子文件" || origin == "迅雷" {
+            return ([Color(red: 0.38, green: 0.46, blue: 0.74), Color(red: 0.26, green: 0.32, blue: 0.56)], "arrow.down.circle.fill")
+        }
+        return ([Color(red: 0.46, green: 0.50, blue: 0.56), Color(red: 0.34, green: 0.38, blue: 0.44)], "doc.fill")
+    }
+
+    var body: some View {
+        let style = appearance
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(LinearGradient(colors: style.colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+            .frame(width: 36, height: 36)
+            .overlay {
+                Image(systemName: style.symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
+            }
+            .shadow(color: .black.opacity(0.06), radius: 3, y: 1)
+    }
+}
+
 private struct TrashRow: View {
     @ObservedObject var store: DownloadStore
     let r: DownloadStore.RemovedRecord
@@ -1807,16 +1986,23 @@ private struct TrashRow: View {
     @State private var hovering = false
     var body: some View {
         let exists = r.path.map { FileManager.default.fileExists(atPath: $0) } ?? false
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(r.title).font(.system(size: 15, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                HStack(spacing: 12) {
+        let stateText = r.filesTrashed ? L("文件已移到废纸篓") : exists ? L("文件还在原位置") : L("文件已不在")
+        HStack(spacing: 12) {
+            TrashFileIcon(title: r.title, origin: r.origin)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(r.title).font(.system(size: 14.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 10) {
                     Text(L(r.origin))
                     if r.size > 0 { Text(r.size.bytesText) }
                     Text(r.removedAt.formatted(date: .abbreviated, time: .shortened) + L(" 移除"))
-                    Text(r.filesTrashed ? L("文件已移到废纸篓") : exists ? L("文件还在原位置") : L("文件已不在"))
+                    Text(stateText)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(exists ? Theme.tint : Theme.sub)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(exists ? Theme.tint.opacity(0.10) : Theme.faint))
                 }
-                .font(.system(size: 13)).foregroundStyle(Theme.sub).lineLimit(1)
+                .font(.system(size: 12.5)).foregroundStyle(Theme.sub).lineLimit(1)
             }
             Spacer()
             // 和下载列表同一套圆形按钮，悬停显示说明
