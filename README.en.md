@@ -43,7 +43,7 @@ Built to be **fast** (multi-connection HTTP, mirror racing, stalled-BT auto-resc
 
 If macOS cannot verify the developer on first launch, confirm you downloaded the app from this project’s release page. Then open System Settings → Privacy & Security and choose Open Anyway. [Apple's instructions](https://support.apple.com/en-us/102445)
 
-You can start using Shandian as soon as it’s installed. If you often download high-quality video from sites such as YouTube on a Mac, [set up FFmpeg](#mac-reports-that-ffmpeg-is-missing) so Shandian can combine the picture and sound.
+You can start using Shandian as soon as it’s installed, including high-quality video from sites such as YouTube. Shandian fetches FFmpeg and Deno for you when needed (see [video merging and parsing components](#mac-video-merging-and-parsing-components-ffmpeg--deno)).
 
 ### 2. Ask an agent to install it
 
@@ -51,12 +51,31 @@ Use the same prompt on Mac and Windows. An agent with local terminal or desktop 
 
 > Install the latest stable version of Shandian Download Manager from its GitHub project page, https://github.com/chenmozhe008/shandian-download. Check this computer’s operating system and chip, then choose the correct installer from the corresponding release page. Tell me what to click if the system needs my confirmation. Verify that the app opens and show me how to install its Chrome or Edge extension if I need it.
 
-### Mac reports that FFmpeg is missing
+### Mac video merging and parsing components (FFmpeg / Deno)
 
-Shandian uses FFmpeg to combine separate picture and sound tracks into one video file. If Shandian reports that FFmpeg is missing, install it using either method below, then retry the download.
+Shandian uses FFmpeg to combine separate picture and sound tracks into one video file, and Deno as the JS runtime needed to parse sites such as YouTube. **You do not need to install either one yourself.** Shandian detects and fetches them automatically when a video download starts, and you can check their status under Settings → Downloads.
 
-- With a local agent such as Codex or Claude Code, send it this request. “Shandian says FFmpeg is missing on my Mac. Check whether it’s installed. If it needs installing, tell me first. Once I confirm, install it and verify that it works.”
-- To install it yourself, press ⌘ + Space, search for Terminal, and open it. Type `brew install ffmpeg` and press Return. If Terminal can’t find `brew`, on macOS 15 or later you can install the `.pkg` from the [official Homebrew release page](https://github.com/Homebrew/brew/releases/latest). Then reopen Terminal and run the command again. On macOS 14, ask your agent to help choose a compatible FFmpeg build.
+A download reports that FFmpeg is missing, or that the YouTube parsing component is missing, only when that automatic fetch fails. Work through these steps in order:
+
+1. **Use the in-app button first.** Open Settings → Downloads and choose Fetch components. The components are downloaded from overseas hosts, so turn on your system proxy and retry if it fails.
+2. **Ask an agent if it still fails.** With a local agent such as Codex or Claude Code, send it this request. “Shandian says FFmpeg is missing on my Mac. Check whether it’s installed. If it needs installing, tell me first. Once I confirm, install it and verify that it works.”
+3. **Install it yourself with Homebrew.** Press ⌘ + Space, search for Terminal, and open it. Type `brew install ffmpeg` and press Return. Shandian picks up FFmpeg from `/opt/homebrew/bin` and `/usr/local/bin` automatically. If Terminal can’t find `brew`, on macOS 15 or later you can install the `.pkg` from the [official Homebrew release page](https://github.com/Homebrew/brew/releases/latest). Then reopen Terminal and run the command again. On macOS 14, ask your agent to help choose a compatible FFmpeg build.
+
+Retry the download once a component is in place.
+
+<details>
+<summary>What happens if FFmpeg cannot be installed</summary>
+
+Shandian does not fail. It falls back to single-file streams that already contain picture and sound, and the download completes normally. Expect these differences:
+
+- **Resolution is capped.** Sites such as YouTube and Bilibili offer 1080p and above only as separate picture and sound streams, which need FFmpeg to merge. Single-file streams usually top out at 720p, so choosing 1080p or higher without FFmpeg generally still yields 720p, with no error to warn you.
+- **Audio is not transcoded.** Audio-only downloads are no longer converted to m4a, so you may get webm or opus, which some players cannot open.
+- **Subtitles are not embedded.** They are saved as sidecar files instead of being muxed into the video.
+- **Covers may be missing.** When a site cover is unavailable, Shandian cannot capture a frame from the video itself.
+
+Installing FFmpeg is therefore worthwhile, especially if you download high-quality video often.
+
+</details>
 
 <details>
 <summary>Other Mac installation methods (Homebrew and terminal script)</summary>
@@ -203,7 +222,7 @@ In this Quark Drive example, select two files and click **Download with Shandian
 ## FAQ
 
 - **macOS "Unidentified developer" warning**: Confirm you downloaded the app from this project’s release page, then allow it once in **System Settings → Privacy & Security → Open Anyway**.
-- **Shandian cannot find FFmpeg or merge video and audio on Mac**. See the [FFmpeg setup steps](#mac-reports-that-ffmpeg-is-missing).
+- **Shandian cannot find FFmpeg or merge video and audio on Mac**. Shandian fetches components automatically; if that fails, see [video merging and parsing components](#mac-video-merging-and-parsing-components-ffmpeg--deno).
 - **YouTube / updates / PikPak unreachable**: Enable your system proxy or VPN (Shandian follows system proxy settings automatically).
 - **Cannot control local Thunder**: Enable Shandian under **System Settings → Privacy & Security → Accessibility** (toggle off and on if already enabled).
 - **Change default save folders**: Configure separate folders for torrents, video sites, and other files under **Settings → General**.
