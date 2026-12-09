@@ -298,6 +298,28 @@ async function main() {
       finally { wechatButton.disabled = false; wechatButton.textContent = T("解析并下载视频号"); }
     };
   }
+  const cloudShare = (() => {
+    if (!url || !/^https?:$/.test(url.protocol)) return null;
+    const h = host;
+    const p = url.pathname || "/";
+    if ((h === "pan.baidu.com" || h === "yun.baidu.com") && /^\/(s\/|share\/(link|init))/.test(p)) {
+      const cleaned = new URL(url.href); cleaned.hash = "";
+      return { name: "百度网盘", url: cleaned.toString() };
+    }
+    if (h === "pan.quark.cn" && /^\/s\/[^/]+/.test(p)) {
+      const cleaned = new URL(url.href); cleaned.hash = "";
+      return { name: "夸克网盘", url: cleaned.toString() };
+    }
+    if ((h === "www.alipan.com" || h === "alipan.com" || h === "www.aliyundrive.com" || h === "aliyundrive.com") && /^\/s\/[^/]+/.test(p)) {
+      const cleaned = new URL(url.href); cleaned.hash = "";
+      return { name: "阿里云盘", url: cleaned.toString(), supported: true };
+    }
+    if (h === "pan.xunlei.com") {
+      const cleaned = new URL(url.href); cleaned.hash = "";
+      return { name: "迅雷云盘", url: cleaned.toString(), supported: false, isShare: /^\/s\/[^/]+/.test(p) };
+    }
+    return null;
+  })();
   if (host === "mypikpak.com") {
     // PikPak 网页上：把这里登录着的账号关联到闪电全能下载（云盘离线用）
     page.querySelector("#title").textContent = T("PikPak 云盘");
@@ -310,6 +332,39 @@ async function main() {
       btn.textContent = r?.ok ? T("已关联") : T("没找到登录信息");
       if (!r?.ok) page.querySelector("#hint").textContent = T("请先在这个网页里登录 PikPak，再点一次。");
     };
+  } else if (cloudShare) {
+    const btn = page.querySelector("#dl");
+    if (cloudShare.supported === false) {
+      const titleEl = page.querySelector("#title");
+      if (titleEl) titleEl.style.display = "none";
+      const notice = document.getElementById("cloud-notice");
+      const noticeTitle = document.getElementById("cloud-notice-title");
+      const noticeSteps = document.getElementById("cloud-notice-steps");
+      if (notice && noticeTitle && noticeSteps) {
+        notice.hidden = false;
+        noticeTitle.textContent = T("迅雷云盘暂不支持闪电直接下载");
+        noticeSteps.textContent = cloudShare.isShare
+          ? T("点击页面底部「保存到云盘」，再使用迅雷客户端下载")
+          : T("请在 Mac 迅雷客户端的「云盘」中下载此文件");
+        btn.style.display = "none";
+        page.querySelector("#hint").textContent = "";
+      } else {
+        btn.style.display = "none";
+        page.querySelector("#hint").textContent = T("迅雷云盘暂不支持闪电直接下载，请点击页面底部「保存到云盘」后用迅雷下载。");
+      }
+    } else {
+      page.querySelector("#title").textContent = tab.title || cloudShare.name;
+      btn.textContent = T("用闪电下载这个{site}分享", { site: cloudShare.name });
+      page.querySelector("#hint").textContent = T("点击后将在闪电全能下载中打开确认窗，可选择保存位置与自动清理临时转存。");
+      btn.onclick = async () => {
+        btn.disabled = true; btn.textContent = T("正在交给闪电全能下载…");
+        const r = await chrome.runtime.sendMessage({ type: "downloadCloudShare", tabId: tab.id, url: cloudShare.url });
+        btn.textContent = r?.ok ? T("已交给闪电全能下载") : T("未能添加分享");
+        page.querySelector("#hint").textContent = r?.ok ? T("请在闪电全能下载的确认窗中开始下载。") : T("没能交给闪电全能下载，请确认应用已打开后重试。");
+        if (!r?.ok) btn.disabled = false;
+        if (r?.ok) setTimeout(() => window.close(), 1200);
+      };
+    }
   } else if (!isWebPage) {
     page.querySelector("#title").textContent = T("请先打开包含视频的网页");
     page.querySelector("#dl").style.display = "none";
@@ -350,7 +405,7 @@ async function main() {
   const mediaBatchBar = document.getElementById("media-batch-actions");
   const mediaSelectAll = document.getElementById("media-select-all");
   const mediaDownloadSelected = document.getElementById("media-download-selected");
-  if (isWebPage && host !== "mypikpak.com" && !onFeishuDoc && !onHuggingFaceRepo) {
+  if (isWebPage && host !== "mypikpak.com" && !cloudShare && !onFeishuDoc && !onHuggingFaceRepo) {
     let capturing = false;
     let capturedCount = 0;
     let activePreviewBtn = null;
@@ -640,6 +695,65 @@ async function main() {
           updateMainButtonForMedia(mediaItems, false);
           renderMediaItems(mediaItems);
           page.querySelector("#hint").textContent = T("已发现 {n} 条音视频，按页面顺序显示。", { n: mediaItems.length });
+        } else {
+          // 页面没有音视频时，自动检测本页中的网盘分享、磁力与下载直链，直接呈现一键下载列表
+          const linkRes = await chrome.runtime.sendMessage({ type: "scanLinks", tabId: tab.id });
+          const linkItems = Array.isArray(linkRes?.items) ? linkRes.items : [];
+          if (linkItems.length) {
+            const dlBtn = page.querySelector("#dl");
+            const captureNote = document.getElementById("capture-note");
+            const batchBtn = document.getElementById("batch");
+            if (dlBtn) dlBtn.style.display = "none";
+            if (capture) capture.style.display = "none";
+            if (captureNote) captureNote.style.display = "none";
+            if (scan) scan.style.display = "none";
+            if (batchBtn) batchBtn.style.display = "none";
+            results.replaceChildren();
+            for (const item of linkItems.slice(0, 20)) {
+              const card = document.createElement("div");
+              card.className = "media-card";
+              const row = document.createElement("div");
+              row.className = "media-row";
+              const info = document.createElement("div");
+              info.className = "media-info";
+              const nameEl = document.createElement("div");
+              nameEl.className = "media-name";
+              nameEl.textContent = item.title || item.kind;
+              nameEl.title = item.url;
+              const metaEl = document.createElement("div");
+              metaEl.className = "media-meta";
+              metaEl.textContent = item.passcode ? `${item.kind} · ${T("提取码")} ${item.passcode}` : item.kind;
+              info.appendChild(nameEl);
+              info.appendChild(metaEl);
+              const act = document.createElement("button");
+              act.className = item.cloud === "xunlei" ? "media-dl secondary" : "media-dl";
+              act.textContent = item.cloud === "xunlei" ? T("网页打开") : (item.cloud ? T("闪电下载") : T("下载"));
+              act.onclick = async () => {
+                if (item.cloud === "xunlei") {
+                  chrome.tabs?.create?.({ url: item.url });
+                  return;
+                }
+                act.disabled = true;
+                act.textContent = T("添加中…");
+                const r = item.cloud
+                  ? await chrome.runtime.sendMessage({ type: "downloadCloudShare", tabId: tab.id, url: item.url })
+                  : await chrome.runtime.sendMessage({ type: "downloadLinks", tabId: tab.id, urls: [item.url] });
+                if (r?.ok) {
+                  act.textContent = T("已添加");
+                  act.classList?.add("done");
+                } else {
+                  act.textContent = T("重试");
+                  act.disabled = false;
+                  page.querySelector("#hint").textContent = T("没能交给闪电全能下载，请确认应用已打开后重试。");
+                }
+              };
+              row.appendChild(info);
+              row.appendChild(act);
+              card.appendChild(row);
+              results.appendChild(card);
+            }
+            page.querySelector("#hint").textContent = T("本页发现 {n} 个下载资源，点右侧按钮即可直接交给闪电下载。", { n: linkItems.length });
+          }
         }
       } catch (_) {}
     }
@@ -683,7 +797,13 @@ async function main() {
       } catch (_) { page.querySelector("#hint").textContent = T("读取页面失败，请刷新页面后重试。"); }
       finally { scan.disabled = false; scan.textContent = T("重新扫描"); }
     };
-  } else if (!onFeishuDoc && !onHuggingFaceRepo) { scan.style.display = "none"; capture.style.display = "none"; document.getElementById("capture-note").style.display = "none"; }
+  } else if (!onFeishuDoc && !onHuggingFaceRepo) {
+    scan.style.display = "none";
+    capture.style.display = "none";
+    document.getElementById("capture-note").style.display = "none";
+    const batchBtn = document.getElementById("batch");
+    if (cloudShare && batchBtn) batchBtn.style.display = "none";
+  }
   const box = document.getElementById("takeover");
   const { takeover = true } = await chrome.storage.local.get("takeover");
   box.checked = takeover;

@@ -14,9 +14,10 @@ struct PosterHit: Decodable { var id: String?; var img: String?; var type: Strin
     private var posterTried = Set<String>()
     private var attempts: [String: (count: Int, last: Date)] = [:]
     private var inFlight = Set<String>()
+    private var midDownloadCaptured = Set<String>()
     private(set) var remoteFailed = Set<String>()   // 站点封面取不到的，改从视频里截帧
     private let dir = EngineConfig.supportDir.appendingPathComponent("thumbs")
-    nonisolated static let ffmpeg = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].first { FileManager.default.isExecutableFile(atPath: $0) }
+    nonisolated static var ffmpeg: String? { MediaRuntime.ffmpegPath }
 
     init() {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -40,9 +41,12 @@ struct PosterHit: Decodable { var id: String?; var img: String?; var type: Strin
         return nil
     }
 
-    /// 从本地视频文件截帧。progress 太低时文件头可能还没下到，跳过；失败最多重试 6 次、间隔 30 秒
+    /// 从本地视频文件截帧。progress 太低时文件头可能还没下到，跳过；失败最多重试 6 次、间隔 30 秒。
+    /// 若下载中截到纯灰/纯黑损坏帧会丢弃不缓存；下载完成后再补截一次确保画面清晰。
     func requestFrame(id: String, video: URL, progress: Double) {
-        guard images[id] == nil, image(for: id) == nil, !inFlight.contains(id), progress > 0.08 || progress >= 1 else { return }
+        let shouldRefreshOnDone = progress >= 1 && midDownloadCaptured.contains(id)
+        guard (shouldRefreshOnDone || (images[id] == nil && image(for: id) == nil)),
+              !inFlight.contains(id), progress > 0.08 || progress >= 1 else { return }
         // BT 乱序下载，没下完的文件常截不出画面；下载中最多试 6 次，下完后另外再给 2 次
         let key = progress >= 1 ? id + "#done" : id
         if let a = attempts[key], a.count >= (progress >= 1 ? 2 : 6) || Date().timeIntervalSince(a.last) < 30 { return }
@@ -50,23 +54,61 @@ struct PosterHit: Decodable { var id: String?; var img: String?; var type: Strin
         inFlight.insert(id)
         attempts[key] = ((attempts[key]?.count ?? 0) + 1, Date())
         let out = dir.appendingPathComponent("\(id).jpg")
+        let tmpOut = dir.appendingPathComponent("\(id).tmp.jpg")
+        let isDone = progress >= 1
         Task.detached {
             // 片头常是黑场或片商标，取第 3 分钟左右；短片取第 10 秒
-            var ok = false
+            var captured: NSImage?
             for ss in ["180", "10"] {
+                try? FileManager.default.removeItem(at: tmpOut)
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: ffmpeg)
-                p.arguments = ["-v", "error", "-y", "-ss", ss, "-i", video.path, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", out.path]
+                p.arguments = ["-v", "error", "-y", "-ss", ss, "-i", video.path, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", tmpOut.path]
                 p.standardError = FileHandle.nullDevice
                 try? p.run(); p.waitUntilExit()
-                if p.terminationStatus == 0, let s = try? FileManager.default.attributesOfItem(atPath: out.path)[.size] as? Int, s > 2000 { ok = true; break }
+                if p.terminationStatus == 0,
+                   let s = try? FileManager.default.attributesOfItem(atPath: tmpOut.path)[.size] as? Int, s > 2000,
+                   let candidate = NSImage(contentsOf: tmpOut),
+                   !Self.isFlatOrGreyFrame(candidate) {
+                    try? FileManager.default.removeItem(at: out)
+                    try? FileManager.default.moveItem(at: tmpOut, to: out)
+                    captured = candidate
+                    break
+                }
             }
-            let img = ok ? NSImage(contentsOf: out) : nil
+            try? FileManager.default.removeItem(at: tmpOut)
             await MainActor.run {
                 self.inFlight.remove(id)
-                if let img { self.images[id] = img }
+                if let captured {
+                    self.images[id] = captured
+                    if isDone { self.midDownloadCaptured.remove(id) }
+                    else { self.midDownloadCaptured.insert(id) }
+                } else if isDone {
+                    self.midDownloadCaptured.remove(id)
+                }
             }
         }
+    }
+
+    /// 检测是否为空帧/全灰损坏帧（未下载完整的视频流经 ffmpeg 解码常出现整张灰屏）
+    nonisolated private static func isFlatOrGreyFrame(_ image: NSImage) -> Bool {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return false }
+        let w = 24, h = 14
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var sum = 0.0, sumSq = 0.0
+        let count = Double(w * h)
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let luma = 0.299 * Double(pixels[i]) + 0.587 * Double(pixels[i + 1]) + 0.114 * Double(pixels[i + 2])
+            sum += luma
+            sumSq += luma * luma
+        }
+        let mean = sum / count
+        let variance = max(0, (sumSq / count) - (mean * mean))
+        return sqrt(variance) < 8.0
     }
 
     func poster(for id: String) -> NSImage? {

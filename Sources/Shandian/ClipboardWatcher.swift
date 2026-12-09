@@ -105,7 +105,8 @@ private struct ClipboardPopup: View {
         let hasBaiduShare = links.contains { LinkKind.baiduShareURL($0) != nil }
         let hasQuarkShare = links.contains { LinkKind.quarkShareURL($0) != nil }
         let hasAlipanShare = links.contains { LinkKind.alipanShareURL($0) != nil }
-        let isPanShare = hasBaiduShare || hasQuarkShare || hasAlipanShare
+        let hasXunleiShare = links.contains { LinkKind.xunleiShareURL($0) != nil }
+        let isPanShare = hasBaiduShare || hasQuarkShare || hasAlipanShare || hasXunleiShare
         let isWeChatShare = LinkKind.isWeChatChannelShare(first)
         let isXVideo = LinkKind.xStatusID(first) != nil
         HStack(alignment: .top, spacing: 12) {
@@ -115,6 +116,7 @@ private struct ClipboardPopup: View {
                        hasBaiduShare ? L("检测到百度网盘分享链接") :
                        hasQuarkShare ? L("检测到夸克网盘分享链接") :
                        hasAlipanShare ? L("检测到阿里云盘分享链接") :
+                       hasXunleiShare ? L("检测到迅雷云盘分享链接") :
                        isWeChatShare ? L("检测到视频号链接") :
                        isXVideo ? L("检测到 X 视频") : L("检测到下载链接"))
                     .font(.system(size: 15, weight: .semibold))
@@ -133,6 +135,13 @@ private struct ClipboardPopup: View {
                     let hasPwd = URL(string: first).flatMap(LinkKind.sharePasscode) != nil
                     Text(hasPwd ? L("已自动识别提取码，点一下直接解析下载") : L("点一下直接解析下载，如需提取码会提示输入"))
                         .font(.system(size: 12.5)).foregroundStyle(.secondary)
+                } else if hasXunleiShare {
+                    let pwd = URL(string: first).flatMap(LinkKind.sharePasscode)
+                    Text(ThunderBridge.installed
+                         ? (pwd.map { String(localized: "已识别提取码 \($0)，点一下通过迅雷通道下载") }
+                            ?? L("点一下通过迅雷通道托管下载，下完自动回到下载目录"))
+                         : L("本机未安装迅雷，可在浏览器中打开分享页"))
+                        .font(.system(size: 12.5)).foregroundStyle(.secondary)
                 } else if isWeChatShare {
                     Text("直接解析下载")
                         .font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(1)
@@ -145,6 +154,7 @@ private struct ClipboardPopup: View {
                     // 浮窗不是活动窗口，系统按钮会变灰；自己画琥珀色，始终醒目
                     Button(action: onAccept) {
                         Text(hasBaiduShare ? L("闪电下载") :
+                             hasXunleiShare ? (ThunderBridge.installed ? L("闪电下载") : L("打开迅雷云盘")) :
                              isWeChatShare ? L("下载视频号") : links.count > 1 ? L("全部下载") : L("下载"))
                             .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
                             .frame(minWidth: 72).padding(.horizontal, 12).frame(height: 30)
@@ -153,6 +163,8 @@ private struct ClipboardPopup: View {
                     .buttonStyle(.plain)
                     if hasBaiduShare {
                         Button(L("百度网盘打开"), action: onOpenWeb).controlSize(.large)
+                    } else if hasXunleiShare && ThunderBridge.installed {
+                        Button(L("网页打开"), action: onOpenWeb).controlSize(.large)
                     }
                     Button("忽略", action: onIgnore).controlSize(.large)
                 }

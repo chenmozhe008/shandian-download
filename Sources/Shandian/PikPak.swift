@@ -307,10 +307,38 @@ actor PikPak {
         return Self.offlinesToday(tasks)
     }
 
+    /// 清空回收站里所有条目（含用户手工删进回收站的文件），彻底释放云盘空间
+    @discardableResult
+    func emptyAllTrash() async throws -> Int {
+        let trashed = #"{"trashed":{"eq":true}}"#.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        var deleted = 0
+        var pageToken = ""
+        for _ in 0..<10 {
+            let tokenQuery = pageToken.isEmpty ? "" : "&page_token=\(pageToken.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")"
+            let listed = try await api("GET", "\(apiHost)/drive/v1/files?parent_id=*&limit=500&filters=\(trashed)\(tokenQuery)", body: nil)
+            let files = (listed["files"] as? [[String: Any]]) ?? []
+            let ids = files.compactMap { $0["id"] as? String }.filter { !$0.isEmpty }
+            if !ids.isEmpty {
+                for start in stride(from: 0, to: ids.count, by: 100) {
+                    let batch = Array(ids[start..<min(start + 100, ids.count)])
+                    _ = try await api("POST", "\(apiHost)/drive/v1/files:batchDelete", body: ["ids": batch])
+                    deleted += batch.count
+                }
+            }
+            let next = listed["next_page_token"] as? String ?? ""
+            if next.isEmpty || ids.isEmpty { break }
+            pageToken = next
+        }
+        return deleted
+    }
+
     /// 提交离线前先腾地方。容量读不到时照常提交，由任务报错后的重试兜底
     func makeRoom(need: Int64) async {
         guard let quota = try? await quota(), Self.shouldEmptyTrash(quota, need: need) else { return }
-        _ = try? await emptyOfflineTrash()
+        let removed = (try? await emptyOfflineTrash()) ?? 0
+        if removed == 0, quota.inTrash > 0 {
+            _ = try? await emptyAllTrash()
+        }
     }
 
     /// 清理前再核对一次：拉回的每个文件，大小都能在这个云端条目里对上。

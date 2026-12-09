@@ -30,7 +30,12 @@ function mediaDownloadName(item) {
 // 调用 reload：浏览器可能加载的是另一份目录，重载也不会改变其版本。
 async function ping() {
   try {
-    await fetch(PING, { method: "POST" });
+    const version = chrome.runtime.getManifest?.().version || "";
+    await fetch(PING, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ version }),
+    });
   } catch (_) {}
 }
 chrome.alarms.create("shandian-ping", { periodInMinutes: 10 });
@@ -280,6 +285,48 @@ async function scanPageMedia(tabId, pageURL = "") {
 // 只在用户点击时读取当前页面的链接，不监听或遍历其他页面。
 function collectDownloadLinks() {
   const extensions = new Set(["torrent", "zip", "rar", "7z", "gz", "tgz", "bz2", "xz", "dmg", "pkg", "exe", "msi", "iso", "img", "apk", "ipa", "mp4", "mkv", "avi", "mov", "m4v", "ts", "flv", "wmv", "webm", "mp3", "flac", "wav", "m4a", "aac"]);
+  const passRe = /(?:提取码|访问码|密码|口令)\s*[:：]?\s*([A-Za-z0-9]{4})(?![A-Za-z0-9])/;
+  const toolLinkRe = /(?:使用.{0,12}(?:迅雷|utorrent|qbittorrent|bitcomet|aria2|idm|motrix|播放器|解压)|^(?:早期版本)?(?:迅雷\s*[\d.]*|utorrent|qbittorrent|potplayer|vlc|bandizip|7-?zip|winrar)(?:\s*(?:下载|安装包|绿色版|精简版|客户端))?$|(?:下载工具|下载软件|播放器下载|解压软件|客户端下载|下载客户端|下载桌面端|下载移动端|app\s*下载|下载\s*app))/i;
+  const detectCloud = (url) => {
+    const h = url.hostname.toLowerCase();
+    const p = url.pathname || "/";
+    if ((h === "pan.baidu.com" || h === "yun.baidu.com") && /^\/(s\/[^/]+|share\/(link|init))/.test(p)) {
+      return { kind: "百度网盘", cloud: "baidu" };
+    }
+    if (h === "pan.quark.cn" && /^\/s\/[^/]+/.test(p)) {
+      return { kind: "夸克网盘", cloud: "quark" };
+    }
+    if ((h === "www.alipan.com" || h === "alipan.com" || h === "www.aliyundrive.com" || h === "aliyundrive.com") && /^\/s\/[^/]+/.test(p)) {
+      return { kind: "阿里云盘", cloud: "alipan" };
+    }
+    if (h === "pan.xunlei.com" && /^\/s\/[^/]+/.test(p)) {
+      return { kind: "迅雷云盘", cloud: "xunlei" };
+    }
+    return null;
+  };
+  const normalizeCloud = (rawUrl, nearbyText, labelText) => {
+    try {
+      const url = new URL(rawUrl, location.href);
+      if (!["http:", "https:"].includes(url.protocol)) return null;
+      const info = detectCloud(url);
+      if (!info) return null;
+      url.hash = "";
+      let pwd = url.searchParams.get("pwd") || url.searchParams.get("passcode") || url.searchParams.get("code") || "";
+      if (!pwd && nearbyText) {
+        const m = nearbyText.match(passRe);
+        if (m) {
+          pwd = m[1];
+          url.searchParams.set("pwd", pwd);
+        }
+      }
+      const cleanLabel = (labelText || "").replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
+      if (cleanLabel && toolLinkRe.test(cleanLabel)) return null;
+      return { url: url.toString(), title: info.kind, kind: info.kind, cloud: info.cloud, passcode: pwd || undefined };
+    } catch (_) {
+      return null;
+    }
+  };
+
   const found = [];
   for (const anchor of document.querySelectorAll("a[href]")) {
     const href = anchor.href;
@@ -287,6 +334,14 @@ function collectDownloadLinks() {
     if (/^magnet:\?/i.test(href)) kind = "磁力";
     else if (/^ed2k:\/\//i.test(href)) kind = "电驴";
     else {
+      if (anchor.closest?.("header, footer, nav")) continue;
+      const nearby = ((anchor.parentElement?.innerText || anchor.parentElement?.textContent || "")).slice(0, 240);
+      const cloudItem = normalizeCloud(href, nearby, anchor.textContent || anchor.getAttribute("title") || "");
+      if (cloudItem) {
+        found.push(cloudItem);
+        if (found.length >= 500) break;
+        continue;
+      }
       try {
         const url = new URL(href, location.href);
         if (!["http:", "https:"].includes(url.protocol)) continue;
@@ -296,6 +351,7 @@ function collectDownloadLinks() {
       } catch (_) { continue; }
     }
     let title = (anchor.textContent || anchor.getAttribute("title") || "").replace(/\s+/g, " ").trim();
+    if (kind === "直链" && title && toolLinkRe.test(title)) continue;
     if (!title && kind === "磁力") {
       try { title = new URL(href).searchParams.get("dn") || ""; } catch (_) {}
     }
@@ -304,6 +360,20 @@ function collectDownloadLinks() {
     }
     found.push({ url: href, title: title.slice(0, 180), kind });
     if (found.length >= 500) break;
+  }
+
+  // 顺手扫正文里的纯文本网盘分享链接（很多资源站不加超链接，只贴纯文本链接 + 提取码）
+  const bodyText = (document.body?.innerText || "").slice(0, 120000);
+  if (bodyText) {
+    const cloudUrlRe = /https?:\/\/(?:pan\.baidu\.com|yun\.baidu\.com|pan\.quark\.cn|(?:www\.)?alipan\.com|(?:www\.)?aliyundrive\.com|pan\.xunlei\.com)\/(?:s\/|share\/(?:link|init))[^\s"'<>）)】》」』,，。;；!！]+/gi;
+    let m;
+    while ((m = cloudUrlRe.exec(bodyText)) !== null && found.length < 500) {
+      const raw = m[0];
+      const tail = bodyText.slice(m.index + raw.length, m.index + raw.length + 100);
+      const head = bodyText.slice(Math.max(0, m.index - 40), m.index).split(/\r?\n/).pop() || "";
+      const cloudItem = normalizeCloud(raw, tail, head.replace(/[:：]\s*$/, ""));
+      if (cloudItem) found.push(cloudItem);
+    }
   }
   return found;
 }
@@ -317,10 +387,23 @@ async function scanDownloadLinks(tabId) {
     let key = item.url;
     if (item.kind === "磁力") {
       try { key = new URL(item.url).searchParams.getAll("xt").find(x => /^urn:btih:/i.test(x))?.toLowerCase() || key; } catch (_) {}
+    } else if (item.cloud) {
+      try {
+        const u = new URL(item.url);
+        key = `${u.hostname.toLowerCase()}${u.pathname}`;
+      } catch (_) {}
     }
-    if (!unique.has(key)) unique.set(key, item);
+    const existing = unique.get(key);
+    if (!existing || (!existing.passcode && item.passcode)) {
+      unique.set(key, item);
+    }
   }
-  return [...unique.values()].slice(0, 100);
+  const rank = (item) => {
+    if (item.cloud === "baidu" || item.cloud === "quark" || item.cloud === "alipan") return 0;
+    if (!item.cloud) return 1;
+    return 2; // xunlei 等暂不支持直接解析的排在后面
+  };
+  return [...unique.values()].sort((a, b) => rank(a) - rank(b)).slice(0, 100);
 }
 
 async function extensionBatchRequest(path, data) {
@@ -458,9 +541,11 @@ function worthTakingOver(item) {
 // 失败后交回浏览器重下的链接：浏览器再建下载时不再拦
 const handedBack = new Set();
 
-// 浏览器的下载项没有用户手势字段。只接管能与页面的真实链接点击相匹配的下载。
+// 浏览器的下载项没有用户手势字段。结合「链接点击」与「同页近期受信任交互」接管现代网页触发的下载。
 const downloadClicks = new Map();
+const pageActions = new Map();
 const CLICK_WINDOW = 10_000;
+const ACTION_WINDOW = 15_000;
 
 function httpDownloadURL(value) {
   try {
@@ -480,21 +565,61 @@ function rememberDownloadClick(msg, sender) {
   downloadClicks.set(JSON.stringify([url, page, sender.tab.incognito]), { url, page, incognito: sender.tab.incognito, time: msg.time });
 }
 
+function rememberPageAction(msg, sender) {
+  const now = Date.now();
+  const page = httpDownloadURL(sender.url);
+  if (!sender.tab || !page || !Number.isFinite(msg.time) || msg.time > now || now - msg.time > ACTION_WINDOW) return;
+  for (const [key, action] of pageActions) if (now - action.time > ACTION_WINDOW) pageActions.delete(key);
+  pageActions.set(JSON.stringify([page, sender.tab.incognito]), {
+    page,
+    origin: new URL(page).origin,
+    incognito: sender.tab.incognito,
+    time: msg.time
+  });
+}
+
 function consumeDownloadClick(item) {
   const url = httpDownloadURL(item.url); // 跳转下载匹配用户点击的原始链接
   const referrer = httpDownloadURL(item.referrer);
   const start = Date.parse(item.startTime);
   const now = Date.now();
-  if (!url || !referrer || !Number.isFinite(start) || item.byExtensionId) return false;
-  const clicks = [...downloadClicks].reverse();
-  for (const [key, click] of clicks) {
-    if (now - click.time > CLICK_WINDOW) {
-      downloadClicks.delete(key);
+  if (!url || !Number.isFinite(start) || item.byExtensionId) return false;
+  if (item.referrer && !referrer) return false;
+  if (referrer) {
+    const clicks = [...downloadClicks].reverse();
+    for (const [key, click] of clicks) {
+      if (now - click.time > CLICK_WINDOW) {
+        downloadClicks.delete(key);
+        continue;
+      }
+      if (click.time <= start && click.url === url && click.incognito === item.incognito &&
+          (click.page === referrer || new URL(click.page).origin + "/" === referrer)) {
+        downloadClicks.delete(key);
+        return true;
+      }
+    }
+    const refOrigin = new URL(referrer).origin;
+    const actions = [...pageActions].reverse();
+    for (const [key, action] of actions) {
+      if (now - action.time > ACTION_WINDOW) {
+        pageActions.delete(key);
+        continue;
+      }
+      if (action.time <= start && action.incognito === item.incognito &&
+          (action.page === referrer || action.origin === refOrigin)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  // 部分站点（no-referrer / 新标签下载）不带 referrer：仅匹配 5 秒内同一无痕状态下的近期交互
+  const actions = [...pageActions].reverse();
+  for (const [key, action] of actions) {
+    if (now - action.time > ACTION_WINDOW) {
+      pageActions.delete(key);
       continue;
     }
-    if (click.time <= start && click.url === url && click.incognito === item.incognito &&
-        (click.page === referrer || new URL(click.page).origin + "/" === referrer)) {
-      downloadClicks.delete(key);
+    if (action.time <= start && start - action.time <= 5000 && action.incognito === item.incognito) {
       return true;
     }
   }
@@ -528,9 +653,34 @@ async function cancelBrowserDownload(downloadId) {
   try { await chrome.downloads.erase({ id: downloadId }); } catch (_) {}
 }
 
+// 接管期间隐藏浏览器自己的下载气泡 / 下载栏：浏览器原任务只是暂时暂停等闪电接手，不该让用户看到
+// （需要 downloads.ui 权限；多个接管同时进行时，等最后一个结束才恢复显示）
+let uiHolds = 0;
+async function setBrowserDownloadUI(enabled) {
+  try { await chrome.downloads.setUiOptions?.({ enabled }); } catch (_) {}
+}
+async function holdBrowserDownloadUI() {
+  uiHolds += 1;
+  if (uiHolds === 1) await setBrowserDownloadUI(false);
+}
+async function releaseBrowserDownloadUI() {
+  uiHolds = Math.max(0, uiHolds - 1);
+  if (uiHolds === 0) await setBrowserDownloadUI(true);
+}
+// 后台脚本被回收重启后，上一次可能没来得及恢复，先恢复一次
+setBrowserDownloadUI(true);
+
 // 后台无感防丢接管：先暂停浏览器原任务，等闪电真正收到字节（receiving / done）后才取消浏览器原任务；
 // 若闪电失败则优先恢复浏览器原任务，保底重新交给浏览器下。
 async function watchHandOver(url, downloadId) {
+  try {
+    await watchHandOverInner(url, downloadId);
+  } finally {
+    await releaseBrowserDownloadUI();
+  }
+}
+
+async function watchHandOverInner(url, downloadId) {
   let browserCancelled = false;
   for (let i = 0; i < 70; i++) {
     await new Promise((r) => setTimeout(r, i < 15 ? 1000 : 5000));
@@ -552,8 +702,8 @@ async function watchHandOver(url, downloadId) {
       return;
     }
     if (state === "done") return;
-    if (state === "none" && i >= 12) {
-      // 用户在确认框取消或超时未建任务：安全清理浏览器暂停项，不误恢复
+    if (state === "none" && i >= 21) {
+      // 用户在确认框取消或 45 秒未确认：安全清理浏览器暂停项，不误恢复
       if (!browserCancelled) await cancelBrowserDownload(downloadId);
       return;
     }
@@ -570,12 +720,16 @@ chrome.downloads.onCreated.addListener(async (item) => {
   const knownSize = item.totalBytes > 0 ? item.totalBytes : (item.fileSize > 0 ? item.fileSize : undefined);
   const name = item.filename ? item.filename.split(/[\\/]/).pop() : undefined;
   let paused = false;
+  await holdBrowserDownloadUI();
   try { await chrome.downloads.pause(item.id); paused = true; } catch (_) {}
   if (await sendToApp(url, item.referrer, name, undefined, undefined, knownSize)) {
     watchHandOver(url, paused ? item.id : undefined);
     if (!paused) await cancelBrowserDownload(item.id);
-  } else if (paused) {
-    try { await chrome.downloads.resume(item.id); } catch (_) {}
+  } else {
+    if (paused) {
+      try { await chrome.downloads.resume(item.id); } catch (_) {}
+    }
+    await releaseBrowserDownloadUI();
   }
 });
 
@@ -601,12 +755,36 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     rememberDownloadClick(msg, _sender);
     return;
   }
+  if (msg.type === "downloadUserAction") {
+    rememberPageAction(msg, _sender);
+    return;
+  }
   if (msg.type === "startWeChatHandoff" || msg.type === "continueWeChatHandoff") {
     return handleWeChatHandoff(msg, _sender, reply);
   }
   if (msg.type === "downloadWeChat") {
     if (_sender.url !== chrome.runtime.getURL("popup.html")) return false;
     manualWeChatDownload(msg).then(reply, () => reply({ ok: false }));
+    return true;
+  }
+  if (msg.type === "downloadCloudShare") {
+    const resolveURL = async () => {
+      let raw = typeof msg.url === "string" ? msg.url.trim() : "";
+      if (!raw) {
+        const tab = await chrome.tabs.get(msg.tabId ?? _sender.tab?.id);
+        raw = tab?.url || "";
+      }
+      if (!raw) return false;
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+        parsed.hash = "";
+        return sendToApp(parsed.toString(), raw);
+      } catch {
+        return false;
+      }
+    };
+    resolveURL().then((ok) => reply({ ok: ok === true })).catch(() => reply({ ok: false }));
     return true;
   }
   if (msg.type === "downloadPage") {
@@ -838,7 +1016,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   }
 });
 
-chrome.runtime.onInstalled.addListener(async () => {
+chrome.runtime.onInstalled.addListener(async (details) => {
   await chrome.contextMenus.removeAll();   // 更新扩展时旧菜单还在，先清掉再建
   chrome.contextMenus.create({ id: "shandian", title: T("用闪电全能下载"), contexts: ["link", "video", "audio"] });
   // 抖音、小红书页面上任何地方右键都有，不用找视频元素
@@ -848,6 +1026,9 @@ chrome.runtime.onInstalled.addListener(async () => {
   });
   refreshBadge();
   ping();
+  if (details?.reason === "install") {
+    try { await chrome.tabs.create({ url: chrome.runtime.getURL("welcome.html") }); } catch (_) {}
+  }
 });
 chrome.runtime.onStartup.addListener(() => { refreshBadge(); ping(); });
 

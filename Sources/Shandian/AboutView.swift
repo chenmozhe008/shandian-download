@@ -5,7 +5,6 @@ import SwiftUI
 /// 介绍里只写功能事实和本机实测；不写竞品对比数字（单次测试不能当结论，10-27 用户指出）
 enum AppInfo {
     static let author = "@沉默者之二"
-    static let feedbackEmail = "327529709@qq.com"
     static let repository = URL(string: "https://github.com/chenmozhe008/shandian-download")!
     static let issues = URL(string: "https://github.com/chenmozhe008/shandian-download/issues")!
     /// 卡片里显示的仓库地址，不用把整条 URL 塞进提示里
@@ -34,15 +33,6 @@ enum AppInfo {
         AboutState.shared.tab = tab
         openWindow(id: "about")
         NSApp.activate(ignoringOtherApps: true)
-    }
-
-    static func sendFeedback() {
-        var c = URLComponents()
-        c.scheme = "mailto"
-        c.path = feedbackEmail
-        c.queryItems = [URLQueryItem(name: "subject", value: "闪电全能下载反馈 v\(version)"),
-                        URLQueryItem(name: "body", value: "\n\n（请在此描述遇到的问题，并附上截图）\n\(diagnostics)")]
-        if let url = c.url { NSWorkspace.shared.open(url) }
     }
 
     static func copy(_ text: String) {
@@ -360,23 +350,16 @@ private struct FeedbackPage: View {
             Card {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("使用中遇到问题，欢迎反馈").font(.system(size: 17, weight: .bold))
-                    Text("请描述问题并附上截图，便于定位。可在 GitHub 提交问题（公开、便于他人查阅），也可直接发邮件。").font(.system(size: 13)).foregroundStyle(Theme.sub)
+                    Text("请描述问题并附上截图，在 GitHub 提交问题后便于持续跟进和查阅。").font(.system(size: 13)).foregroundStyle(Theme.sub)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
                         Button { NSWorkspace.shared.open(AppInfo.issues) } label: {
                             Label("在 GitHub 提交问题", systemImage: "arrow.up.right")
                         }
                         .buttonStyle(.borderedProminent).controlSize(.large)
-                        Button { AppInfo.sendFeedback() } label: { Label("发反馈邮件", systemImage: "envelope.fill") }
-                            .controlSize(.large)
                         Button { NotificationCenter.default.post(name: Diagnostics.exportRequested, object: nil) } label: { Label("导出诊断信息", systemImage: "doc.text") }
                             .controlSize(.large)
                             .help("排查问题用。只含版本、设置和运行状态，路径、片名、链接和令牌都已去掉")
-                        Button { AppInfo.copy(AppInfo.feedbackEmail); copied = AppInfo.feedbackEmail } label: {
-                            Label(copied == AppInfo.feedbackEmail ? L("已复制邮箱") : AppInfo.feedbackEmail,
-                                  systemImage: copied == AppInfo.feedbackEmail ? "checkmark" : "doc.on.doc")
-                        }
-                        .controlSize(.large)
                     }
                     .padding(.top, 6)
                 }
@@ -385,7 +368,7 @@ private struct FeedbackPage: View {
                 Text("反馈时请尽量包括").font(.system(size: 14, weight: .semibold))
                 Bullet(text: L("出现问题的链接，或链接类型（磁力、视频网站等）"))
                 Bullet(text: L("任务行显示的状态或失败原因"))
-                Bullet(text: L("版本信息（「发反馈邮件」会自动附上，也可在下方复制）"))
+                Bullet(text: L("版本信息（可在下方一键复制）"))
             }
             HStack {
                 Text(AppInfo.diagnostics).font(.system(size: 12)).foregroundStyle(Theme.sub).textSelection(.enabled)

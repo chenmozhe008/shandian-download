@@ -448,7 +448,7 @@ final class BaiduSharePanels {
         panel.level = .floating
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
-        panel.setContentSize(NSSize(width: 520, height: shares.count == 1 ? 330 : 290))
+        panel.setContentSize(NSSize(width: 560, height: shares.count == 1 ? 515 : 300))
         panel.center()
         panels.append(panel)
         NSApp.activate(ignoringOtherApps: true)
@@ -464,7 +464,53 @@ private final class BaiduShareModel: ObservableObject {
     @Published var passcode: String
     @Published var directory: URL
     @Published var cleanCloudCopy = true
+    @Published var checking = false
+    @Published var preview: BaiduDownloads.SharePreview?
+    @Published var selectedFileIDs: Set<String> = []
+    @Published var precheckError: String?
     var close: (() -> Void)?
+    private var checkGeneration = 0
+
+    var canSelectRange: Bool {
+        guard let files = preview?.files, files.count > 1 else { return false }
+        return files.allSatisfy { !($0.fsID ?? "").isEmpty }
+    }
+
+    var allSelected: Bool {
+        guard let files = preview?.files, !files.isEmpty else { return true }
+        return selectedFileIDs.count == files.count
+    }
+
+    var selectedFiles: [BaiduDownloads.SharePreviewFile] {
+        guard let files = preview?.files else { return [] }
+        return files.filter { selectedFileIDs.contains($0.id) }
+    }
+
+    var selectedTotalBytes: Int64 {
+        selectedFiles.reduce(0) { $0 + $1.size }
+    }
+
+    func toggleFile(_ id: String) {
+        if selectedFileIDs.contains(id) {
+            selectedFileIDs.remove(id)
+        } else {
+            selectedFileIDs.insert(id)
+        }
+    }
+
+    func invertSelection() {
+        guard let files = preview?.files else { return }
+        selectedFileIDs = Set(files.map(\.id)).subtracting(selectedFileIDs)
+    }
+
+    func toggleSelectAll() {
+        guard let files = preview?.files else { return }
+        if allSelected {
+            selectedFileIDs.removeAll()
+        } else {
+            selectedFileIDs = Set(files.map(\.id))
+        }
+    }
 
     init(shares: [URL], executable: URL, store: DownloadStore) {
         self.shares = shares
@@ -472,6 +518,39 @@ private final class BaiduShareModel: ObservableObject {
         self.store = store
         self.passcode = shares.first.flatMap(LinkKind.sharePasscode) ?? ""
         self.directory = Prefs.lastDir(.http) ?? Folders.directory(for: .http)
+        if shares.count == 1 {
+            recheckShare()
+        }
+    }
+
+    func recheckShare() {
+        guard shares.count == 1, let first = shares.first else { return }
+        checkGeneration += 1
+        let gen = checkGeneration
+        let code = passcode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = code.isEmpty ? first : LinkKind.withSharePasscode(first, passcode: code)
+        checking = true
+        precheckError = nil
+        preview = nil
+        selectedFileIDs = []
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await BaiduDownloads.previewShare(url: target, executable: self.executable)
+                guard self.checkGeneration == gen else { return }
+                self.checking = false
+                if result.files.isEmpty {
+                    self.precheckError = L("分享链接中没有可下载的文件。")
+                } else {
+                    self.preview = result
+                    self.selectedFileIDs = Set(result.files.map(\.id))
+                }
+            } catch {
+                guard self.checkGeneration == gen else { return }
+                self.checking = false
+                self.precheckError = error.localizedDescription
+            }
+        }
     }
 
     func pickDirectory() {
@@ -487,9 +566,25 @@ private final class BaiduShareModel: ObservableObject {
 
     func startDownload() {
         let code = passcode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let partial = canSelectRange && !allSelected
+        let chosen = selectedFiles
+        let selectedFSIDs: [String]? = partial ? chosen.compactMap(\.fsID) : nil
+        let knownTitle: String? = {
+            guard shares.count == 1 else { return nil }
+            if partial, chosen.count == 1 { return chosen[0].name }
+            return preview?.title
+        }()
+        let knownTotalBytes: Int64? = {
+            guard shares.count == 1 else { return nil }
+            if partial { return selectedTotalBytes }
+            return preview?.truncated == false ? preview?.totalBytes : nil
+        }()
         for share in shares {
             let target = (shares.count == 1 && !code.isEmpty) ? LinkKind.withSharePasscode(share, passcode: code) : share
-            store.startBaiduShare(target, directory: directory, executable: executable, cleanCloudCopy: cleanCloudCopy)
+            store.startBaiduShare(target, directory: directory, executable: executable,
+                                  cleanCloudCopy: cleanCloudCopy,
+                                  knownTitle: knownTitle, knownTotalBytes: knownTotalBytes,
+                                  selectedFSIDs: selectedFSIDs)
         }
         close?()
     }
@@ -504,13 +599,25 @@ private struct BaiduShareView: View {
     @ObservedObject var model: BaiduShareModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(model.shares.count > 1
                      ? String(format: L("百度网盘分享下载（%d 个链接）"), model.shares.count)
                      : L("百度网盘分享下载"))
                     .font(.system(size: 17, weight: .semibold))
                 Spacer()
+                if model.shares.count == 1 {
+                    if model.checking {
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.small)
+                            Text("正在检查链接…").font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                    } else if model.preview != nil {
+                        Label("预检通过", systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color(nsColor: .systemGreen))
+                    }
+                }
             }
             .padding(.top, 12)
 
@@ -522,6 +629,116 @@ private struct BaiduShareView: View {
                     .truncationMode(.middle)
             }
 
+            if let err = model.precheckError {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.failed)
+                        .padding(.top, 1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(err)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Theme.failed)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("如提取码刚修改，请在下方更正后点「重新检查」。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Button("重新检查") { model.recheckShare() }
+                        .controlSize(.regular)
+                }
+                .padding(11)
+                .background(Theme.failed.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.failed.opacity(0.25), lineWidth: 1))
+            } else if let preview = model.preview {
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text(preview.title ?? L("分享内文件"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        if model.canSelectRange {
+                            Text(String(format: L("已选 %d / %d 个文件 · %@"),
+                                        model.selectedFiles.count,
+                                        preview.files.count,
+                                        ByteCountFormatter.string(fromByteCount: model.selectedTotalBytes, countStyle: .file)))
+                                .font(.system(size: 12, weight: model.allSelected ? .regular : .semibold))
+                                .foregroundStyle(model.allSelected ? Color.secondary : Theme.tint)
+                                .monospacedDigit()
+                            Button { model.toggleSelectAll() } label: {
+                                Label(model.allSelected ? L("取消全选") : L("全选"),
+                                      systemImage: model.allSelected ? "xmark.circle" : "checkmark.circle")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(Theme.tint)
+                                    .padding(.horizontal, 10).padding(.vertical, 4)
+                                    .background(Capsule().fill(Theme.tint.opacity(0.14)))
+                            }
+                            .buttonStyle(.plain)
+                            Button { model.invertSelection() } label: {
+                                Label(L("反选"), systemImage: "arrow.left.arrow.right")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(Theme.tint)
+                                    .padding(.horizontal, 10).padding(.vertical, 4)
+                                    .background(Capsule().fill(Theme.tint.opacity(0.14)))
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Text(String(format: L("共 %d 个文件 · %@"),
+                                        preview.files.count,
+                                        ByteCountFormatter.string(fromByteCount: preview.totalBytes, countStyle: .file)))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.primary.opacity(0.03))
+                    Divider()
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(preview.files) { item in
+                                let checked = !model.canSelectRange || model.selectedFileIDs.contains(item.id)
+                                HStack(spacing: 8) {
+                                    if model.canSelectRange {
+                                        Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                            .font(.system(size: 14))
+                                            .foregroundStyle(checked ? Theme.tint : .secondary)
+                                    } else {
+                                        Image(systemName: "doc.fill")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(Theme.tint)
+                                    }
+                                    Text(item.relativePath)
+                                        .font(.system(size: 12))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer()
+                                    Text(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .opacity(checked ? 1 : 0.5)
+                                .background(model.canSelectRange && checked ? Theme.tint.opacity(0.05) : Color.clear)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if model.canSelectRange { model.toggleFile(item.id) }
+                                }
+                                Divider().padding(.leading, 30)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 176)
+                }
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+            }
+
             if model.shares.count == 1 {
                 HStack(spacing: 10) {
                     Text("提取码")
@@ -529,7 +746,10 @@ private struct BaiduShareView: View {
                         .foregroundStyle(.secondary)
                     TextField(L("无密码可留空"), text: $model.passcode)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 160)
+                        .frame(width: 140)
+                        .onSubmit { model.recheckShare() }
+                    Button("重新检查") { model.recheckShare() }
+                        .disabled(model.checking)
                     Spacer()
                 }
             }
@@ -578,6 +798,7 @@ private struct BaiduShareView: View {
                 Button("开始下载") { model.startDownload() }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
+                    .disabled(model.checking || (model.shares.count == 1 && model.precheckError != nil) || (model.canSelectRange && model.selectedFiles.isEmpty))
                     .keyboardShortcut(.defaultAction)
             }
         }

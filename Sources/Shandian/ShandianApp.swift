@@ -122,17 +122,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    /// 完成通知：点「打开」打开文件，「在访达中显示」定位文件，点通知本身打开主窗口
+    /// 完成通知：点「打开」打开文件，「在访达中显示」定位文件，点通知本身打开主窗口并跳到「已完成」
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        let path = response.notification.request.content.userInfo["path"] as? String
+        let info = response.notification.request.content.userInfo
+        let path = info["path"] as? String
+        let itemID = info["itemID"] as? String
         let action = response.actionIdentifier
+        let targetStore = store
         await MainActor.run {
-            guard let path, FileManager.default.fileExists(atPath: path) else { NSApp.activate(ignoringOtherApps: true); return }
-            let url = URL(fileURLWithPath: path)
             switch action {
-            case "open": NSWorkspace.shared.open(url)
-            case "reveal": NSWorkspace.shared.activateFileViewerSelecting([url])
-            default: NSApp.activate(ignoringOtherApps: true)
+            case "open":
+                guard let path, FileManager.default.fileExists(atPath: path) else {
+                    targetStore?.openCompletedFromNotification(itemID: itemID, path: path)
+                    return
+                }
+                NSWorkspace.shared.open(URL(fileURLWithPath: path))
+            case "reveal":
+                guard let path, FileManager.default.fileExists(atPath: path) else {
+                    targetStore?.openCompletedFromNotification(itemID: itemID, path: path)
+                    return
+                }
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+            default:
+                targetStore?.openCompletedFromNotification(itemID: itemID, path: path)
             }
         }
     }

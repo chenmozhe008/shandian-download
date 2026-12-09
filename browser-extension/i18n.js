@@ -163,7 +163,32 @@ const SHANDIAN_EN = {
   "继续下载视频号": "Continue WeChat Channels Download",
   "正在通过腾讯元宝解析视频号…": "Resolving the WeChat Channels video through Tencent Yuanbao…",
   "腾讯元宝暂时未能解析此视频，可继续下载重试。": "Tencent Yuanbao couldn't resolve this video. Continue the download to retry.",
-  "请求已过期，请回到闪电重新点击下载。": "This request has expired. Return to Shandian and click Download again."
+  "请求已过期，请回到闪电重新点击下载。": "This request has expired. Return to Shandian and click Download again.",
+  "用闪电下载这个{site}分享": "Download this {site} share with Shandian",
+  "点击后将在闪电全能下载中打开确认窗，可选择保存位置与自动清理临时转存。": "Opens the confirmation dialog in Shandian to choose the save folder and auto-cleanup.",
+  "未能添加分享": "Couldn't add share",
+  "请在闪电全能下载的确认窗中开始下载。": "Confirm and start the download in Shandian.",
+  "迅雷云盘暂不支持闪电直接下载": "Xunlei Pan doesn't support direct download in Shandian",
+  "点击页面底部「保存到云盘」，再在迅雷中下载": "Click \"Save to Cloud Drive\" at the bottom of the page, then download in Xunlei",
+  "或复制分享链接，直接粘贴到迅雷中下载": "Or copy the share link and paste it into Xunlei",
+  "复制分享链接": "Copy Share Link",
+  "已复制分享链接": "Share Link Copied",
+  "复制失败，请从地址栏复制": "Copy failed. Copy from the address bar instead",
+  "迅雷云盘暂不支持闪电直接下载：请点击页面底部「保存到云盘」，或复制分享链接粘贴到迅雷中下载。": "Xunlei Pan doesn't support direct download in Shandian. Click \"Save to Cloud Drive\" at the bottom of the page, or copy the share link into Xunlei.",
+  "提取码": "Code",
+  "打开": "Open",
+  "网页打开": "Open Page",
+  "闪电下载": "Download",
+  "点击页面底部「保存到云盘」，再使用迅雷客户端下载": "Click \"Save to Cloud Drive\" at the bottom of the page, then download in Xunlei",
+  "请在 Mac 迅雷客户端的「云盘」中下载此文件": "Please download this file from Cloud Drive inside the Xunlei app",
+  "迅雷云盘暂不支持闪电直接下载，请点击页面底部「保存到云盘」后用迅雷下载。": "Xunlei Pan doesn't support direct download in Shandian. Click \"Save to Cloud Drive\" at the bottom of the page, then download in Xunlei.",
+  "本页发现 {n} 个下载资源，点右侧按钮即可直接交给闪电下载。": "Found {n} downloadable links on this page. Click a button to send to Shandian.",
+  "Hugging Face 模型文件": "Hugging Face Model Files",
+  "正在读取 Hugging Face 仓库文件树…": "Reading the Hugging Face repository file tree…",
+  "未读取到可下载的模型文件，请确认页面是模型或数据集仓库。": "No downloadable model files found. Make sure this page is a model or dataset repository.",
+  "共 {n} 个文件，可按文件夹勾选后一键下载。": "{n} files. Select by folder and download them all at once.",
+  "读取仓库文件失败，请检查网络或代理后重试。": "Couldn't read repository files. Check your network or proxy and try again.",
+  "添加中…": "Adding…"
 };
 
 function T(text, values) {

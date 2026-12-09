@@ -3,9 +3,15 @@ import Foundation
 /// 迅雷、PikPak 下载时各用独立的中转目录（`迅雷下载/thunder-…`、`PikPak 下载/cloud-…`，防止和原任务抢同一个文件）。
 /// 下完后把片子移回正常的保存目录、清掉中转目录和原任务留下的半截文件
 enum HandoffFiles {
+    static let hiddenCloudFolder = ".shandian-pikpak"
+
+    static func isCloudHolderName(_ name: String) -> Bool {
+        name == "PikPak 下载" || name == hiddenCloudFolder
+    }
+
     static func cloudBase(of directory: URL) -> URL? {
         guard directory.lastPathComponent.hasPrefix("cloud-"),
-              directory.deletingLastPathComponent().lastPathComponent == "PikPak 下载" else { return nil }
+              isCloudHolderName(directory.deletingLastPathComponent().lastPathComponent) else { return nil }
         return directory.deletingLastPathComponent().deletingLastPathComponent()
     }
 

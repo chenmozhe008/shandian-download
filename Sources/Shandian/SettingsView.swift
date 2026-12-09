@@ -67,10 +67,84 @@ final class SleepGuard {
     }
 }
 
-private enum SettingsTab { case general, download, locations, acceleration, browser, ai }
+enum SettingsTab { case general, download, locations, acceleration, browser, ai }
+
+@MainActor
+final class SettingsNavigation: ObservableObject {
+    static let shared = SettingsNavigation()
+    @Published var requestedTab: SettingsTab?
+}
+
+private struct ShandianPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 12)
+            .frame(height: 29)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Theme.tint.opacity(configuration.isPressed ? 0.85 : hovered ? 0.92 : 1.0))
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .onHover { hovered = $0 }
+    }
+}
+
+private struct ShandianSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 12)
+            .frame(height: 29)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(configuration.isPressed ? Theme.faint.opacity(1.8) : hovered ? Theme.faint.opacity(1.4) : Theme.raised)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(hovered ? Color.primary.opacity(0.24) : Color.primary.opacity(0.14), lineWidth: 1)
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .onHover { hovered = $0 }
+    }
+}
+
+private struct ShandianDangerButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(Theme.failed)
+            .padding(.horizontal, 12)
+            .frame(height: 29)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(configuration.isPressed ? Theme.failed.opacity(0.18) : hovered ? Theme.failed.opacity(0.11) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Theme.failed.opacity(hovered ? 0.7 : 0.35), lineWidth: 1)
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .onHover { hovered = $0 }
+    }
+}
 
 struct SettingsView: View {
-    @ObservedObject var store: DownloadStore
+    let store: DownloadStore
     @AppStorage(Prefs.maxRunningKey) private var maxRunning = 5
     @AppStorage(Prefs.preventSleepKey) private var preventSleep = true
     @AppStorage(Prefs.notifyKey) private var notify = true
@@ -78,6 +152,16 @@ struct SettingsView: View {
     @AppStorage(Prefs.downloadLimitKey) private var limit = 0
     @AppStorage(Prefs.autoCloudKey) private var autoCloud = true
     @State private var offlinesToday: Int?
+    @State private var pkQuota: PikPak.Quota?
+    @State private var cleaningPikPakTrash = false
+    @State private var baiduStatus: BaiduDownloads.AccountStatus? = BaiduDownloads.cachedAccountStatus
+    @State private var checkingBaidu = false
+    @State private var cleaningBaiduTemp = false
+    @State private var installingRuntime = false
+    @State private var runtimeNote: String?
+    @State private var hasYtDlp = YtDlp.isAvailable
+    @State private var hasFFmpeg = MediaRuntime.ffmpegPath != nil
+    @State private var hasJSRuntime = MediaRuntime.jsRuntimeArgument != nil
     @AppStorage(Prefs.autoCleanCloudKey) private var autoCleanCloud = true
     @AppStorage(Prefs.scheduleOnKey) private var scheduleOn = false
     @AppStorage(Prefs.scheduleFromKey) private var scheduleFrom = 1
@@ -92,11 +176,10 @@ struct SettingsView: View {
     @AppStorage(Prefs.rememberDirKey) private var rememberDir = true
     @State private var launchAtLogin = LoginLaunch.isEnabled
     @State private var ownsLinks = DefaultHandler.isDefault
-    @State private var axAllowed = ThunderBridge.accessibilityGranted
     @State private var tab = SettingsTab.general
+    @ObservedObject private var settingsNav = SettingsNavigation.shared
     @State private var language = AppLanguage.current
-    @State private var aiTool = AITool.claudeCode
-    @State private var aiCopied = false
+    @State private var aiCopied: String?
     @State private var dirsVersion = 0   // 改了位置后刷新显示
 
     var body: some View {
@@ -123,25 +206,10 @@ struct SettingsView: View {
                         Text("用闪电全能下载打开").foregroundStyle(.secondary)
                     } else {
                         Button("设为默认") { Task { await DefaultHandler.makeDefault(); ownsLinks = DefaultHandler.isDefault } }
+                            .buttonStyle(ShandianSecondaryButtonStyle())
                     }
                 }
                 .onAppear { ownsLinks = DefaultHandler.isDefault }
-                LabeledContent("控制迅雷（辅助功能）") {
-                    if axAllowed {
-                        Text("已允许").foregroundStyle(.secondary)
-                    } else {
-                        Button("去允许") {
-                            ThunderBridge.openAccessibilitySettings()
-                            ThunderBridge.promptAccessibility()
-                            axAllowed = ThunderBridge.accessibilityGranted
-                        }
-                    }
-                }
-                .help("允许后，交给迅雷的任务能自动点「立即下载」。若系统设置里的开关已经打开、这里仍显示未允许，先把列表里那条「闪电全能下载」用「−」移除，再点「去允许」重新添加一次")
-                .onAppear { axAllowed = ThunderBridge.accessibilityGranted }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    axAllowed = ThunderBridge.accessibilityGranted
-                }
                 UpdateToggle(checker: store.updates)
             }
             }
@@ -192,6 +260,52 @@ struct SettingsView: View {
                     .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
             }
 
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 12) {
+                        componentPill("yt-dlp", ready: hasYtDlp)
+                        componentPill("FFmpeg", ready: hasFFmpeg)
+                        componentPill("Deno / Node", ready: hasJSRuntime)
+                        Spacer()
+                        if !hasFFmpeg || !hasJSRuntime {
+                            Button(installingRuntime ? L("正在补齐…") : L("一键补齐组件")) {
+                                installingRuntime = true
+                                runtimeNote = nil
+                                Task {
+                                    let res = await MediaRuntime.ensureAll()
+                                    await MainActor.run {
+                                        installingRuntime = false
+                                        hasYtDlp = YtDlp.isAvailable
+                                        hasFFmpeg = MediaRuntime.ffmpegPath != nil
+                                        hasJSRuntime = MediaRuntime.jsRuntimeArgument != nil
+                                        runtimeNote = (res.ffmpeg && res.js)
+                                            ? L("已补齐 FFmpeg 与 JS 解析组件，现在可直接下载高清视频与音频。")
+                                            : L("部分组件拉取失败，请检查网络连接（境外组件可能需要代理）后重试。")
+                                    }
+                                }
+                            }
+                            .buttonStyle(ShandianPrimaryButtonStyle())
+                            .disabled(installingRuntime)
+                        }
+                    }
+                    if let runtimeNote {
+                        Text(runtimeNote)
+                            .font(.system(size: 12))
+                            .foregroundStyle((hasFFmpeg && hasJSRuntime) ? Color(nsColor: .systemGreen) : Theme.failed)
+                    } else {
+                        Text("下载 YouTube 等网站的高清视频合并与音频提取需要 FFmpeg 和 Deno。缺失时会自动补齐，也可点击这里手动安装。")
+                            .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .onAppear {
+                    hasYtDlp = YtDlp.isAvailable
+                    hasFFmpeg = MediaRuntime.ffmpegPath != nil
+                    hasJSRuntime = MediaRuntime.jsRuntimeArgument != nil
+                }
+            } header: {
+                Text("视频解析与合并组件").font(.system(size: 13.5, weight: .semibold))
+            }
+
             SubtitleSettingsSection()
             }
             .formStyle(.grouped)
@@ -217,20 +331,89 @@ struct SettingsView: View {
                     LabeledContent("已换路救回", value: String(localized: "\(rescuedCount) 条任务"))
                 }
             }
-            ThunderSettingsSection()
 
-            Section("网盘分享直下（夸克 / 阿里云盘）") {
-                Text("复制带提取码的分享文案即可自动识别密码并解析下载；登录完全在官方网页内完成，不保存账号密码。")
-                    .font(.system(size: 12)).foregroundStyle(Theme.sub)
-                ForEach(CloudPanProvider.allCases, id: \.rawValue) { provider in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(provider.displayName).font(.system(size: 13, weight: .medium))
+            Section {
+                Text("复制带提取码的分享文案即可自动识别密码并解析下载；登录完全在官方网页或官方工具内完成，不保存账号密码。")
+                    .font(.system(size: 12.5)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+
+                // 1. 百度网盘
+                HStack(spacing: 12) {
+                    providerBadge("度", color: Color(red: 0.0, green: 0.53, blue: 0.91))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("百度网盘").font(.system(size: 13.5, weight: .semibold))
+                        if let st = baiduStatus {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(st.authorized ? Color(nsColor: .systemGreen) : Theme.failed)
+                                    .frame(width: 7, height: 7)
+                                Text(st.version.map { "\($0) · \(st.message)" } ?? st.message)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(st.authorized ? Color(nsColor: .systemGreen) : Theme.failed)
+                                    .lineLimit(1)
+                            }
+                        } else if BaiduDownloads.executable != nil {
+                            Text(checkingBaidu ? L("正在检查授权状态…") : L("已安装 bdpan"))
+                                .font(.system(size: 12)).foregroundStyle(Theme.sub)
+                        } else {
+                            HStack(spacing: 6) {
+                                Circle().fill(Theme.sub.opacity(0.5)).frame(width: 7, height: 7)
+                                Text("未安装 bdpan 工具").font(.system(size: 12)).foregroundStyle(Theme.sub)
+                            }
+                        }
+                    }
+                    Spacer()
+                    if let exe = BaiduDownloads.executable {
+                        Button(cleaningBaiduTemp ? L("清理中…") : L("清理临时转存")) {
+                            let alert = NSAlert()
+                            alert.messageText = L("清理百度网盘临时转存？")
+                            alert.informativeText = L("仅删除百度网盘「我的应用数据 → bdpan → Shandian」里的临时转存文件，不动网盘其他内容。")
+                            alert.addButton(withTitle: L("确认清理"))
+                            alert.addButton(withTitle: L("取消"))
+                            guard alert.runModal() == .alertFirstButtonReturn else { return }
+                            cleaningBaiduTemp = true
+                            Task {
+                                let res = await BaiduDownloads.cleanAllShandianTemp(executable: exe)
+                                await MainActor.run {
+                                    cleaningBaiduTemp = false
+                                    store.notice = res.message
+                                }
+                            }
+                        }
+                        .buttonStyle(ShandianSecondaryButtonStyle())
+                        .disabled(cleaningBaiduTemp)
+
+                        if baiduStatus?.authorized == false {
+                            Button("授权说明") { NSWorkspace.shared.open(BaiduDownloads.setupURL) }
+                                .buttonStyle(ShandianPrimaryButtonStyle())
+                        }
+                        Button(checkingBaidu ? L("检查中…") : L("刷新状态")) { refreshBaiduStatus() }
+                            .buttonStyle(ShandianSecondaryButtonStyle())
+                            .disabled(checkingBaidu)
+                    } else {
+                        Button("安装与授权说明") { NSWorkspace.shared.open(BaiduDownloads.setupURL) }
+                            .buttonStyle(ShandianPrimaryButtonStyle())
+                    }
+                }
+                .padding(.vertical, 3)
+
+                // 2. 阿里云盘  3. 夸克网盘（严格按 百度 → 阿里 → 夸克 顺序）
+                ForEach([CloudPanProvider.alipan, CloudPanProvider.quark], id: \.rawValue) { provider in
+                    HStack(spacing: 12) {
+                        providerBadge(provider == .alipan ? "阿" : "夸",
+                                      color: provider == .alipan ? Color(red: 0.40, green: 0.31, blue: 0.96) : Theme.tint)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(provider.displayName).font(.system(size: 13.5, weight: .semibold))
                             if let label = cloudPan.accountLabel(provider) {
-                                Text(String(format: L("已关联：%@"), label))
-                                    .font(.system(size: 11.5)).foregroundStyle(Color(nsColor: .systemGreen))
+                                HStack(spacing: 6) {
+                                    Circle().fill(Color(nsColor: .systemGreen)).frame(width: 7, height: 7)
+                                    Text(String(format: L("已关联：%@"), label))
+                                        .font(.system(size: 12)).foregroundStyle(Color(nsColor: .systemGreen))
+                                }
                             } else {
-                                Text("未登录").font(.system(size: 11.5)).foregroundStyle(Theme.sub)
+                                HStack(spacing: 6) {
+                                    Circle().fill(Theme.sub.opacity(0.5)).frame(width: 7, height: 7)
+                                    Text("未登录").font(.system(size: 12)).foregroundStyle(Theme.sub)
+                                }
                             }
                         }
                         Spacer()
@@ -251,40 +434,131 @@ struct SettingsView: View {
                                         }
                                     }
                                 }
-                                .controlSize(.small)
+                                .buttonStyle(ShandianSecondaryButtonStyle())
                             }
                             Button("重新登录") { CloudPanLoginWindow.present(provider: provider) { _ in } }
-                                .controlSize(.small)
+                                .buttonStyle(ShandianSecondaryButtonStyle())
                             Button("退出") { cloudPan.logout(provider) }
-                                .controlSize(.small)
+                                .buttonStyle(ShandianDangerButtonStyle())
                         } else {
                             Button("登录账号") { CloudPanLoginWindow.present(provider: provider) { _ in } }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
+                                .buttonStyle(ShandianPrimaryButtonStyle())
                         }
                     }
+                    .padding(.vertical, 3)
                 }
+            } header: {
+                Text("网盘直接下载").font(.system(size: 13.5, weight: .semibold))
             }
 
-            Section("云盘离线（PikPak）") {
-                Text("PikPak 需要科学上网才能使用。")
-                    .font(.system(size: 12)).foregroundStyle(Theme.sub)
-                Toggle("拉回后自动清理云端副本", isOn: $autoCleanCloud)
-                Text("PikPak 只作中转：取回本机并核对后彻底删除云端副本，不进回收站。云盘空间不够时，也会清理回收站里离线任务留下的文件。")
-                    .font(.system(size: 12)).foregroundStyle(Theme.sub)
-                Button(store.cloudCleanupCount > 0 ? String(localized: "清理已下载的云端副本（\(store.cloudCleanupCount)）") : L("打开 PikPak 云盘管理空间")) {
-                    store.manageCloudCopies()
+            Section {
+                if pkProblem {
+                    HStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(Theme.failed)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("PikPak 登录授权已过期")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Theme.failed)
+                            Text("长时间未使用导致会话失效，暂时无法离线下载或自动清理空间。")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.text.opacity(0.85))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Button("立即重新授权") { openWindow(id: "pikpak-login"); NSApp.activate(ignoringOtherApps: true) }
+                            .buttonStyle(ShandianPrimaryButtonStyle())
+                    }
+                    .padding(11)
+                    .background(Theme.failed.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.failed.opacity(0.28), lineWidth: 1))
                 }
+
+                Text("PikPak 需要科学上网才能使用。")
+                    .font(.system(size: 12.5)).foregroundStyle(Theme.sub)
+                Toggle("拉回后自动清理云端副本", isOn: $autoCleanCloud)
+                Text("PikPak 只作中转：取回本机并核对后彻底删除云端副本，不进回收站。云盘空间不够时，也会自动清空回收站释放空间。")
+                    .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+
+                if let q = pkQuota, q.limit > 0 {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("云盘空间占用").font(.system(size: 12.5, weight: .semibold))
+                            Spacer()
+                            Text(q.inTrash > 0
+                                 ? String(format: L("已用 %@ / %@（其中回收站占 %@）"), q.used.bytesText, q.limit.bytesText, q.inTrash.bytesText)
+                                 : String(format: L("已用 %@ / %@"), q.used.bytesText, q.limit.bytesText))
+                                .font(.system(size: 12)).foregroundStyle(Theme.sub).monospacedDigit()
+                        }
+                        GeometryReader { geo in
+                            let normalUsed = max(Int64(0), q.used - q.inTrash)
+                            let normalW = geo.size.width * min(1, CGFloat(normalUsed) / CGFloat(q.limit))
+                            let trashW = geo.size.width * min(1 - min(1, CGFloat(normalUsed) / CGFloat(q.limit)), CGFloat(q.inTrash) / CGFloat(q.limit))
+                            HStack(spacing: 0) {
+                                Rectangle().fill(Theme.tint).frame(width: normalW)
+                                Rectangle().fill(Theme.failed.opacity(0.75)).frame(width: trashW)
+                                Spacer(minLength: 0)
+                            }
+                            .frame(height: 7)
+                            .background(Theme.track)
+                            .clipShape(Capsule())
+                        }
+                        .frame(height: 7)
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                HStack(spacing: 10) {
+                    if pkState != nil {
+                        Button(cleaningPikPakTrash ? L("正在清空…") : L("一键清空回收站")) {
+                            cleaningPikPakTrash = true
+                            Task {
+                                do {
+                                    let count = try await PikPak.shared.emptyAllTrash()
+                                    let updatedQuota = try? await PikPak.shared.quota()
+                                    await MainActor.run {
+                                        cleaningPikPakTrash = false
+                                        if let updatedQuota { pkQuota = updatedQuota }
+                                        store.notice = count > 0
+                                            ? String(format: L("已彻底清空 PikPak 回收站（清理 %d 项）"), count)
+                                            : L("PikPak 回收站已是空的")
+                                    }
+                                } catch {
+                                    await MainActor.run {
+                                        cleaningPikPakTrash = false
+                                        store.notice = error.localizedDescription
+                                    }
+                                }
+                            }
+                        }
+                        .buttonStyle(ShandianSecondaryButtonStyle())
+                        .disabled(cleaningPikPakTrash)
+                    }
+                    PikPakManageButton(store: store)
+                }
+
                 if let u = pkState {
-                    LabeledContent(pkProblem ? L("关联需检查") : L("已关联")) {
-                        HStack { Text(L(u)).foregroundStyle(Theme.sub); Button("退出") { Task { await PikPak.shared.logout(); pkState = nil } } }
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("PikPak 账号").font(.system(size: 13.5, weight: .semibold))
+                            HStack(spacing: 6) {
+                                Circle().fill(pkProblem ? Theme.failed : Color(nsColor: .systemGreen)).frame(width: 7, height: 7)
+                                Text(pkProblem ? L("授权已过期，请重新登录或关联") : L(u))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(pkProblem ? Theme.failed : Color(nsColor: .systemGreen))
+                            }
+                        }
+                        Spacer()
+                        Button("窗口登录") { openWindow(id: "pikpak-login"); NSApp.activate(ignoringOtherApps: true) }
+                            .buttonStyle(ShandianSecondaryButtonStyle())
+                        Button("浏览器关联") { linkPikPakFromBrowser() }
+                            .buttonStyle(ShandianSecondaryButtonStyle())
+                        Button("退出") { Task { await PikPak.shared.logout(); pkState = nil; pkQuota = nil; pkProblem = false } }
+                            .buttonStyle(ShandianDangerButtonStyle())
                     }
-                    Text(pkProblem ? L("会话刷新失败，请检查网络或重新关联账号。") : L("已保存账号关联，实际登录状态会在使用时验证。"))
-                        .font(.system(size: 12)).foregroundStyle(Theme.sub)
-                    HStack {
-                        Button("在窗口里登录…") { openWindow(id: "pikpak-login"); NSApp.activate(ignoringOtherApps: true) }
-                        Button("从浏览器重新关联") { linkPikPakFromBrowser() }
-                    }
+                    .padding(.vertical, 3)
+
                     Text("浏览器已登录 PikPak 时可直接重新关联，需安装闪电全能下载扩展。关联后浏览器中的 PikPak 可能退出登录。")
                         .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
                     Toggle("下不动时用云盘离线（会先确认）", isOn: $autoCloud)
@@ -293,59 +567,148 @@ struct SettingsView: View {
                     LabeledContent("今天已用") {
                         Text(offlinesToday.map { String(localized: "\($0) 次（免费约 \(PikPak.freeDailyOfflines) 次）") } ?? L("读取中")).foregroundStyle(Theme.sub)
                     }
-                    .task { offlinesToday = try? await PikPak.shared.offlinesUsedToday() }
+                    .task {
+                        offlinesToday = try? await PikPak.shared.offlinesUsedToday()
+                        pkQuota = try? await PikPak.shared.quota()
+                    }
                 } else {
-                    LabeledContent("PikPak 账号") {
-                        HStack {
-                            Button("在窗口里登录…") { openWindow(id: "pikpak-login"); NSApp.activate(ignoringOtherApps: true) }
-                                .buttonStyle(.borderedProminent)
-                            Button("从浏览器关联") { linkPikPakFromBrowser() }
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("PikPak 账号").font(.system(size: 13.5, weight: .semibold))
+                            Text("未登录").font(.system(size: 12)).foregroundStyle(Theme.sub)
                         }
+                        Spacer()
+                        Button("在窗口里登录…") { openWindow(id: "pikpak-login"); NSApp.activate(ignoringOtherApps: true) }
+                            .buttonStyle(ShandianPrimaryButtonStyle())
+                        Button("从浏览器关联") { linkPikPakFromBrowser() }
+                            .buttonStyle(ShandianSecondaryButtonStyle())
                     }
                     Text("浏览器里已登录 PikPak 时点「从浏览器关联」即可（需装好闪电全能下载扩展）；关联后浏览器里的 PikPak 网页会退出登录，因为同一份登录不能两边同时用。")
                         .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
                 }
+            } header: {
+                Text("云盘离线（PikPak）").font(.system(size: 13.5, weight: .semibold))
             }
 
+            ThunderSettingsSection()
             }
             .formStyle(.grouped)
             .tabItem { Label("下载加速", systemImage: "bolt") }
             .tag(SettingsTab.acceleration)
+            .onAppear { refreshBaiduStatus() }
 
             ScrollView { BrowserSetupView(token: store.engineToken) }
                 .tabItem { Label("浏览器扩展", systemImage: "puzzlepiece.extension") }
                 .tag(SettingsTab.browser)
 
             Form {
-            Section("给 AI 工具用（MCP）") {
-                Text("让 AI 工具提交下载、查看进度、暂停和继续。只在本机运行，不能删除任务或文件。")
-                    .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
-                Picker("工具", selection: $aiTool) {
-                    ForEach(AITool.allCases) { Text(verbatim: $0.name).tag($0) }
+            Section {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("让 Agent 助手帮你提交下载、查看进度、暂停和继续。仅在本机运行，不能删除任务或本地文件。")
+                        .font(.system(size: 12.5)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("一键配置指令（复制后直接发给 Agent 工具即可自动接入）")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(verbatim: AITool.universalPrompt(path: Self.mcpPath))
+                            .font(.system(size: 12, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.faint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line))
+
+                        Button(aiCopied == "prompt" ? L("✓ 已复制配置指令") : L("一键复制配置指令")) {
+                            AppInfo.copy(AITool.universalPrompt(path: Self.mcpPath))
+                            aiCopied = "prompt"
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if aiCopied == "prompt" { aiCopied = nil } }
+                        }
+                        .buttonStyle(ShandianPrimaryButtonStyle())
+                    }
+
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Agent 工具可以直接看懂上面的指令并自动完成配置，包括但不限于以下工具：")
+                            .font(.system(size: 12.5)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(spacing: 8) {
+                                ForEach(Array(AITool.featuredAgentTools.prefix(5)), id: \.self) { toolBadge($0) }
+                            }
+                            HStack(spacing: 8) {
+                                ForEach(Array(AITool.featuredAgentTools.dropFirst(5)), id: \.self) { toolBadge($0) }
+                            }
+                        }
+                    }
                 }
-                .onChange(of: aiTool) { _, _ in aiCopied = false }
-                Text(verbatim: aiTool.hint)
-                    .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
-                if !aiTool.isCommand && !aiTool.isPath {
-                    Text("已有其他配置时，把 shandian 这一段并进去，不要整份覆盖。")
-                        .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
-                }
-                Button(aiCopied ? L("已复制") : aiTool.isCommand ? L("复制命令") : aiTool.isPath ? L("复制路径") : L("复制配置")) {
-                    AppInfo.copy(aiTool.snippet(path: Self.mcpPath)); aiCopied = true
-                }
+                .padding(.vertical, 6)
+            } header: {
+                Text("给 Agent 工具用（MCP）").font(.system(size: 13.5, weight: .semibold))
             }
             }
             .formStyle(.grouped)
-            .tabItem { Label("AI 工具", systemImage: "sparkles") }
+            .tabItem { Label("Agent 工具", systemImage: "sparkles") }
             .tag(SettingsTab.ai)
         }
         .onReceive(NotificationCenter.default.publisher(for: PikPak.loginChanged)) { _ in pkState = PikPak.loggedInUser; pkProblem = UserDefaults.standard.bool(forKey: "pikpakSessionProblem") }
-        .onAppear { tab = .general; ThunderBridge.recheck() }   // 每次打开都从「通用」开始（11-05 用户定）
+        .onAppear {
+            tab = settingsNav.requestedTab ?? .general
+            settingsNav.requestedTab = nil
+            ThunderBridge.recheck()
+        }
+        .onChange(of: settingsNav.requestedTab) { _, next in
+            guard let next else { return }
+            tab = next
+            settingsNav.requestedTab = nil
+        }
         .frame(width: 708, height: 640)   // 所有页同样大，切换时窗口不跳（11-05 用户定）；以内容最多的浏览器扩展页为准
         .tint(Theme.tint)
     }
 
     private static var mcpPath: String { Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/shandian-mcp").path }
+
+    private func refreshBaiduStatus() {
+        guard let exe = BaiduDownloads.executable else {
+            baiduStatus = nil
+            BaiduDownloads.cachedAccountStatus = nil
+            return
+        }
+        guard !checkingBaidu else { return }
+        checkingBaidu = true
+        Task {
+            let st = await BaiduDownloads.checkAccountStatus(executable: exe)
+            await MainActor.run {
+                baiduStatus = st
+                BaiduDownloads.cachedAccountStatus = st
+                checkingBaidu = false
+            }
+        }
+    }
+
+    private func componentPill(_ name: String, ready: Bool) -> some View {
+        Label(name, systemImage: ready ? "checkmark.circle.fill" : "exclamationmark.circle")
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(ready ? Color(nsColor: .systemGreen) : Theme.tint)
+    }
+
+    private func providerBadge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(color)
+            .frame(width: 32, height: 32)
+            .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func toolBadge(_ name: String) -> some View {
+        Text(name)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Theme.faint, in: Capsule())
+            .overlay(Capsule().strokeBorder(Theme.line))
+    }
 
     private func linkPikPakFromBrowser() {
         let url = URL(string: "https://mypikpak.com/drive/#shandian-link")!
@@ -364,11 +727,24 @@ struct SettingsView: View {
                     p.directoryURL = current; p.prompt = L("选择")
                     if p.runModal() == .OK, let u = p.url { UserDefaults.standard.set(u.path, forKey: key); dirsVersion += 1 }
                 }
+                .buttonStyle(ShandianSecondaryButtonStyle())
                 if UserDefaults.standard.string(forKey: key) != nil {
                     Button("恢复默认") { UserDefaults.standard.removeObject(forKey: key); dirsVersion += 1 }
+                        .buttonStyle(ShandianSecondaryButtonStyle())
                 }
             }
         }
+    }
+}
+
+private struct PikPakManageButton: View {
+    @ObservedObject var store: DownloadStore
+
+    var body: some View {
+        Button(store.cloudCleanupCount > 0 ? String(localized: "清理已下载的云端副本（\(store.cloudCleanupCount)）") : L("打开 PikPak 云盘管理空间")) {
+            store.manageCloudCopies()
+        }
+        .buttonStyle(ShandianSecondaryButtonStyle())
     }
 }
 
@@ -690,15 +1066,22 @@ struct ThunderSettingsSection: View {
     @State private var accessibility = ThunderBridge.accessibilityAllowed
 
     var body: some View {
-        Section("迅雷（可选）") {
+        Section {
             if installed {
                 Toggle("下不动时优先交给迅雷", isOn: $autoThunder)
                     .help("连续 3 分钟几乎没速度时，用本机的迅雷接着下，进度仍显示在闪电全能下载里。走本机直连，不消耗代理流量")
                 LabeledContent("辅助功能授权") {
-                    if accessibility { Text("已允许").foregroundStyle(Theme.sub) }
-                    else { Button("去允许") { ThunderBridge.openAccessibilitySettings() } }
+                    if accessibility {
+                        Text("已允许").font(.system(size: 12.5)).foregroundStyle(Color(nsColor: .systemGreen))
+                    } else {
+                        Button("去允许") {
+                            ThunderBridge.openAccessibilitySettings()
+                            ThunderBridge.promptAccessibility()
+                        }
+                        .buttonStyle(ShandianSecondaryButtonStyle())
+                    }
                 }
-                .help("闪电靠这项系统授权操作迅雷：点立即下载、开始和暂停任务")
+                .help("闪电靠这项系统授权操作迅雷：点立即下载、开始和暂停任务。若系统设置里的开关已经打开、这里仍显示未允许，先把列表里那条「闪电全能下载」用「−」移除，再点「去允许」重新添加一次")
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in accessibility = ThunderBridge.accessibilityAllowed }
                 Text("已检测到本机的迅雷。单个任务也可以在右键菜单里选「用迅雷下载」。")
                     .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
@@ -706,7 +1089,9 @@ struct ThunderSettingsSection: View {
                 LabeledContent("未检测到迅雷") {
                     HStack(spacing: 8) {
                         Button("去官网下载") { ThunderBridge.openOfficialSite() }
+                            .buttonStyle(ShandianSecondaryButtonStyle())
                         Button("重新检测") { ThunderBridge.recheck(); installed = ThunderBridge.installed }
+                            .buttonStyle(ShandianSecondaryButtonStyle())
                     }
                 }
                 // 迅雷被卸载/移走后，之前开着的自动接管还留在偏好里；这里留个开关，别让人没法关
@@ -717,6 +1102,8 @@ struct ThunderSettingsSection: View {
                 Text("迅雷是第三方下载工具，不装也能正常下磁力、种子和直链。装上后可以把任务交给它下，国内冷门资源通常更快；装好点「重新检测」即可。")
                     .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
             }
+        } header: {
+            Text("迅雷加速（可选）").font(.system(size: 13.5, weight: .semibold))
         }
         .onAppear { ThunderBridge.recheck(); installed = ThunderBridge.installed }
     }

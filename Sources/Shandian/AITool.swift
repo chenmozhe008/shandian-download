@@ -1,9 +1,15 @@
 import Foundation
 
-/// 各家 AI 工具接入本机 MCP 的方式。OpenCode 的配置格式 V1 和 V2 不同，走「其他工具」
+/// 各家 Agent 工具接入本机 MCP 的方式。OpenCode 的配置格式 V1 和 V2 不同，走「其他工具」
 enum AITool: String, CaseIterable, Identifiable {
     case claudeCode, claudeDesktop, codex, chatGPT, cursor, trae, windsurf, vscode, gemini, other
     var id: String { rawValue }
+
+    static let featuredAgentTools = ["Codex", "Antigravity", "Claude Code", "WorkBuddy", "Gemini CLI", "Trae", "Windsurf", "VS Code"]
+
+    static func universalPrompt(path: String) -> String {
+        String(format: L("请帮我把「闪电全能下载」配置为本机 MCP 服务（stdio 模式，无需额外参数），并在保留已有配置的前提下合并写入：\n- 服务名：shandian\n- 可执行文件：%@"), path)
+    }
 
     var name: String {
         switch self {

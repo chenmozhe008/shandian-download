@@ -1,5 +1,34 @@
 # What's New
 
+## 0.22.75 · 2026-12-09
+
+- Preview Baidu Netdisk shares before downloading: check the link, list internal files and total size, warn early about expired links or wrong passcodes, show estimated remaining time for folder shares, and enable Reveal in Finder while downloading, with live speed and smoothed remaining time.
+- Pick which files to download from Baidu Netdisk multi-file shares with Select All, Invert Selection, and Deselect All, live selected counts and size totals, and only the checked files transferred and downloaded, labelled as a partial download with the file count in the task name.
+- Fixed occasional "failed to create transfer folder" errors when downloading only some files from a Baidu Netdisk share by pre-creating the folder and retrying automatically, with a clear message if it still fails.
+- Fixed Baidu Netdisk single-file recovery failing when cloud listing checksums use obfuscated formats, and surfaced clearer failure details; single-file tasks now show the file-type icon, and failed rows lead to Settings when already authorized.
+- Fixed Baidu Netdisk share links copied from the browser address bar with a trailing list fragment being falsely reported as a wrong passcode, and added a clearer message when a passcode is actually wrong.
+- Fixed Baidu Netdisk authorization status getting stuck on Checking in Settings and cached the latest result.
+- Xunlei Pan share links can now be downloaded directly through Shandian by clicking "Download with Shandian": the local Xunlei app handles the transfer in the background, completed files move back automatically, and it falls back to the browser when Xunlei is unavailable.
+- Copying Xunlei Pan share links no longer triggers an interrupting popup, and manually pasting one shows a clear unsupported notice without launching the Xunlei app; fixed share links being misidentified as raw direct links with a random share ID.
+- Updated the full browser extension: added a Download with Shandian button to Baidu Netdisk share toolbars and one-click share detection in the toolbar popup for Baidu, Quark, and Alipan shares; resource pages now list detected cloud shares, magnets, and direct links for one-click download.
+- Completed the missing English translations for Hugging Face model-file hints in the browser extension so the English UI no longer falls back to Chinese.
+- The browser extension filters out client-installer links in page headers and footers, labels Xunlei Pan entries as Open Page, shows a clear notice card on share pages, and covers Xunlei Pan personal drive pages.
+- Upgraded extension interception so dynamic export downloads triggered by web app buttons are handed to Shandian; while a download is handed over the browser's own bubble and paused item are hidden, and browser download notices return once the handover finishes.
+- Improved extension setup and update guidance with a clear three-step guide, Chrome vs. Edge Developer mode locations, and switchable Chrome/Edge animations for installing and pinning the extension; a welcome page appears after install, the bottom banner and sidebar Update Extension pill open the extensions page when a reload is needed, and installed state no longer reverts to Manual Install after long idle periods.
+- Hidden the extension setup shortcut on the idle home view once connected, and routed clicks straight to the Browser Extension settings tab when not yet installed.
+- Detect Bilibili live room links before downloading with a confirmation prompt, and show "Recording live stream · click × to stop" once recording starts; only concrete room URLs trigger confirmation, and the hover download button stays hidden on the live homepage.
+- Split live recording controls into a stop button that finalizes and saves the recorded clip into Completed, and a close button that cancels and discards it, with a shortened active status that never truncates.
+- Added two-layer smart naming for social media videos from X, Douyin, Xiaohongshu, and Weibo: cleans messy symbols and truncates cleanly in "Topic - Author" format, and uses the configured AI model when available to distill concise, safe filenames without overwriting existing files. Also removed trailing platform video ID suffixes from Bilibili, X, YouTube, and other downloads.
+- Improved AI subtitle terminology extraction by scanning the full transcript for proper nouns, brands, and versioned names before translating.
+- Improved video download reliability by automatically fetching missing media components when needed and falling back to native playable streams when no merger is available.
+- Fixed downloads with unknown total size wrongly showing slow speed and a blank bar, now showing active progress, downloaded size, and a live indicator; fixed stray URL fragments briefly appearing in video thumbnails while metadata loads.
+- Redesigned Settings for better clarity and responsiveness and fixed lag when opening Settings and switching tabs; simplified the Agent Tools tab to a compact single card with one-click instruction copy and clearer merge guidance, and added a component health check in Download settings.
+- Improved PikPak reliability with a prominent authorization-expiry alert, automatic trash emptying and retry when storage is full, a one-click Empty Trash button, no solid gray thumbnails on partial videos, and hidden temporary handoff folders.
+- Refined Trash and Completed views with file-type icons and subtle row dividers in Trash, hidden disabled Play/Pause All buttons on non-active tabs, and clear icons plus badges for missing files.
+- Clicking a completion notification now opens the main window directly on the Completed tab and highlights the finished item.
+- Polished onboarding and failure recovery with quick actions on the empty home view and direct fix buttons on failed tasks; the View File List context menu now appears only for completed items with a local folder and opens reliably from any view.
+- The Feedback tab in About now offers only GitHub Issues and diagnostics export, with no email address shown.
+
 ## 0.22.55 · 2026-12-06
 
 - Add Quark Pan and Alipan password-protected share link downloading: copying full share text automatically extracts the link and passcode, prompts for a passcode when missing, signs in through an embedded official web page on first use, and adds account management in Settings.
