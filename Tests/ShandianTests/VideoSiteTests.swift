@@ -190,4 +190,23 @@ struct VideoSiteTests {
         // B 站 / YouTube 等自带正式标题的站点不做正文改写
         #expect(VideoSmartNamer.cleanFileStem(rawTitle: "长辈泡的“药酒”，里面到底有什么？", url: "https://www.bilibili.com/video/BV1nzsq6BERu") == nil)
     }
+
+    @Test func nonYouTubeSubtitlesSkipEmbeddingWithoutFFmpeg() {
+        var options = VideoOptions()
+        options.subtitles = true
+        let bilibiliURL = "https://www.bilibili.com/video/BV1xx411c7mD"
+
+        let withFFmpeg = options.arguments(for: bilibiliURL, hasFFmpeg: true)
+        #expect(withFFmpeg.contains("--write-subs"))
+        #expect(withFFmpeg.contains("--embed-subs"))
+
+        let withoutFFmpeg = options.arguments(for: bilibiliURL, hasFFmpeg: false)
+        #expect(withoutFFmpeg.contains("--write-subs"))
+        #expect(!withoutFFmpeg.contains("--embed-subs"))
+
+        options.subtitleMode = .translate
+        let translateWithFFmpeg = options.arguments(for: bilibiliURL, hasFFmpeg: true)
+        #expect(translateWithFFmpeg.contains("--write-subs"))
+        #expect(!translateWithFFmpeg.contains("--embed-subs"))
+    }
 }

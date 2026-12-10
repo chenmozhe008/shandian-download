@@ -949,6 +949,7 @@ final class DownloadStore: ObservableObject {
         watcher = ClipboardWatcher(store: self)
         gateway = Gateway(store: self); gateway?.start()
         Task.detached { await YtDlp.ensureFresh() }
+        Task.detached(priority: .utility) { _ = await MediaRuntime.ensureFFmpeg() }
         BrowserExtension.install()
         updates.checkIfDue()
         checkExtensionReloadPrompt()

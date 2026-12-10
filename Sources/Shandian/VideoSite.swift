@@ -51,7 +51,7 @@ struct VideoOptions: Codable, Equatable {
         }
         if subtitles && !VideoSiteRunner.isYouTube(rawURL) {
             args += ["--write-subs", "--write-auto-subs", "--sub-format", "srt/vtt/best", "--sub-langs", Self.subtitleLanguages.joined(separator: ",")]
-            if subtitleMode != .translate { args += ["--embed-subs"] }
+            if subtitleMode != .translate && hasFFmpeg { args += ["--embed-subs"] }
         }
         return args
     }
