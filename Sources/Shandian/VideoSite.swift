@@ -852,15 +852,15 @@ final class VideoSiteRunner: @unchecked Sendable {
             }
             let destination = subtitles.isEmpty ? ["-P", dir.path, "-o", options.withoutSubtitles.outputTemplate] : output
             return try downloadMedia(bin, common + arguments + destination + ["--load-info-json", metadata.path],
-                                     id: job.id, state: state, subtitleConfig: subtitleConfig,
+                                     id: job.id, rootDir: dir, state: state, subtitleConfig: subtitleConfig,
                                      wantsYouTubeSubtitles: true, hasTrack: !subtitles.isEmpty, canRetry: canRetry, update: update)
         }
-        return try downloadMedia(bin, common + arguments + output + input, id: job.id, state: state,
+        return try downloadMedia(bin, common + arguments + output + input, id: job.id, rootDir: dir, state: state,
                                  subtitleConfig: subtitleConfig, wantsYouTubeSubtitles: false, hasTrack: false,
                                  canRetry: canRetry, update: update)
     }
 
-    private func downloadMedia(_ bin: String, _ args: [String], id: UUID, state: JobState, subtitleConfig: SubtitlePolishConfig,
+    private func downloadMedia(_ bin: String, _ args: [String], id: UUID, rootDir: URL, state: JobState, subtitleConfig: SubtitlePolishConfig,
                                wantsYouTubeSubtitles: Bool, hasTrack: Bool, canRetry: Bool,
                                update: @escaping @Sendable (VideoJob) -> Void) throws -> Bool {
         let progress = [
@@ -892,7 +892,7 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
         if finished.state == .done, let path = finished.filePath,
            let smartStem = VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig) {
-            let renamed = VideoSmartNamer.renameIfNeeded(video: URL(fileURLWithPath: path), newStem: smartStem)
+            let renamed = VideoSmartNamer.renameIfNeeded(video: URL(fileURLWithPath: path), newStem: smartStem, rootDir: rootDir)
             finished.filePath = renamed.path
             finished.title = renamed.deletingPathExtension().lastPathComponent
         }

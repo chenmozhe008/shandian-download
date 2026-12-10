@@ -305,8 +305,8 @@ struct SubtitlePolisherTests {
             .init(startMs: 0, endMs: 3480, text: "我这次和 Anthropic 合作\nSo, I've teamed up with Anthropic")
         ], bilingual: true)
         #expect(ass.contains("PlayResX: 1920"))
-        #expect(ass.contains("Style: Default,PingFang SC,50"))
-        #expect(ass.contains("Style: Secondary,Helvetica Neue,32"))
+        #expect(ass.contains("Style: Default,PingFang SC,58"))
+        #expect(ass.contains("Style: Secondary,Helvetica Neue,38"))
         #expect(ass.contains(#"我这次和 Anthropic 合作\N{\rSecondary}So, I've teamed up with Anthropic"#))
     }
 

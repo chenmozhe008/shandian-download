@@ -178,27 +178,26 @@ private struct OpenSourceCard: View {
 
 private struct IntroPage: View {
     private let points: [(String, String, String)] = [
-        ("globe", L("海外资源可连接"), L("下载经本机代理连接，可访问海外的 Tracker 和下载服务器。")),
-        ("bolt.fill", L("磁力更快找到来源"), L("启动时更新公共 Tracker 列表，使用固定监听端口，连接更多来源。")),
-        ("film.stack", L("只下载需要的文件"), L("种子只选正片和字幕，跳过样片、海报；同一影片多种格式只下一个。")),
-        ("play.rectangle.fill", L("视频网站最高画质"), L("默认最高分辨率，优先 H.264，可直接导入剪辑软件；可选字幕和仅音频。")),
-        ("photo.on.rectangle", L("影片一目了然"), L("自动整理影片名称，显示影片画面或视频封面。")),
-        ("checkmark.seal.fill", L("无广告"), L("下载核心为开源项目 Gopeed 和 yt-dlp；部分网站需要登录。")),
+        ("play.rectangle.fill", L("常见视频都能下载"), L("支持 B 站、抖音、小红书、微信视频号、新片场、YouTube、X、Instagram、Facebook 等主流平台。")),
+        ("captions.bubble.fill", L("AI 双语字幕翻译"), L("外语视频可自动生成中英双语字幕，支持本机免费模型或云端服务；无字幕视频也可本地转写。")),
+        ("cloud.fill", L("网盘与磁力全速直下"), L("百度、阿里、夸克网盘分享直接解析；自动优化 BT/磁力连接，冷门资源可转交迅雷或云盘加速。")),
+        ("doc.zipper", L("网页音效与文档打包"), L("自动嗅探网页里的音效和音视频素材；飞书、轻雀文档里的视频也能一键打包下载。")),
+        ("globe", L("海外连接与镜像加速"), L("自动跟随本机代理访问海外站点；GitHub 与 Hugging Face 公开文件支持自动测速加速。")),
+        ("checkmark.seal.fill", L("完全开源，免费无广告"), L("基于 GPL-3.0 开源，内置定制版 Gopeed 内核与 yt-dlp，支持浏览器扩展一键接管与 MCP 接入。")),
     ]
-    private let sources = [L("磁力"), L("种子"), "ed2k", L("HTTP 直链"), L("网盘直链"), "YouTube", "X", L("B 站"), L("微博"), L("小红书"), L("新片场"), L("抖音"), L("豆瓣预告"), L("微信视频号"), L("网页音视频")]
     private let notes: [(String, String)] = [
-        ("doc.on.clipboard", L("复制链接后在窗口中按 ⌘V 即可下载，也可拖入链接或种子文件；装好浏览器扩展后，网页上点下载会直接交给闪电全能下载。")),
-        ("externaldrive", L("磁力、种子和其他下载默认存到「下载」，可在设置中选择保存位置。")),
-        ("play.tv", L("下载中的电影可「边下边播」：先下片头，用 IINA 或 VLC 打开。")),
-        ("cloud", L("网盘下载需先在浏览器中获取直链，速度受网盘自身限速影响。")),
-        ("gauge.with.dots.needle.33percent", L("下载速度取决于资源热度、来源数量和网络环境。")),
+        ("doc.on.clipboard", L("复制链接后在窗口按 ⌘V 或拖入种子即可下载；装好浏览器扩展后，网页视频、音效和网盘分享可直接一键发送。")),
+        ("cloud", L("百度、阿里、夸克网盘直接复制带提取码的分享文案即可解析下载；登录均在官方页面完成，不保存账号密码。")),
+        ("play.tv", L("下载中的电影支持「边下边播」：优先下载片头数据，可直接用 IINA 或 VLC 打开预览。")),
+        ("captions.bubble", L("视频字幕翻译与本地语音转写均为可选功能，可在「设置 → 视频字幕」按需开启，支持本机免费模型或云端服务。")),
+        ("externaldrive", L("磁力/种子、视频网站和其他文件会分别记住保存位置，也可在「设置 → 下载」修改默认文件夹。")),
     ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 10) {
-                SectionTitle(L("它是什么"))
-                Text("闪电全能下载是一款 Mac 下载工具。磁力链接、种子文件、ed2k、HTTP 直链、网盘直链，以及 B 站、YouTube 等视频网站的内容，都在同一个窗口下载。链接类型自动识别，文件按类型保存到不同位置；关闭窗口后下载继续，菜单栏显示当前速度。")
+                SectionTitle(L("软件介绍"))
+                Text("快速、全能、免费无广告的开源下载工具，支持 macOS 与 Windows。无论是 B 站、抖音、小红书、微信视频号、新片场、YouTube、X、Instagram、Facebook 等常见视频，还是百度网盘、阿里云盘、夸克网盘、电影磁力链接，甚至网页音效与飞书文档里的视频，都能直接抓取或一键打包下载。常见资源想下就能下，而且速度很快。")
                     .font(.system(size: 13.5)).foregroundStyle(Theme.text).lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
                 OpenSourceCard().padding(.top, 4)
@@ -222,12 +221,6 @@ private struct IntroPage: View {
                         .frame(maxHeight: .infinity)
                     }
                 }
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                SectionTitle(L("支持的来源"))
-                FlowChips(items: sources)
-                Text("小红书、新片场、抖音：在浏览器里打开视频页，点扩展里的「下载这个视频」。视频号：复制分享链接后点「下载视频号」，由已登录的腾讯元宝解析。")
-                    .font(.system(size: 12.5)).foregroundStyle(Theme.sub)
             }
             VStack(alignment: .leading, spacing: 12) {
                 SectionTitle(L("使用说明"))

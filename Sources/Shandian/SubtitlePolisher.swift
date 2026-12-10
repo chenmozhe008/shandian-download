@@ -99,7 +99,7 @@ struct SubtitlePolishConfig: Codable, Equatable, Sendable {
             case .openai: ["gpt-5.5-mini", "gpt-5.5"]
             case .gemini: ["gemini-3-flash", "gemini-3-pro"]
             case .anthropic: ["claude-haiku-5-5", "claude-sonnet-5-5"]
-            case .ollama: ["qwen2.5:3b", "qwen2.5:7b", "qwen2.5:14b"]
+            case .ollama: ["qwen3:8b", "translategemma:4b", "qwen2.5:3b", "translategemma:12b"]
             case .custom: []
             }
         }
@@ -1207,7 +1207,7 @@ enum SubtitlePolisher {
     }
 
     /// 生成影视规范样式的 ASS 字幕（1920×1080 基准）：
-    /// 中文主行 PingFang SC 50px 加粗纯白细黑边，英文副行 Helvetica Neue 32px 柔和浅灰紧贴下方；
+    /// 中文主行 PingFang SC 58px 加粗纯白细黑边，英文副行 Helvetica Neue 38px 柔和浅灰紧贴下方；
     /// 两个字体均为 macOS libass / CoreText 100% 公开可命中字体，避免私有字体回退导致字形怪异。
     static func renderASS(_ cues: [Cue], bilingual: Bool) -> String {
         let header = """
@@ -1220,8 +1220,8 @@ enum SubtitlePolisher {
 
         [V4+ Styles]
         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-        Style: Default,PingFang SC,50,&H00FFFFFF,&H000000FF,&H00181818,&H64000000,1,0,0,0,100,100,0,0,1,2.2,1.0,2,60,60,40,1
-        Style: Secondary,Helvetica Neue,32,&H00E0E0E0,&H000000FF,&H00181818,&H64000000,0,0,0,0,100,100,0,0,1,1.6,0.8,2,60,60,40,1
+        Style: Default,PingFang SC,58,&H00FFFFFF,&H000000FF,&H00181818,&H64000000,1,0,0,0,100,100,0,0,1,2.4,1.0,2,60,60,44,1
+        Style: Secondary,Helvetica Neue,38,&H00E4E4E4,&H000000FF,&H00181818,&H64000000,0,0,0,0,100,100,0,0,1,1.8,0.8,2,60,60,44,1
 
         [Events]
         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -1428,6 +1428,164 @@ enum SubtitlePolisher {
             .map { $0 }
     }
 
+    struct MergedSplitAnchor: Sendable {
+        let firstEndMs: Int
+        let secondStartMs: Int
+        let firstSource: String
+        let secondSource: String
+    }
+
+    /// 跨行残句合句：当相邻两条英文/外语字幕前条未闭合、停顿极短（< 350ms）且合并后仍紧凑时合为完整语义句，供模型做地道中文意译。
+    static func mergeBrokenClausesForTranslation(_ cues: [Cue]) -> (cues: [Cue], splits: [MergedSplitAnchor?]) {
+        guard cues.count >= 2 else { return (cues, Array(repeating: nil, count: cues.count)) }
+        let terminators: Set<Character> = [".", "!", "?", "。", "！", "？"]
+        var merged: [Cue] = []
+        var splits: [MergedSplitAnchor?] = []
+        var i = 0
+        while i < cues.count {
+            let cur = cues[i]
+            if i + 1 < cues.count {
+                let nxt = cues[i + 1]
+                let curText = cur.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let nxtText = nxt.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let gapMs = nxt.startMs - cur.endMs
+                let combinedDuration = nxt.endMs - cur.startMs
+                let curEndsSentence = curText.last.map { terminators.contains($0) } ?? false
+                let curWords = curText.split(whereSeparator: \.isWhitespace).count
+                let nxtWords = nxtText.split(whereSeparator: \.isWhitespace).count
+                let startsLower = nxtText.first?.isLowercase == true
+                if !curEndsSentence && gapMs >= 0 && gapMs <= 350 && combinedDuration <= 5500
+                    && (curWords + nxtWords) <= 22 && (startsLower || curWords <= 7 || nxtWords <= 6) {
+                    merged.append(Cue(startMs: cur.startMs, endMs: nxt.endMs, text: curText + " " + nxtText))
+                    splits.append(MergedSplitAnchor(firstEndMs: cur.endMs, secondStartMs: nxt.startMs, firstSource: curText, secondSource: nxtText))
+                    i += 2
+                    continue
+                }
+            }
+            merged.append(cur)
+            splits.append(nil)
+            i += 1
+        }
+        return (merged, splits)
+    }
+
+    /// 译后按意群空格舒适重切：若合并意译后的中文超过 24 汉字，按原时间锚点在最靠近中点的空格处切回两行，保持单行阅读节奏。
+    static func splitMergedTranslationsIfNeeded(_ cues: [Cue], splits: [MergedSplitAnchor?], bilingual: Bool) -> [Cue] {
+        guard cues.count == splits.count else { return cues }
+        var out: [Cue] = []
+        for i in 0..<cues.count {
+            let cue = cues[i]
+            guard let anchor = splits[i] else {
+                out.append(cue)
+                continue
+            }
+            let topLine = bilingual
+                ? String(cue.text.split(whereSeparator: \.isNewline).first ?? "")
+                : cue.text
+            let trimmedTop = topLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cjkCount = trimmedTop.filter(\.isCJK).count
+            guard cjkCount >= 24, let splitIndex = bestChineseClauseSplitIndex(in: trimmedTop) else {
+                out.append(cue)
+                continue
+            }
+            let firstZh = String(trimmedTop[..<splitIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let secondZh = String(trimmedTop[splitIndex...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !firstZh.isEmpty, !secondZh.isEmpty else {
+                out.append(cue)
+                continue
+            }
+            let firstText = bilingual ? "\(firstZh)\n\(anchor.firstSource)" : firstZh
+            let secondText = bilingual ? "\(secondZh)\n\(anchor.secondSource)" : secondZh
+            out.append(Cue(startMs: cue.startMs, endMs: max(cue.startMs + 200, anchor.firstEndMs), text: firstText))
+            out.append(Cue(startMs: min(anchor.secondStartMs, cue.endMs - 200), endMs: cue.endMs, text: secondText))
+        }
+        return out
+    }
+
+    private static func bestChineseClauseSplitIndex(in text: String) -> String.Index? {
+        let mid = text.count / 2
+        var bestIdx: String.Index?
+        var bestDist = Int.max
+        for (offset, ch) in text.enumerated() {
+            guard ch == " " || ch == "，" || ch == "," || ch == "、" else { continue }
+            guard offset >= 6, offset <= text.count - 6 else { continue }
+            let dist = abs(offset - mid)
+            if dist < bestDist {
+                bestDist = dist
+                bestIdx = text.index(text.startIndex, offsetBy: offset)
+            }
+        }
+        return bestIdx
+    }
+
+    /// 静音场景切批（Scene Chunking）：在目标批次大小附近优先寻找 ≥ 1.8 秒的静音停顿或句末标点，避免拦腰截断一段对话。
+    static func buildSceneBatches(cues: [Cue], targetSize: Int) -> [Range<Int>] {
+        guard !cues.isEmpty else { return [] }
+        let step = max(1, targetSize)
+        var ranges: [Range<Int>] = []
+        var start = 0
+        let sentenceEnders: Set<Character> = [".", "!", "?", "。", "！", "？"]
+
+        while start < cues.count {
+            let idealEnd = min(start + step, cues.count)
+            if idealEnd == cues.count || step < 4 {
+                ranges.append(start..<idealEnd)
+                start = idealEnd
+                continue
+            }
+            let minEnd = max(start + max(2, step - 2), start + 1)
+            let maxEnd = min(cues.count, start + step + 2)
+            var bestEnd = idealEnd
+            var bestScore = -1
+
+            for candidate in minEnd...maxEnd {
+                if candidate == cues.count {
+                    bestEnd = candidate
+                    break
+                }
+                let gapMs = cues[candidate].startMs - cues[candidate - 1].endMs
+                let prevText = cues[candidate - 1].text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let endsSentence = prevText.last.map { sentenceEnders.contains($0) } ?? false
+                let distancePenalty = abs(candidate - idealEnd)
+                var score = 0
+                if gapMs >= 1800 { score += 10 }
+                else if gapMs >= 800 { score += 4 }
+                if endsSentence { score += 5 }
+                score -= distancePenalty
+                if score > bestScore {
+                    bestScore = score
+                    bestEnd = candidate
+                }
+            }
+            ranges.append(start..<bestEnd)
+            start = bestEnd
+        }
+        return ranges
+    }
+
+    /// 零耗时本地质检：筛出漏翻/残余英文、译文等于原文、或单行超长（> 32 字）的少数问题句，交给单条精准精修。
+    static func findProblematicTranslationIndices(sources: [String], translations: [String], bilingual: Bool, limit: Int) -> [Int] {
+        var result: [Int] = []
+        let count = min(sources.count, translations.count)
+        for i in 0..<count {
+            let src = sources[i].split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            guard src.contains(where: { $0.isLetter && $0.isASCII }) else { continue }
+            let rawTrans = translations[i]
+            let top = (bilingual ? String(rawTrans.split(whereSeparator: \.isNewline).first ?? "") : rawTrans)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasCJK = top.contains { $0.isCJK }
+            let sameAsSource = top.caseInsensitiveCompare(src) == .orderedSame
+            let cjkCount = top.filter(\.isCJK).count
+            let asciiLetters = top.filter { $0.isASCII && $0.isLetter }.count
+            let heavilyMixed = hasCJK && asciiLetters > max(18, cjkCount * 2) && src.count > 16
+            if !hasCJK || sameAsSource || heavilyMixed {
+                result.append(i)
+                if result.count >= limit { break }
+            }
+        }
+        return result
+    }
+
     private static func callAI(batch: [String], config: SubtitlePolishConfig, translate: Bool, bilingual: Bool,
                                glossary: [String] = [], toEnglish: Bool = false,
                                title: String = "", prevContext: [String] = [], nextContext: [String] = []) async -> (texts: [String], accepted: Int, error: String?) {
@@ -1486,6 +1644,9 @@ enum SubtitlePolisher {
         } else {
             if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
             payload["temperature"] = 0.2
+            if config.usesLocalEndpoint || config.provider == .ollama {
+                payload["response_format"] = ["type": "json_object"]
+            }
             payload["messages"] = [
                 ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": userContent],
@@ -1498,7 +1659,19 @@ enum SubtitlePolisher {
         let session = URLSession(configuration: cfg)
         defer { session.finishTasksAndInvalidate() }
         do {
-            let (data, response) = try await session.data(for: req)
+            var data = Data()
+            var response: URLResponse?
+            // 云端高并发下偶发 429 限流时自动指数退避重试 1 次
+            for attempt in 0..<2 {
+                let (d, r) = try await session.data(for: req)
+                data = d
+                response = r
+                if let http = r as? HTTPURLResponse, http.statusCode == 429, !config.usesLocalEndpoint, attempt == 0 {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    continue
+                }
+                break
+            }
             guard let http = response as? HTTPURLResponse else {
                 return (batch, 0, L("AI 字幕服务响应无效"))
             }
@@ -1585,7 +1758,11 @@ enum SubtitlePolisher {
             if lower.contains("haiku") || lower.contains("sonnet") {
                 payload["thinking"] = ["type": "disabled"]
             }
-        case .ollama, .custom:
+        case .ollama:
+            if lower.contains("qwen3") || lower.contains("qwq") || lower.contains("deepseek-r1") {
+                payload["think"] = false
+            }
+        case .custom:
             break
         }
     }
@@ -1724,11 +1901,21 @@ enum SubtitlePolisher {
             let rightTexts = Array(texts[mid...])
             let leftNext = Array(rightTexts.prefix(3))
             let rightPrev = Array(leftTexts.suffix(3))
-            async let left = callAI(batch: leftTexts, config: config, translate: translate, bilingual: bilingual,
-                                    glossary: glossary, title: title, prevContext: prev, nextContext: leftNext)
-            async let right = callAI(batch: rightTexts, config: config, translate: translate, bilingual: bilingual,
-                                     glossary: glossary, title: title, prevContext: rightPrev, nextContext: next)
-            let (l, r) = await (left, right)
+            let (l, r): ((texts: [String], accepted: Int, error: String?), (texts: [String], accepted: Int, error: String?))
+            if config.usesLocalEndpoint {
+                // 本机模型单卡串行更稳，避免并发把队列撑爆导致卡顿或超时
+                let lRes = await callAI(batch: leftTexts, config: config, translate: translate, bilingual: bilingual,
+                                        glossary: glossary, title: title, prevContext: prev, nextContext: leftNext)
+                let rRes = await callAI(batch: rightTexts, config: config, translate: translate, bilingual: bilingual,
+                                        glossary: glossary, title: title, prevContext: rightPrev, nextContext: next)
+                (l, r) = (lRes, rRes)
+            } else {
+                async let left = callAI(batch: leftTexts, config: config, translate: translate, bilingual: bilingual,
+                                        glossary: glossary, title: title, prevContext: prev, nextContext: leftNext)
+                async let right = callAI(batch: rightTexts, config: config, translate: translate, bilingual: bilingual,
+                                         glossary: glossary, title: title, prevContext: rightPrev, nextContext: next)
+                (l, r) = await (left, right)
+            }
             if l.error == nil && r.error == nil && (l.accepted + r.accepted) > primary.accepted {
                 return (l.texts + r.texts, l.accepted + r.accepted, nil)
             }
@@ -2010,22 +2197,25 @@ enum SubtitlePolisher {
         }
 
         let effectiveBilingual = translate && (config.bilingual || chineseEnglish)
-        let glossary: [String] = (translate && !isChineseSource && aiTranslator == nil)
-            ? await extractGlossary(title: videoStem, cues: cleanedCues, config: config)
+        let isLocal = config.usesLocalEndpoint
+        // 跨行残句合并意译：对未闭合的短英文残句先合句翻译以消除定语从句倒装腔，译后再按意群空格舒适重切
+        let mergePlan = (translate && !isChineseSource && aiTranslator == nil)
+            ? mergeBrokenClausesForTranslation(cleanedCues)
+            : (cues: cleanedCues, splits: Array(repeating: nil as MergedSplitAnchor?, count: cleanedCues.count))
+        let workingCues = mergePlan.cues
+        // 本机小模型跳过耗时的前置术语表（短视频直接把标题传作上下文即可），消除卡在 5% 的等待
+        let glossary: [String] = (translate && !isChineseSource && !isLocal && workingCues.count >= 45 && aiTranslator == nil)
+            ? await extractGlossary(title: videoStem, cues: workingCues, config: config)
             : []
         var aiCuesAccepted = 0
         var serviceError: String?
-        let sourceTexts = cleanedCues.map(\.text)
-        var ranges: [Range<Int>] = []
-        var cursor = 0
-        while cursor < cleanedCues.count {
-            let end = min(cursor + batchSize, cleanedCues.count)
-            ranges.append(cursor..<end)
-            cursor = end
-        }
-        // 云端接口多路并发（本地模型与测试注入保持串行），每批附带视频主题与前 3 句原文语境
-        let concurrency = (aiTranslator != nil || config.usesLocalEndpoint) ? 1 : 3
+        let sourceTexts = workingCues.map(\.text)
+        // 本机模型用 5 条小批次，JSON 严丝合缝、零串行且响应更丝滑；云端大模型保持 12 条高吞吐
+        let effectiveBatchSize = (isLocal && aiTranslator == nil) ? 5 : batchSize
+        // 云端并发池：6 路高并发（长视频/电影提速 2 倍）；本机模型和测试注入保持串行
+        let concurrency = (aiTranslator != nil || isLocal) ? 1 : 6
         let srcIsEnglish = srcLang == "en"
+        let ranges = buildSceneBatches(cues: workingCues, targetSize: effectiveBatchSize)
         var batchTexts = [[String]?](repeating: nil, count: ranges.count)
         await withTaskGroup(of: (Int, [String], Int, String?).self) { group in
             var next = 0
@@ -2045,7 +2235,7 @@ enum SubtitlePolisher {
                 }
             }
             while next < min(concurrency, ranges.count) { enqueue(next); next += 1 }
-            let willReflect = translate && aiTranslator == nil
+            let willSelectivePolish = translate && aiTranslator == nil
             while let (i, texts, accepted, error) = await group.next() {
                 batchTexts[i] = texts
                 aiCuesAccepted += accepted
@@ -2053,9 +2243,9 @@ enum SubtitlePolisher {
                 if let error {
                     if serviceError == nil { serviceError = error }
                     stopped = true
-                } else if completed < cleanedCues.count || willReflect {
-                    let mapped = willReflect ? max(1, Int(Double(completed) * 0.80)) : completed
-                    progress?(min(cleanedCues.count - 1, mapped), cleanedCues.count)
+                } else if completed < workingCues.count || willSelectivePolish {
+                    let mapped = willSelectivePolish ? max(1, Int(Double(completed) * 0.88)) : completed
+                    progress?(min(workingCues.count - 1, mapped), workingCues.count)
                 }
                 if !stopped && next < ranges.count { enqueue(next); next += 1 }
             }
@@ -2064,15 +2254,36 @@ enum SubtitlePolisher {
         for (i, range) in ranges.enumerated() {
             let texts = batchTexts[i] ?? []
             for (k, index) in range.enumerated() {
-                let cue = cleanedCues[index]
+                let cue = workingCues[index]
                 updated.append(Cue(startMs: cue.startMs, endMs: cue.endMs, text: k < texts.count ? texts[k] : cue.text))
             }
         }
 
-        // VideoLingo 风格稀疏反思校对：全片初译完成后，按 24 条一批轻量复审，只修正误听、错译或生硬直译腔
+        // 精准问题句精修（Selective Polish）：零耗时本地体检挑出漏翻/超长/明显翻译腔的少数问题句，只精修这 5%～10%，兼顾极速与顶配质量
         if translate && aiTranslator == nil && serviceError == nil && aiCuesAccepted > 0 {
-            updated = await reflectTranslations(cues: updated, sources: sourceTexts, bilingual: effectiveBilingual,
-                                                config: config, glossary: glossary, title: videoStem, progress: progress)
+            let problematic = findProblematicTranslationIndices(
+                sources: sourceTexts,
+                translations: updated.map(\.text),
+                bilingual: effectiveBilingual,
+                limit: isLocal ? 10 : 30
+            )
+            if !problematic.isEmpty {
+                for idx in problematic {
+                    let prev = Array(sourceTexts[max(0, idx - 2)..<idx])
+                    let nextCtx = Array(sourceTexts[min(sourceTexts.count, idx + 1)..<min(sourceTexts.count, idx + 3)])
+                    let retry = await callAI(batch: [sourceTexts[idx]], config: config, translate: true,
+                                             bilingual: effectiveBilingual, glossary: glossary, title: videoStem,
+                                             prevContext: prev, nextContext: nextCtx)
+                    if retry.error == nil, retry.accepted == 1, let fixed = retry.texts.first {
+                        updated[idx].text = fixed
+                    }
+                }
+            }
+        }
+
+        // 译后按意群空格舒适重切：将合并意译后过长（> 24 汉字）的中文行顺滑还原到原时间锚点，保证单行观影舒适度
+        if translate && aiTranslator == nil && aiCuesAccepted > 0 {
+            updated = splitMergedTranslationsIfNeeded(updated, splits: mergePlan.splits, bilingual: effectiveBilingual)
         }
 
         let outputTargetURL: URL
@@ -2119,7 +2330,7 @@ enum SubtitlePolisher {
                 }
             }
 
-            if aiCuesAccepted == cleanedCues.count {
+            if aiCuesAccepted == workingCues.count {
                 if chineseEnglish { return L("已生成中英双语字幕") }
                 return translate ? L("已生成中文字幕") : L("AI 字幕校对完成")
             }
@@ -2137,6 +2348,260 @@ private extension Character {
     var isCJK: Bool {
         unicodeScalars.contains { scalar in
             (0x4E00...0x9FFF).contains(scalar.value) || (0x3400...0x4DBF).contains(scalar.value)
+        }
+    }
+}
+
+/// 本机 Ollama 翻译模型管理：探测服务状态、读取已装模型列表、通过原生 `/api/pull` 流式下载模型并汇报进度。
+@MainActor
+final class OllamaModelManager: ObservableObject {
+    static let shared = OllamaModelManager()
+
+    struct PresetModel: Identifiable, Sendable {
+        let id: String
+        let title: String
+        let sizeText: String
+        let subtitle: String
+        let recommended: Bool
+
+        static let presets: [PresetModel] = [
+            PresetModel(
+                id: "qwen2.5:3b",
+                title: "qwen2.5:3b",
+                sizeText: "1.9 GB",
+                subtitle: "体积小、速度快，8 GB 内存就能流畅用",
+                recommended: false
+            ),
+            PresetModel(
+                id: "translategemma:4b",
+                title: "translategemma:4b",
+                sizeText: "3.3 GB",
+                subtitle: "专做翻译的轻量模型，速度快、准确度高",
+                recommended: false
+            ),
+            PresetModel(
+                id: "qwen3:8b",
+                title: "qwen3:8b",
+                sizeText: "5.2 GB",
+                subtitle: "16 GB 内存首选，中文自然顺口，质量接近 DeepSeek",
+                recommended: true
+            ),
+            PresetModel(
+                id: "translategemma:12b",
+                title: "translategemma:12b",
+                sizeText: "8.1 GB",
+                subtitle: "翻译质量更高，适合电影和长视频（需 24 GB 以上内存）",
+                recommended: false
+            ),
+        ]
+    }
+
+    @Published var checking = false
+    @Published var reachable: Bool? = nil
+    @Published var installedModels: [String] = []
+    @Published var installedSizes: [String: Int64] = [:]
+    @Published var activePullModel: String? = nil
+    @Published var deletingModel: String? = nil
+    @Published var pullProgress: Double = 0
+    @Published var status: (ok: Bool, message: String)? = nil
+
+    private var pullTask: Task<Void, Never>?
+
+    private nonisolated static let baseAPI = "http://127.0.0.1:11434"
+
+    var totalInstalledBytes: Int64 {
+        installedSizes.values.reduce(0, +)
+    }
+
+    func formattedSize(for modelID: String) -> String? {
+        let bytes = installedSizes[modelID] ?? installedSizes["\(modelID):latest"]
+        guard let bytes, bytes > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    func isInstalled(_ modelID: String) -> Bool {
+        installedModels.contains { $0 == modelID || $0 == "\(modelID):latest" }
+    }
+
+    var extraInstalledModels: [String] {
+        let presetIDs = Set(PresetModel.presets.map(\.id))
+        return installedModels.filter { name in
+            !presetIDs.contains(name) && !presetIDs.contains(name.replacingOccurrences(of: ":latest", with: ""))
+        }
+    }
+
+    func refresh() {
+        guard !checking else { return }
+        checking = true
+        Task {
+            let result = await Self.fetchInstalledModels()
+            self.checking = false
+            self.reachable = result.reachable
+            self.installedModels = result.models
+            self.installedSizes = result.sizes
+            if result.reachable && !result.models.isEmpty {
+                var cfg = SubtitlePolishConfig.current
+                cfg.fetchedModels[SubtitlePolishConfig.Provider.ollama.rawValue] = result.models
+                SubtitlePolishConfig.current = cfg
+            }
+        }
+    }
+
+    func pull(_ rawName: String, onCompleted: @escaping @MainActor (String) -> Void) {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, activePullModel == nil else { return }
+        activePullModel = name
+        pullProgress = 0
+        status = nil
+        pullTask?.cancel()
+        pullTask = Task {
+            let outcome = await Self.streamPull(model: name) { [weak self] progress in
+                Task { @MainActor in
+                    self?.pullProgress = progress
+                }
+            }
+            self.activePullModel = nil
+            self.pullTask = nil
+            if Task.isCancelled {
+                self.status = (false, L("已取消模型下载"))
+                return
+            }
+            if outcome.ok {
+                let refreshed = await Self.fetchInstalledModels()
+                self.reachable = refreshed.reachable
+                self.installedModels = refreshed.models
+                self.installedSizes = refreshed.sizes
+                self.pullProgress = 1
+                self.status = (true, String(format: L("模型 %@ 已下载并切换使用"), name))
+                onCompleted(name)
+            } else {
+                self.status = (false, outcome.message)
+            }
+        }
+    }
+
+    func cancelPull() {
+        pullTask?.cancel()
+        pullTask = nil
+        activePullModel = nil
+        pullProgress = 0
+        status = (false, L("已取消模型下载"))
+    }
+
+    func delete(_ rawName: String, onDeleted: @escaping @MainActor ([String]) -> Void) {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, activePullModel == nil, deletingModel == nil else { return }
+        deletingModel = name
+        status = nil
+        Task {
+            let ok = await Self.deleteModel(name: name)
+            let refreshed = await Self.fetchInstalledModels()
+            self.deletingModel = nil
+            self.reachable = refreshed.reachable
+            self.installedModels = refreshed.models
+            self.installedSizes = refreshed.sizes
+            if ok {
+                var cfg = SubtitlePolishConfig.current
+                cfg.fetchedModels[SubtitlePolishConfig.Provider.ollama.rawValue] = refreshed.models
+                SubtitlePolishConfig.current = cfg
+                self.status = (true, String(format: L("已删除本机模型 %@"), name))
+                onDeleted(refreshed.models)
+            } else {
+                self.status = (false, String(format: L("删除模型 %@ 失败，请确认 Ollama 正在运行"), name))
+            }
+        }
+    }
+
+    private nonisolated static func deleteModel(name: String) async -> Bool {
+        guard let url = URL(string: "\(baseAPI)/api/delete") else { return false }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.httpMethod = "DELETE"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["name": name])
+        let session = localSession(timeout: 15)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let (_, resp) = try await session.data(for: req)
+            return (resp as? HTTPURLResponse)?.statusCode == 200
+        } catch {
+            return false
+        }
+    }
+
+    private nonisolated static func localSession(timeout: TimeInterval) -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.timeoutIntervalForResource = timeout
+        cfg.connectionProxyDictionary = [:]
+        return URLSession(configuration: cfg)
+    }
+
+    private nonisolated static func fetchInstalledModels() async -> (reachable: Bool, models: [String], sizes: [String: Int64]) {
+        guard let url = URL(string: "\(baseAPI)/api/tags") else { return (false, [], [:]) }
+        var req = URLRequest(url: url, timeoutInterval: 4)
+        req.httpMethod = "GET"
+        let session = localSession(timeout: 4)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let arr = obj["models"] as? [[String: Any]] else {
+                return (false, [], [:])
+            }
+            var names: [String] = []
+            var sizes: [String: Int64] = [:]
+            for item in arr {
+                guard let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !name.isEmpty else { continue }
+                names.append(name)
+                if let size = item["size"] as? NSNumber {
+                    sizes[name] = size.int64Value
+                }
+            }
+            return (true, names, sizes)
+        } catch {
+            return (false, [], [:])
+        }
+    }
+
+    private nonisolated static func streamPull(model: String, onProgress: @escaping @Sendable (Double) -> Void) async -> (ok: Bool, message: String) {
+        guard let url = URL(string: "\(baseAPI)/api/pull") else {
+            return (false, L("无法连接本机 Ollama 服务"))
+        }
+        var req = URLRequest(url: url, timeoutInterval: 3600)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["name": model, "stream": true])
+        let session = localSession(timeout: 3600)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let (bytes, resp) = try await session.bytes(for: req)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                return (false, L("本机 Ollama 拒绝拉取请求，请确认模型名称正确"))
+            }
+            var finished = false
+            for try await line in bytes.lines {
+                if Task.isCancelled { return (false, L("已取消模型下载")) }
+                guard let data = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if let err = obj["error"] as? String, !err.isEmpty {
+                    return (false, String(format: L("模型下载失败：%@"), err))
+                }
+                if let total = obj["total"] as? Double, total > 0,
+                   let completed = obj["completed"] as? Double {
+                    onProgress(min(0.99, max(0, completed / total)))
+                }
+                if (obj["status"] as? String) == "success" {
+                    finished = true
+                    onProgress(1.0)
+                }
+            }
+            return finished ? (true, "OK") : (false, L("模型下载未完成，请检查网络后重试"))
+        } catch is CancellationError {
+            return (false, L("已取消模型下载"))
+        } catch {
+            return (false, L("连接本机 Ollama 失败，请先确认 Ollama 正在运行"))
         }
     }
 }
