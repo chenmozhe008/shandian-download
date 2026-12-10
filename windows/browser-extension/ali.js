@@ -2,11 +2,10 @@
 // 登录令牌只用于阿里云盘接口，不存入扩展，也不交给下载器。
 async function aliInPage(refreshFiles = null) {
   const shareId = location.pathname?.match(/^\/s\/([^/]+)/)?.[1];
-  if (shareId) return { needsSave:true, error:"先点「立即保存」，再到自己网盘的列表视图选中文件，点「闪电下载」。\n文件相同；闪电便于统一管理，支持批量、续传和多连接，部分场景可能更快。实际速度取决于网络和网盘策略。" };
   // 原生视图切换保留选中项；只在网格视图时切换一次，等待列表真正出现。
   const gridView = () => document.querySelector?.('[class*="node-list-grid-view--"]');
   const visible = el => el && el.offsetParent !== null;
-  if (visible(gridView())) {
+  if (!shareId && !refreshFiles && visible(gridView())) {
     const toggle = document.querySelector?.('[class^="switch-wrapper--"]');
     if (!toggle?.click) return {error:"请先切换到列表视图，再点击闪电下载。"};
     toggle.click();
@@ -31,7 +30,9 @@ async function aliInPage(refreshFiles = null) {
         const matched=[];
         for (const expected of refreshFiles) {
           const base=String(expected.name).split(/[\\/]/).pop();
-          const found=props.dataSource.filter(f=>(f.name || f.file_name)===base && f.type!=="folder");
+          const found=props.dataSource.filter(f=>f.type!=="folder" && (expected.providerId
+            ? (f.fileId || f.file_id) === expected.providerId
+            : (f.name || f.file_name) === base));
           if(found.length!==1 || (expected.size>0 && Number(found[0].size || found[0].file_size)>0 && Number(found[0].size || found[0].file_size)!==expected.size)) break;
           matched.push({...found[0],__refreshName:expected.name});
         }
@@ -49,10 +50,10 @@ async function aliInPage(refreshFiles = null) {
   // 网格视图不总是把选择保存在同一层组件，按当前目录与可见选中名称核对文件。
   const names = chosen === null ? new Set([...document.querySelectorAll('[data-is-selected="true"]')]
     .map((el) => el.closest('[title]')?.getAttribute('title')).filter(Boolean)) : new Set();
-  if (!chosen?.length && !names.size) return { error: "请切换到列表视图，选中要下载的文件后重试。" };
+  if (!shareId && !chosen?.length && !names.size) return { error: "请切换到列表视图，选中要下载的文件后重试。" };
   let token;
   try { token = JSON.parse(localStorage.getItem("token") || "null"); } catch (_) {}
-  if (!token?.access_token && !shareId) return { error: "请先登录阿里云盘" };
+  if (!token?.access_token) return { error: "请在此官方网页登录阿里云盘，再点击闪电下载。" };
   token ||= {};
   const api = `https://${location.hostname.replace(/^www\./, 'api.')}`;
   const callOnce = async (path, body) => {
@@ -99,7 +100,8 @@ async function aliInPage(refreshFiles = null) {
     }
   };
   if (shareId && !shareToken) {
-    const shared=await call('/v2/share_link/get_share_token',{share_id:shareId,share_pwd:""});
+    const params = new URLSearchParams(location.search);
+    const shared=await call('/v2/share_link/get_share_token',{share_id:shareId,share_pwd:params.get("pwd") || params.get("password") || ""});
     if(shared.error)return shared;
     if(!shared.share_token)return {error:"分享需要提取码或访问验证，请先在分享页面完成验证。"};
     shareToken=shared.share_token;
@@ -111,25 +113,67 @@ async function aliInPage(refreshFiles = null) {
     do {
       const result = await call(shareId ? '/adrive/v2/file/list_by_share' : '/adrive/v3/file/list', { ...(shareId ? {share_id:shareId} : {drive_id:token.default_drive_id}), parent_file_id: parent, limit:100, marker });
       if (result.error) return result;
-      matches.push(...(result.items || []).filter((f) => names.has(f.name)));
+      matches.push(...(result.items || []).filter((f) => (shareId && !names.size) || names.has(f.name)));
+      if (matches.length > 1000 || (marker && marker === result.next_marker)) return { error:"分享文件太多或列表未读完，请进入子目录后分批下载。" };
       marker = result.next_marker || "";
     } while (marker);
-    if (matches.length !== names.size) return { error: "无法确认选中的文件，请切换列表视图后重试" };
+    if (names.size && matches.length !== names.size) return { error: "无法确认选中的文件，请切换列表视图后重试" };
     chosen = matches;
   }
-  if (chosen.some((f) => f.type === "folder")) return { error: "请打开文件夹后选择要下载的文件" };
+  if (shareId && !chosen.length && !refreshFiles) {
+    const result = await call('/adrive/v2/file/list_by_share', { share_id:shareId, parent_file_id:"root", limit:100 });
+    if (result.error) return result;
+    if (result.next_marker) return { error:"此分享包含多个目录页，请在网页勾选需要下载的文件或文件夹。" };
+    chosen = result.items || [];
+  }
+  const personalFolder = !shareId && !refreshFiles && chosen.some(file => file.type === "folder");
+  const singleFolder = personalFolder && chosen.length === 1;
+  const safeName = file => (file.name || file.file_name || "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim().replace(/\.+$/, "");
+  const folderName = personalFolder ? (singleFolder ? safeName(chosen[0]) : "阿里云盘文件") : "";
+  if (personalFolder && !folderName) return { error: "所选文件夹名称无效，请重新选择。" };
+  if (shareId || personalFolder) {
+    const queue = chosen.map(file => ({ file, base:"", drive:"", omitRoot:singleFolder }));
+    const seen = new Set();
+    chosen = [];
+    while (queue.length) {
+      const { file, base, drive, omitRoot } = queue.shift();
+      const id = file.file_id || file.fileId;
+      const driveId = file.driveId || file.drive_id || drive || token.default_drive_id;
+      if (!id || (!shareId && !driveId)) return { error:"无法识别选中的网盘文件，请刷新网页后重试。" };
+      const key = shareId ? id : `${driveId}/${id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (seen.size > 1000) return { error:"文件太多，请分批选择。" };
+      const name = safeName(file);
+      if (!name || name === "." || name === "..") return { error:"分享中存在无法保存的文件名，请在网页重新选择。" };
+      if (file.type !== "folder") { chosen.push({ ...file, __sharePath:base + name, __resolvedDrive:driveId }); continue; }
+      const directory = omitRoot ? base : base + name + "/";
+      let marker = "";
+      do {
+        const result = await call(shareId ? '/adrive/v2/file/list_by_share' : '/adrive/v3/file/list', {
+          ...(shareId ? {share_id:shareId} : {drive_id:driveId}), parent_file_id:id, limit:100, marker
+        });
+        if (result.error) return result;
+        if (!Array.isArray(result.items) || (marker && marker === result.next_marker)) return { error:"未能读完文件夹，请稍后重试。" };
+        queue.push(...result.items.map(child => ({ file:child, base:directory, drive:driveId })));
+        if (seen.size + queue.length > 1000) return { error:"分享文件太多，请分批选择。" };
+        marker = result.next_marker || "";
+      } while (marker);
+    }
+    if (!chosen.length && personalFolder) return { error:"所选文件夹里没有可下载的文件。" };
+  }
   const files = [];
   for (const file of chosen) {
-    const result = await call(shareId ? '/v2/file/get_share_link_download_url' : '/v2/file/get_download_url', { ...(shareId ? {share_id:shareId} : {drive_id:file.driveId || file.drive_id || token.default_drive_id}), file_id:file.fileId || file.file_id });
+    const result = await call(shareId ? '/v2/file/get_share_link_download_url' : '/v2/file/get_download_url', { ...(shareId ? {share_id:shareId} : {drive_id:file.__resolvedDrive || file.driveId || file.drive_id || token.default_drive_id}), file_id:file.fileId || file.file_id });
     if (result.error) return result;
     result.url ||= result.download_url;
     if (!result.url) return { error: "阿里云盘未返回下载地址，请刷新页面后重试。" };
     let url;
     try { url = new URL(result.url); } catch (_) {}
     if (!url || !["https:", "http:"].includes(url.protocol)) return { error: "网盘返回的下载地址无效" };
-    files.push({ url: url.href, name: file.__refreshName || file.name || file.file_name || result.file_name });
+    files.push({ url: url.href, name: file.__refreshName || file.__sharePath || file.name || file.file_name || result.file_name, sizeBytes: Number(file.size || file.file_size) || undefined });
   }
-  return { files, ua: navigator.userAgent };
+  return { files, ua: navigator.userAgent, ...(folderName ? {folderName} : {}) };
 }
 
 async function aliSend(tab) {
@@ -141,6 +185,12 @@ async function aliSend(tab) {
   const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: "MAIN", func: aliInPage });
   const data = result?.result;
   if (!data?.files?.length || data.error) return { ok: false, error: data?.error || "未找到下载地址", needsSave:!!data?.needsSave };
+  if (url.pathname.startsWith("/s/") || data.folderName) {
+    if (!(await appReady()) && !(await launchApp(tab.id))) return { ok:false, error:"请先打开闪电全能下载" };
+    const result = await extensionBatchRequest("batch", { referrer: url.origin + url.pathname, folderName: data.folderName || tab.title?.replace(/\s*[|｜-]\s*阿里云盘.*$/, "").trim() || "阿里云盘分享",
+      links:data.files.map(file => ({...file, headers:{ Referer: url.origin + "/", "User-Agent":data.ua }})) });
+    return { ...result, sent: data.files.length, pending: true };
+  }
   let sent = 0;
   for (const file of data.files) {
     const body = JSON.stringify({ url: file.url, name: file.name, page: tab.url, group: true,

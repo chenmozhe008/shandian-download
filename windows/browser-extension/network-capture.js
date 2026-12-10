@@ -4,6 +4,121 @@ const captureTTL = 5 * 60 * 1000;
 let captureState = null;
 let captureListenerAttached = false;
 let captureWrites = Promise.resolve();
+// 单条试听与批量侦测共用同一个真实响应监听。单条状态不写进批量列表。
+const singleAigeiCapture = new Map();
+const AIGEI_SINGLE_WAIT = 2200;
+const recentAigeiSingles = new Map();
+function publicPreviewItem(item, observed = false) {
+  if (item?.kind !== "音频" || item.stream) return false;
+  try {
+    const u = new URL(item.url);
+    if (u.protocol !== "https:" || u.username || u.password || u.port || u.hash) return false;
+    if ([...u.searchParams].every(([k,v]) => /^(_|t|v|ver|version)$/.test(k) && /^\d{1,16}(?:\.\d{1,6}){0,3}$/.test(v))) return true;
+    // 爱给公开播放器给每次试听签发一个只对应当前资源的短时 URL；
+    // 仅接受真实网络响应证明的这一种格式，不把其他令牌、Cookie 或下载接口带过去。
+    return observed && /^s\d{1,3}\.aigei\.com$/i.test(u.hostname) && /^\/(?:src|pvaud)\/aud\//.test(u.pathname)
+      && u.searchParams.size === 2 && /^\d{8,14}$/.test(u.searchParams.get("e") || "")
+      && /^[A-Za-z0-9._~+=/%:-]{16,180}$/.test(u.searchParams.get("token") || "");
+  } catch (_) { return false; }
+}
+function sameCaptureDocument(details, session) {
+  if (details.tabId !== session.tabId || details.frameId !== 0) return false;
+  if (session.documentId && details.documentId && session.documentId !== details.documentId) return false;
+  return details.initiator === session.origin;
+}
+function aigeiPreviewStillValid(item, now) {
+  if (!publicPreviewItem(item, item?.aigeiPlayerResponse === true)) return false;
+  const expiry = Number(new URL(item.url).searchParams.get("e"));
+  return !expiry || (expiry < 1e12 ? expiry * 1000 : expiry) > now + 3000;
+}
+function aigeiCardKey(tabId, documentId, cardId, pageURL) {
+  return JSON.stringify([tabId, documentId, cardId, pageURL]);
+}
+function rememberAigeiSingle(tabId, documentId, cardId, pageURL, item, title) {
+  if (!documentId) return;
+  const now = Date.now();
+  if (!aigeiPreviewStillValid(item, now)) return;
+  const key = aigeiCardKey(tabId, documentId, cardId, pageURL);
+  for (const [k, entry] of recentAigeiSingles) {
+    if (now >= entry.expires) recentAigeiSingles.delete(k);
+  }
+  recentAigeiSingles.delete(key);
+  if (recentAigeiSingles.size >= 100) recentAigeiSingles.delete(recentAigeiSingles.keys().next().value);
+  recentAigeiSingles.set(key, {item:{...item, trackTitle:title || item.trackTitle}, expires:now + captureTTL});
+}
+function cachedAigeiItem(tabId, documentId, cardId, pageURL) {
+  if (!documentId) return null;
+  const now = Date.now();
+  const recent = recentAigeiSingles.get(aigeiCardKey(tabId, documentId, cardId, pageURL));
+  if (recent?.expires > now && aigeiPreviewStillValid(recent.item, now)) return recent.item;
+  if (captureState?.tabId !== tabId || captureState.pageURL !== pageURL ||
+      !captureState.aigei || now >= captureState.expires) return null;
+  const items = captureState.items.filter(i => i.trackId === cardId &&
+    i.trackDocumentId === documentId && aigeiPreviewStillValid(i, now));
+  return items.length === 1 ? items[0] : null;
+}
+function singleAigeiRequestStarted(details) {
+  const session=singleAigeiCapture.get(details.tabId);
+  if (session && details.method === "GET" && sameCaptureDocument(details,session)
+      && session.starts.size < 512 && Number.isFinite(details.timeStamp)) {
+    session.starts.set(details.requestId,details.timeStamp);
+  }
+}
+function watchAigeiRequestStarts() {
+  const event=chrome.webRequest?.onBeforeRequest;
+  if (!event) return false;
+  try {
+    if (!event.hasListener(singleAigeiRequestStarted)) {
+      event.addListener(singleAigeiRequestStarted,{urls:["https://*.aigei.com/*"]});
+    }
+    return true;
+  } catch (_) { return false; }
+}
+function stopAigeiRequestStarts() {
+  if (!singleAigeiCapture.size) chrome.webRequest?.onBeforeRequest?.removeListener(singleAigeiRequestStarted);
+}
+function playAigeiCard(cardId, page, start) {
+  const previous = window.__shandianAigeiSingleAction;
+  if (start === "clear") {
+    if (previous?.id === cardId) previous.close();
+    return {};
+  }
+  if (location.href !== page) return { switched:true };
+  const row = document.getElementById(cardId);
+  const control = row?.querySelector(".audio-wave-player .audio-player-btn");
+  if (!control?.getClientRects().length) return { missing:true };
+  const icon=()=>control.querySelector("i")?.className || "";
+  const title=(row.querySelector(".title-name")?.textContent || "").trim().slice(0,80);
+  if (!start) {
+    if (previous?.id !== cardId || previous.cancelled) return {switched:true};
+    // 响应须来自点击这条之后才开始的请求。短音效播完也不妨碍下载，
+    // 所以不再等 DOM 的“正在播放”状态。
+    return {active:true,title};
+  }
+  if (/\bicon-pause\b/.test(icon())) {
+    const active=Array.from(row.querySelectorAll("audio")).filter(media=>!media.paused && !media.ended && !media.error);
+    if (active.length===1) return {url:active[0].currentSrc || active[0].src,title};
+    return {playing:true};
+  }
+  if (!/\bicon-play\b/.test(icon())) return {playing:true};
+  previous?.close();
+  const action={id:cardId,cancelled:false,close};
+  const cancelOnPlay=event=>{
+    if(event.isTrusted && event.target.closest?.(".audio-wave-player .audio-player-btn"))action.cancelled=true;
+  };
+  function close(){
+    document.removeEventListener("click",cancelOnPlay,true);
+    clearTimeout(expire);
+    if(window.__shandianAigeiSingleAction===action)delete window.__shandianAigeiSingleAction;
+  }
+  document.addEventListener("click",cancelOnPlay,true);
+  const expire=setTimeout(close,3300);
+  window.__shandianAigeiSingleAction=action;
+  const startedAt=Date.now();
+  try { control.click(); }
+  catch(_) { close(); return {missing:true}; }
+  return {started:true,startedAt,title};
+}
 // Temporary address observers share the optional permission with media capture.
 // A batch holds one lease until its existing queue finishes, not one per file.
 const networkPermissionLeases = new Set();
@@ -104,19 +219,22 @@ function trackAigeiCard(token) {
   }
   delete window.__shandianAigeiCard;
   if (!token) return;
-  const current = { title: '', time: 0 };
+  const current = { title: '', time: 0, cardId: '' };
   current.onClick = event => {
     if (!event.isTrusted) return;
     const row = event.target.closest?.('[id^="audioItemBox_"], .mpic-tpl');
     current.title = (row?.querySelector('.title-name')?.textContent || '').trim().slice(0, 80);
     current.time = Date.now();
+    const playback=event.target.closest?.(".audio-wave-player .audio-player-btn");
+    current.cardId = playback ? playback.closest('[id^="audioItemBox_"]')?.id || '' : '';
   };
   current.onPlayback = event => {
     const data = event.data;
     if (event.source !== window || data?.type !== 'shandian-aigei-playback' || data.token !== token) return;
     chrome.runtime.sendMessage({
       type: 'aigeiPlayback', token, url: data.url, duration: data.duration,
-      trackTitle: Date.now() - current.time < 10000 ? current.title : ''
+      trackTitle: Date.now() - current.time < 10000 ? current.title : '',
+      trackId: Date.now() - current.time < 2200 ? current.cardId : ''
     }).catch(() => {});
   };
   window.__shandianAigeiCard = current;
@@ -124,34 +242,51 @@ function trackAigeiCard(token) {
   window.addEventListener('message', current.onPlayback);
 }
 
-// Report successful playback, including Audio objects that never enter the DOM.
+// 爱给只观察页面正常播放器，试听与原站下载菜单是两个独立入口。
 function observeAigeiPlayback(token) {
-  window.__shandianAigeiPlayback?.stop();
-  if (!token) return;
-  const prototype = HTMLMediaElement.prototype;
-  const originalPlay = prototype.play;
-  const observer = {
-    stop() {
-      document.removeEventListener('playing', playing, true);
-      if (prototype.play === wrappedPlay) prototype.play = originalPlay;
-      if (window.__shandianAigeiPlayback === observer) delete window.__shandianAigeiPlayback;
+  let observer = window.__shandianAigeiPlayback;
+  if (!token) {
+    if (observer) {
+      observer.token = null;
+      observer.stopIfIdle();
     }
-  };
-  const report = audio => {
-    if (window.__shandianAigeiPlayback !== observer || !(audio instanceof HTMLAudioElement) || audio.paused) return;
-    const url = audio.currentSrc || audio.src;
-    if (/^https?:/i.test(url)) window.postMessage({ type: 'shandian-aigei-playback', token, url, duration: audio.duration }, location.origin);
-  };
-  function wrappedPlay(...args) {
-    const started = Reflect.apply(originalPlay, this, args);
-    started?.then(() => report(this), () => {});
-    return started;
+    return;
   }
-  const playing = event => report(event.target);
-  window.__shandianAigeiPlayback = observer;
-  prototype.play = wrappedPlay;
-  document.addEventListener('playing', playing, true);
-  for (const audio of document.querySelectorAll('audio')) report(audio);
+  if (!observer) {
+    const prototype = HTMLMediaElement.prototype;
+    const originalPlay = prototype.play;
+    observer = {
+      token: null,
+      stopIfIdle() {
+        if (observer.token) return;
+        document.removeEventListener("playing", playing, true);
+        if (prototype.play === wrappedPlay) prototype.play = originalPlay;
+        if (window.__shandianAigeiPlayback === observer) delete window.__shandianAigeiPlayback;
+      }
+    };
+    const report = audio => {
+      if (window.__shandianAigeiPlayback !== observer || !(audio instanceof HTMLAudioElement) || audio.paused) return;
+      const url = audio.currentSrc || audio.src;
+      if (!/^https?:/i.test(url)) return;
+      if (observer.token) window.postMessage({
+        type: "shandian-aigei-playback", token: observer.token, url, duration: audio.duration
+      }, location.origin);
+    };
+    function wrappedPlay(...args) {
+      const started = Reflect.apply(originalPlay, this, args);
+      started?.then(() => report(this), () => {});
+      return started;
+    }
+    const playing = event => report(event.target);
+    window.__shandianAigeiPlayback = observer;
+    prototype.play = wrappedPlay;
+    document.addEventListener("playing", playing, true);
+    observer.reportCurrent = () => {
+      for (const audio of document.querySelectorAll("audio")) report(audio);
+    };
+  }
+  observer.token = token;
+  observer.reportCurrent();
 }
 
 async function setAigeiObservers(tabId, token) {
@@ -179,7 +314,7 @@ function recordCapturedMedia(state, item) {
   const existing = state.items.find(x => x.url === item.url);
   if (existing) {
     let changed = false;
-    for (const key of ['size', 'duration', 'trackTitle']) {
+    for (const key of ['size', 'duration', 'trackTitle', 'trackId', 'trackDocumentId', 'aigeiPlayerResponse']) {
       if (item[key] && item[key] !== existing[key]) {
         existing[key] = item[key];
         changed = true;
@@ -209,28 +344,47 @@ async function handleAigeiPlayback(message, sender) {
     const item = classifyCapturedMedia({ method: 'GET', statusCode: 200, url: url.href });
     if (item?.kind !== '音频' || item.stream) return;
     if (typeof message.trackTitle === 'string') item.trackTitle = message.trackTitle.trim().slice(0, 80);
+    if (/^audioItemBox_[a-zA-Z0-9_-]{1,48}$/.test(message.trackId || "") && sender.documentId) {
+      item.trackId = message.trackId;
+      item.trackDocumentId = sender.documentId;
+    }
     if (Number.isFinite(message.duration) && message.duration > 0) item.duration = message.duration;
     recordCapturedMedia(state, item);
   } catch (_) {}
 }
 
 function handleCapturedResponse(details) {
-  if (!captureState || details.tabId !== captureState.tabId || Date.now() >= captureState.expires) return;
+  const single = singleAigeiCapture.get(details.tabId);
+  const state = captureState?.tabId === details.tabId && Date.now() < captureState.expires ? captureState : null;
+  if (!single && !state) return;
   const item = classifyCapturedMedia(details);
-  const state = captureState;
-  if (!item || !recordCapturedMedia(state, item)) return;
+  if (!item) return;
+  const singlePage = single && sameCaptureDocument(details, single);
+  const batchPage = state?.aigei && details.frameId === 0 && details.initiator === new URL(state.pageURL).origin;
+  if ((singlePage || batchPage) && publicPreviewItem(item, true)) {
+    item.aigeiPlayerResponse = true;
+    if (singlePage && single.starts.has(details.requestId)) {
+      single.record(item,single.starts.get(details.requestId));
+    }
+  }
+  if (!state || !recordCapturedMedia(state, item)) return;
   if (state.aigei && item.kind === '音频') {
     chrome.scripting.executeScript({
       target: { tabId: state.tabId },
       func: time => {
         const picked = window.__shandianAigeiCard;
         const age = time - (picked?.time || 0);
-        return age >= 0 && age < 10000 ? picked.title : '';
+        return age >= 0 && age < 10000 ? {title:picked.title,id:age < 2200 ? picked.cardId : ""} : null;
       },
       args: [Date.now()]
     }).then(([frame]) => {
-      if (captureState !== state || !frame?.result || item.trackTitle) return;
-      item.trackTitle = frame.result;
+      if (captureState !== state || !frame?.result) return;
+      if (!item.trackTitle && frame.result.title) item.trackTitle = frame.result.title;
+      if (/^audioItemBox_[a-zA-Z0-9_-]{1,48}$/.test(frame.result.id || "") &&
+          frame.documentId && details.documentId === frame.documentId) {
+        item.trackId = frame.result.id;
+        item.trackDocumentId = frame.documentId;
+      }
       storeCapture(state);
     }).catch(() => {});
   }
@@ -262,7 +416,7 @@ async function startNetworkCapture(tabId, pageURL, title) {
 async function stopNetworkCapture() {
   const state = captureState;
   captureState = null;
-  detachCaptureListener();
+  if (!singleAigeiCapture.size) detachCaptureListener();
   updateCaptureBadge(state, true);
   await captureWrites;
   // 此权限只服务临时侦测，结束后主动撤销，下次需重新授权。

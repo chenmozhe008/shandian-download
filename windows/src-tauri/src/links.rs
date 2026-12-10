@@ -110,18 +110,18 @@ pub fn canonical_url(link: &str) -> String {
 mod channel_identity_tests {
     #[test]
     fn clipboard_share_links_are_not_ignored() {
-        for link in ["https://weixin.qq.com/sph/Exampled80","https://pan.quark.cn/s/Example9e8e6#/list/share","https://drive.uc.cn/s/Example81d8c0?public=1#/list/share","https://pan.baidu.com/s/1Examplea5a8a0000000000#list/path=%2F","https://www.alipan.com/s/Examplec45f/folder/abc","https://www.123pan.cn/s/test","https://share.123865.com/123pan/test","https://cloud.189.cn/web/share?code=test","https://yun.139.com/link/w/test","https://pan.xunlei.com/s/test","https://www.guangyapan.com/s/test"] {
+        for link in ["https://weixin.qq.com/sph/wechat_fixture_clipboard","https://pan.quark.cn/s/ExampleQuark#/list/share","https://drive.uc.cn/s/ExampleUC?public=1#/list/share","https://pan.baidu.com/s/1ExampleClipboard#list/path=%2F","https://www.alipan.com/s/ExampleAli/folder/abc","https://www.123pan.cn/s/test","https://share.123865.com/123pan/test","https://cloud.189.cn/web/share?code=test","https://yun.139.com/link/w/test","https://pan.xunlei.com/s/test","https://www.guangyapan.com/s/test"] {
             assert!(super::worth_popup(link,&[]),"{link}");
         }
         assert!(!super::worth_popup("https://pan.quark.cn.evil.example/s/123",&[]));
     }
     #[test]
     fn share_preview_and_tracking_variants_are_the_same_video() {
-        let original = super::canonical_url("https://weixin.qq.com/sph/Example3f3");
-        for link in ["https://channels.weixin.qq.com/finder-preview/pages/sph?id=Example3f3", "http://weixin.qq.com/sph/Example3f3/?from=share"] {
+        let original = super::canonical_url("https://weixin.qq.com/sph/wechat_fixture_a");
+        for link in ["https://channels.weixin.qq.com/finder-preview/pages/sph?id=wechat_fixture_a", "http://weixin.qq.com/sph/wechat_fixture_a/?from=share"] {
             assert_eq!(super::canonical_url(link),original);
         }
-        assert_ne!(super::canonical_url("https://weixin.qq.com/sph/Examplee6aae"),original);
+        assert_ne!(super::canonical_url("https://weixin.qq.com/sph/wechat_fixture_b"),original);
     }
 }
 
@@ -390,9 +390,39 @@ pub fn extract(text: &str) -> Vec<String> {
             if !seen.insert(link) {
                 return None;
             }
-            Some(crate::baidu::with_pasted_code(link, &text[m.end()..]).unwrap_or_else(|| link.into()))
+            Some(crate::baidu::with_pasted_code(link, &text[m.end()..])
+                .or_else(|| cloud_share_with_code(link, &text[m.end()..])).unwrap_or_else(|| link.into()))
         })
         .collect()
+}
+
+pub(crate) fn cloud_share_url(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw.trim()).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some()
+        || !matches!(url.host_str(), Some("pan.quark.cn" | "www.alipan.com" | "www.aliyundrive.com" | "alipan.com" | "aliyundrive.com")) {
+        return None;
+    }
+    let id = url.path().strip_prefix("/s/")?.split('/').next()?;
+    (!id.is_empty() && id.len() <= 100 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        .then_some(url)
+}
+
+pub(crate) fn cloud_share_key(url: &Url) -> String {
+    let provider = if url.host_str() == Some("pan.quark.cn") { "quark" } else { "ali" };
+    let id = url.path().strip_prefix("/s/").unwrap_or("").split('/').next().unwrap_or("");
+    format!("cloud-share:{provider}:{id}")
+}
+
+fn cloud_share_with_code(link: &str, tail: &str) -> Option<String> {
+    static CODE: OnceLock<Regex> = OnceLock::new();
+    let mut url = cloud_share_url(link)?;
+    if !url.query_pairs().any(|(key, value)| matches!(key.as_ref(), "pwd" | "password") && !value.is_empty()) {
+        let pattern = CODE.get_or_init(|| Regex::new(r"^[\s，,。；;、）)】\]]*(?:提取码|提取密码|访问码|密码)\s*[:：=]?\s*([a-zA-Z0-9]{4,12})(?:[^a-zA-Z0-9]|$)").unwrap());
+        if let Some(code) = pattern.captures(tail).and_then(|m| m.get(1)) {
+            url.query_pairs_mut().append_pair("pwd", code.as_str());
+        }
+    }
+    Some(url.into())
 }
 
 /// 复制后是否值得弹浮窗：磁力、ed2k、种子、视频网站一律弹；

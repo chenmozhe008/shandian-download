@@ -23,6 +23,7 @@ function extraCloudSite(value) {
 // Account association is deliberately narrower than file-download support.
 // Only providers with a matching native session importer appear here.
 const CLOUD_ACCOUNT_LINK_SITES = [
+  { id:"ali", name:"阿里云盘", hosts:["www.alipan.com","www.aliyundrive.com"], home:"https://www.alipan.com/drive/file/all", transferSession:false, shareOnly:true },
   { id:"pikpak", name:"PikPak", hosts:["mypikpak.com"], home:"https://mypikpak.com/drive/", transferSession:true },
   { id:"guangya", name:"光鸭云盘", hosts:["www.guangyapan.com","guangyapan.com"], home:"https://www.guangyapan.com/", transferSession:true },
   { id:"quark", name:"夸克网盘", hosts:["pan.quark.cn"], home:"https://pan.quark.cn/", cookieDomain:"quark.cn", transferSession:false },

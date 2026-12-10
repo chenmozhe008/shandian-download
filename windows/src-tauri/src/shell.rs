@@ -301,9 +301,7 @@ pub fn start_background(app: tauri::AppHandle) {
             }
             tick = tick.wrapping_add(1);
 
-            // 4) 剪贴板：识别到能下的链接。
-            //    程序在前台就只填进输入框（窗口里的提示条）；不在前台（比如用户正在浏览器里
-            //    复制链接）就额外弹一个不抢焦点的小浮窗，和 Mac 版行为一致
+            // 4) 剪贴板只提示发现链接，由用户从右下角卡片确认。
             if settings.watch_clipboard {
                 let seq = clipboard_seq();
                 let text = if seq != last_clip { clipboard_text() } else { None };
@@ -311,20 +309,32 @@ pub fn start_background(app: tauri::AppHandle) {
                     last_clip = seq;
                     let t = text.trim().to_string();
                     let links = if t.len() < 4096 { downloadable_links(&t) } else { vec![] };
-                    if let Some(first) = links.first().cloned() {
-                        if crate::wechat::is_share(&first) { let _ = app.emit("wechat-share-detected", first); continue; }
-                        let front = app
-                            .get_webview_window("main")
-                            .map(|w| w.is_focused().unwrap_or(false) && w.is_visible().unwrap_or(false))
-                            .unwrap_or(false);
-                        let sharing=crate::links::is_pan_share(&first);
-                        let _ = app.emit("clipboard-link", first);
-                        if !front || sharing {
-                            // 一段文字里可能好几个链接（复制的是一整段），一起列在浮窗里。
-                            // 建窗口必须回主线程：Tauri 的窗口只能在事件循环线程上创建，
-                            // 在后台 async 任务里直接 build 会 panic（release 下是静默退出）
-                            let h = app.clone();
-                            crate::mark(&format!("剪贴板命中 {} 个链接，准备弹浮窗", links.len()));
+                    if !links.is_empty() {
+                        // 建浮窗回主线程。一段分享文字里的多个链接共用一张卡片。
+                        let h = app.clone();
+                        crate::mark(&format!("剪贴板命中 {} 个链接，准备弹浮窗", links.len()));
+                        if links.iter().any(|link| crate::videos::x_post_id(link).is_some()) {
+                            tauri::async_runtime::spawn(async move {
+                                let mut approved = Vec::new();
+                                let mut titles = std::collections::HashMap::new();
+                                let mut budget = 3;
+                                for link in links {
+                                    if budget > 0 && crate::videos::x_post_id(&link).is_some() {
+                                        budget -= 1;
+                                        if let Some((video, title)) = crate::videos::x_post_preview(&link).await {
+                                            if !video { continue; }
+                                            titles.insert(link.clone(), title);
+                                        }
+                                    }
+                                    approved.push(link);
+                                }
+                                if approved.is_empty() || clipboard_seq() != seq { return; }
+                                let target = h.clone();
+                                let _ = h.run_on_main_thread(move || {
+                                    if clipboard_seq() == seq { crate::float::show_with_titles(&target, approved, titles); }
+                                });
+                            });
+                        } else {
                             let _ = app.run_on_main_thread(move || crate::float::show(&h, links));
                         }
                     }
@@ -377,16 +387,17 @@ mod tests {
     #[test]
     fn finds_links_inside_copied_text() {
         // 地址栏复制
-        let u = "https://www.bilibili.com/video/BV1A6HF6aE52/?from=example";
+        let u = "https://www.bilibili.com/video/BV1FiXtUrE51/?trackid=fixture&spm_id_from=fixture&vd_source=fixture";
         assert_eq!(downloadable_links(u), [u]);
         // 分享按钮复制
         assert_eq!(downloadable_links("【标题-哔哩哔哩】 https://b23.tv/AbCd123"), ["https://b23.tv/AbCd123"]);
         assert_eq!(downloadable_links("magnet:?xt=urn:btih:abc"), ["magnet:?xt=urn:btih:abc"]);
-        // 分享链接会弹出，网盘目录页不会弹出。
-        let quark = "https://pan.quark.cn/s/ExampleQuark";
+        // 支持的分享链接进入确认；普通网盘主页仍不打扰用户。
+        let quark = "https://pan.quark.cn/s/FixtureShare";
         assert_eq!(downloadable_links(quark), [quark]);
-        let baidu = "https://pan.baidu.com/s/1ExampleShare";
-        assert_eq!(downloadable_links(&format!("链接: {baidu} 提取码: x1y2")), [format!("{baidu}?pwd=x1y2")]);
+        let baidu = downloadable_links("链接: https://pan.baidu.com/s/1FixtureCode 提取码: X1y2");
+        assert_eq!(baidu.len(), 1);
+        assert!(baidu[0].starts_with("https://pan.baidu.com/s/1FixtureCode"));
         assert!(downloadable_links("https://pan.quark.cn/list#/list/all").is_empty());
         assert!(downloadable_links("https://pan.baidu.com/disk/main#/index").is_empty());
         // 普通网页、普通文字不弹

@@ -142,26 +142,33 @@ pub fn frame(base: &Path, id: &str, video: &Path, ffmpeg: &Path) -> Option<Strin
 
 /// The batch cover and its corresponding drawer item use the same cached frame.
 pub(crate) fn baidu_frame(base: &Path, bin: &Path, job: &str, video: &Path) -> Option<String> {
+    cached_frame(base, bin, &format!("bd-{job}"), video)
+}
+
+pub(crate) fn cached_frame(base: &Path, bin: &Path, prefix: &str, video: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
     use std::os::windows::fs::MetadataExt;
     static GENERATING: Mutex<()> = Mutex::new(());
     let metadata = std::fs::metadata(video).ok()?;
     let path_hash = Sha256::digest(video.to_string_lossy().as_bytes());
-    let key = format!("bd-{job}-{path_hash:x}-{}-{}", metadata.len(), metadata.last_write_time());
+    let key = format!("{prefix}-{path_hash:x}-{}-{}", metadata.len(), metadata.last_write_time());
     let _serial = GENERATING.lock().ok()?;
     cached(base, &key).or_else(|| frame(base, &key, video, &ffmpeg(bin)?))
 }
 
-/// 种子自带的封面：发布者放进去的海报最准。files 是相对资源目录的路径。
+pub(crate) fn is_torrent_image(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+        ["jpg", "jpeg", "png", "webp"].iter().any(|kind| kind.eq_ignore_ascii_case(ext))
+    })
+}
+
+/// 种子自带的封面：发布者放进去的海报最准。只根据文件名选择。
 /// 名字像封面的优先；没有的话，全种子只有一张图也算（多张多半是截图，不猜）。
 pub fn pick_torrent_image(files: &[PathBuf]) -> Option<&PathBuf> {
     const NAMES: &[&str] = &["poster", "cover", "folder", "front", "thumb", "thumbnail", "fanart", "海报", "封面"];
     let images: Vec<&PathBuf> = files
         .iter()
-        .filter(|f| {
-            let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            ["jpg", "jpeg", "png", "webp"].contains(&ext.as_str())
-        })
+        .filter(|f| is_torrent_image(f))
         .collect();
     let named = images.iter().find(|f| {
         let stem = f.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
@@ -172,9 +179,10 @@ pub fn pick_torrent_image(files: &[PathBuf]) -> Option<&PathBuf> {
 
 /// 图片下完整了吗。BT 的文件会先占好位置再慢慢填，大小对也不代表下完了，得看结尾标记
 fn image_complete(b: &[u8]) -> bool {
-    if b.len() < 2000 {
-        return false;
-    }
+    b.len() >= 2000 && supported_image_complete(b)
+}
+
+fn supported_image_complete(b: &[u8]) -> bool {
     let tail = &b[b.len().saturating_sub(64)..];
     if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return tail.windows(2).any(|w| w == [0xFF, 0xD9]);
@@ -188,6 +196,32 @@ fn image_complete(b: &[u8]) -> bool {
         return declared == b.len() && tail.iter().any(|x| *x != 0);
     }
     false
+}
+
+/// 本地合集只读取一张现成封面；不缓存文件，不跟随文件链接，也限制传给前端的大小。
+pub(crate) fn from_local_image(image: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    const MAX_BYTES: u64 = 4 * 1024 * 1024;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(image)
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || metadata.len() > MAX_BYTES
+    {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_BYTES && supported_image_complete(&bytes))
+        .then(|| to_data_uri(&bytes))
 }
 
 /// 把种子里的封面存成这条任务的封面。图还没下完返回 None，之后再来

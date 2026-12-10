@@ -19,6 +19,20 @@
   window.__sdSetTheme(window.__sdTheme || cached);
   system.addEventListener("change", render);
 
+  window.__sdSetAccent = (accent, vars) => {
+    vars = accent === "custom" && vars?.h && vars?.s ? vars : undefined;
+    root.dataset.accent = accent === "custom" && !vars ? "amber" : (accent || "amber");
+    for (const [property, value] of [
+      ["--accent-h", vars?.h],
+      ["--accent-s", vars?.s],
+      ["--on-dark", vars?.onDark],
+      ["--accent-color", vars?.hex],
+    ]) {
+      if (value) root.style.setProperty(property, value);
+      else root.style.removeProperty(property);
+    }
+  };
+
   const restoreAccent = () => {
     let accent = "amber";
     let vars;
@@ -29,16 +43,7 @@
       if (accent !== saved) localStorage.setItem("sd.accent", accent);
       if (accent === "custom") vars = JSON.parse(localStorage.getItem("sd.accentVars"));
     } catch {}
-    root.dataset.accent = accent === "custom" && !vars ? "amber" : accent;
-    for (const [property, value] of [
-      ["--accent-h", vars?.h],
-      ["--accent-s", vars?.s],
-      ["--on-dark", vars?.onDark],
-      ["--accent-color", vars?.hex],
-    ]) {
-      if (value) root.style.setProperty(property, value);
-      else root.style.removeProperty(property);
-    }
+    window.__sdSetAccent(accent, vars);
   };
 
   restoreAccent();

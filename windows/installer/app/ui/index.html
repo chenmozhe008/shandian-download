@@ -47,6 +47,8 @@
   .brand { touch-action: none; display: flex; align-items: center; gap: 16px; }
   .brand img { width: 56px; height: 56px; flex: none; margin: -3px; }
   .brand h1 { font-size: 22px; font-weight: 650; letter-spacing: .2px; line-height: 1.25; }
+  /* 聚焦新页面标题便于读屏；标题不是可操作控件，不画浏览器默认焦点框。 */
+  .brand h1[tabindex="-1"]:focus { outline: none; }
   .brand > div { min-width: 0; }
   .brand p { margin-top: 3px; font-size: 13px; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -55,10 +57,10 @@
   .label { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
   .path { display: flex; gap: 8px; position: relative; }
   /* 选文件夹：图标按钮放在输入框里面的右侧 */
-  .path input { flex: 1; padding-right: 38px; }
+  .path input[type=text] { flex: 1; padding-right: 38px; }
   .path .pick { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; display: grid; place-items: center;
     border: 0; border-radius: 6px; background: transparent; color: var(--sub); cursor: pointer; }
-  .path .pick:hover { background: var(--faint); color: var(--text); }
+  .path .pick:hover, .path .pick:focus-visible { background: var(--faint); color: var(--text); }
   .path .pick svg { width: 16px; height: 16px; }
   .scopes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
   .scope {
@@ -73,7 +75,10 @@
   }
   .scope input { position: absolute; left: 13px; top: 14px; }
   .scope b { display: block; font-size: 13.5px; font-weight: 600; }
-  .scope small { display: block; margin-top: 3px; font-size: 12px; line-height: 1.45; color: var(--sub); }
+  .scope small { display: block; margin-top: 3px; font-size: 12px; line-height: 1.45; color: #59545a; }
+  .scope-hint { margin: -3px 0 9px; font-size: 12.5px; color: #59545a; }
+  .portable-actions { margin: 0; }
+  .portable-actions .scope { padding-left: 13px; color: var(--text); text-align: left; font: inherit; }
   input[type=text] {
     flex: 1; min-width: 0; height: 36px; padding: 0 11px;
     background: var(--field); color: var(--text); font: inherit; font-size: 13px;
@@ -113,7 +118,6 @@
   .note.warn { color: var(--failed); }
 
   .foot { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 20px; }
-  #e-foot .btn { flex: none; padding-inline: 12px; white-space: nowrap; }
   .foot .grow { flex: 1; font-size: 12.5px; color: var(--sub); }
   /* 协议入口：安装按钮左边一行小字，点链接在窗口里弹出全文 */
   .agree { flex: 1; font-size: 12px; color: var(--sub); }
@@ -136,6 +140,9 @@
     transition: filter .12s, background .12s;
   }
   .primary { border: 0; color: #fff; background: linear-gradient(180deg, var(--tint-hi), var(--tint-lo)); }
+  #i-go, .result-next { white-space: nowrap; }
+  #i-go { min-width: 148px; }
+  button:disabled, .scope:has(input:disabled) { opacity: .55; cursor: default; }
   .primary:hover { filter: brightness(1.05); }
   .primary:active { filter: brightness(.96); }
   .primary:focus-visible, .ghost:focus-visible { outline: 2px solid hsl(36 100% 47% / .55); outline-offset: 2px; }
@@ -167,10 +174,48 @@
   .result p { margin-top: 3px; font-size: 13px; line-height: 1.5; color: var(--sub); word-break: break-word; user-select: text; }
   .result .check { margin-top: 10px; }
   .result p + .check { margin-top: 14px; }
-  .result .check[hidden] + .check { margin-top: 14px; }
-  .steps { margin: 0; padding-left: 20px; font-size: 13.5px; line-height: 2; }
+  .ext-callout {
+    margin-top: 14px; padding: 10px 12px; border: 1px solid #edc786; border-radius: 8px;
+    background: #fff6e5; color: #352000;
+  }
+  .ext-callout h3 { font-size: 14px; font-weight: 650; }
+  .ext-callout h2 { font-size: 15px; font-weight: 650; line-height: 1.4; }
+  .ext-callout p { margin-top: 3px; font-size: 13px; line-height: 1.5; color: #64513a; }
+  .ext-callout .check { margin-top: 8px; }
+  #e-requirement { margin: 0 0 12px; border-left: 3px solid var(--tint); }
+  #p-ext { width: min(100%, 550px); margin-inline: auto; padding-inline: 27px; }
+  #p-ext .main { margin-top: 17px; }
+  #p-ext .foot { margin-top: 18px; }
+  .steps { display: grid; gap: 11px; margin: 0; padding: 0; list-style: none; font-size: 13.5px; line-height: 1.55; }
+  .steps > li { display: grid; grid-template-columns: 21px minmax(0, 1fr); column-gap: 10px; align-items: start; }
+  .step-number {
+    width: 21px; height: 21px; border-radius: 50%; display: grid; place-items: center;
+    background: hsl(36 96% 49% / .14); color: #82530d; font-size: 11.5px; line-height: 1; font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
   .steps b { font-weight: 600; }
-  .ext-dir { margin-top: 10px; display: flex; gap: 8px; }
+  #e-reload-note { color: #68666b; }
+  .pin-guide-title { display: block; }
+  .pin-guide { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 5px; margin-top: 3px; font-size: 12.5px; }
+  .pin-guide > span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .pin-guide-icon { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; color: var(--text); }
+  .pin-guide-logo { width: 20px; height: 20px; flex: none; }
+  .ext-dir { margin-top: 8px; }
+  .ext-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .ext-actions .btn { height: 32px; min-width: auto; padding-inline: 12px; white-space: nowrap; }
+  .ext-path { flex-wrap: nowrap; align-items: center; }
+  .ext-path .btn { flex: none; }
+  .ext-path input[type=text]:read-only { height: 32px; color: var(--text); }
+  #e-title:focus { outline: none; }
+  #e-browsers { margin: 6px 0; }
+  #e-browsers .btn[aria-pressed="true"] { border-color: #d18418; background: #fff4e0; }
+  .ext-address { margin-top: 6px; }
+  #e-open { min-width: 150px; }
+  #e-open.opened { color: #1c7134; border-color: hsl(136 55% 40% / .27); background: hsl(136 55% 40% / .12); }
+  #e-open.opened:hover { background: hsl(136 55% 40% / .18); }
+  #p-ext .ext-feedback { margin: 4px 0 6px; font-size: 13px; color: #49454b; }
+  #p-ext .ext-feedback.warn { color: #9a281e; }
+  #p-ext .ext-feedback:empty { display: none; }
 .drag, .brand { -webkit-app-region:drag; app-region:drag; }
 .close, button, input, a, label, select, textarea { -webkit-app-region:no-drag; app-region:no-drag; }
 </style>
@@ -196,37 +241,53 @@
     <div><h1 id="i-name">闪电全能下载</h1><p id="i-sub"></p><p id="i-ext-version" hidden></p></div>
   </div>
   <div class="main">
-    <div id="i-scopes">
-      <div class="label">安装方式</div>
+    <div id="i-scopes" role="radiogroup" aria-labelledby="i-scope-title" aria-describedby="i-scope-hint">
+      <div class="label" id="i-scope-title">安装范围</div>
+      <p class="scope-hint" id="i-scope-hint">选好安装范围后，点击右下角的安装按钮。</p>
       <div class="scopes">
-        <label class="scope"><input type="radio" name="scope" id="i-user" checked><b>仅为我安装</b><small>只有当前账户能用，不需要管理员</small></label>
-        <label class="scope"><input type="radio" name="scope" id="i-machine"><b>为所有用户安装</b><small>所有账户都能用，需要管理员确认</small></label>
+        <label class="scope"><input type="radio" name="scope" id="i-user" checked><b>仅为我安装</b><small>仅当前 Windows 账户可用，无需管理员权限</small></label>
+        <label class="scope"><input type="radio" name="scope" id="i-machine"><b>为所有用户安装</b><small>此电脑的所有账户可用，需要管理员权限</small></label>
       </div>
     </div>
-    <div class="label">安装位置</div>
+    <label class="label" for="i-dir">安装位置</label>
     <div class="path">
-      <input type="text" id="i-dir" spellcheck="false">
+      <input type="text" id="i-dir" spellcheck="false" aria-describedby="i-note">
       <button class="pick" id="i-pick" title="选择文件夹" aria-label="选择文件夹"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg></button>
     </div>
     <label class="check"><input type="checkbox" id="i-desktop">创建桌面快捷方式</label>
-    <div class="note" id="i-note"></div>
+    <div class="note" id="i-note" role="status"></div>
   </div>
   <div class="foot">
     <span class="agree">安装前请阅读 <a data-doc="terms">用户协议</a> 和 <a data-doc="privacy">隐私说明</a></span>
     <button class="btn ghost" id="i-cancel">取消</button>
-    <button class="btn primary" id="i-go">安装</button>
+    <button class="btn primary" id="i-go">开始安装</button>
   </div>
+</section>
+
+<!-- 便携版工具：共用安装器窗口、操作按钮和卸载确认页 -->
+<section class="page" id="p-portable" hidden>
+  <div class="brand" data-tauri-drag-region="deep">
+    <img src="logo.svg" alt="">
+    <div><h1 id="t-title" tabindex="-1">便携版工具</h1><p id="t-dir"></p></div>
+  </div>
+  <div class="main">
+    <div class="scopes portable-actions">
+      <button type="button" class="scope" id="t-shortcuts"><b>创建快捷方式</b><small>添加到当前用户的桌面和开始菜单</small></button>
+      <button type="button" class="scope" id="t-uninstall"><b>卸载便携版</b><small>查看要移除的内容，默认保留数据</small></button>
+    </div>
+  </div>
+  <div class="foot"><button type="button" class="btn ghost" id="t-close">关闭</button></div>
 </section>
 
 <!-- 卸载 -->
 <section class="page" id="p-uninstall" hidden>
   <div class="brand" data-tauri-drag-region="deep">
     <img src="logo.svg" alt="">
-    <div><h1>卸载闪电全能下载</h1><p id="u-dir"></p></div>
+    <div><h1 id="u-title" tabindex="-1">卸载闪电全能下载</h1><p id="u-dir"></p></div>
   </div>
   <div class="main">
-    <div class="note" style="margin:0;color:var(--text)">将删除程序文件、快捷方式和系统登记。已下载的文件不会被删除。</div>
-    <label class="check" id="u-data-row"><input type="checkbox" id="u-data">同时删除下载记录和设置</label>
+    <div class="note" id="u-summary" style="margin:0;color:var(--text)">将删除程序文件、快捷方式和系统登记。已下载的文件不会被删除。</div>
+    <label class="check" id="u-data-row"><input type="checkbox" id="u-data"><span id="u-data-label">同时删除下载记录和设置</span></label>
     <div class="note" id="u-note"></div>
   </div>
   <div class="foot">
@@ -254,9 +315,12 @@
     <div class="result-body">
     <h2 id="r-title"></h2>
     <p id="r-text"></p>
-    <p class="note" id="r-ext-update" hidden></p>
     <label class="check" id="r-open-row" hidden><input type="checkbox" id="r-open" checked>完成后打开闪电全能下载</label>
-    <label class="check" id="r-ext-row" hidden><input type="checkbox" id="r-ext"><span id="r-ext-label">安装浏览器扩展，接管浏览器里的下载</span></label>
+    <div class="ext-callout" id="r-ext-row" hidden>
+      <h3 id="r-ext-title">完整下载功能需要浏览器扩展</h3>
+      <p id="r-ext-update">网页上的闪电下载按钮和浏览器下载接管都需要扩展。</p>
+      <label class="check"><input type="checkbox" id="r-ext"><span id="r-ext-label">完成后继续安装扩展</span></label>
+    </div>
     </div>
   </div>
   <div class="foot" id="r-foot"></div>
@@ -266,24 +330,47 @@
 <section class="page" id="p-ext" hidden>
   <div class="brand" data-tauri-drag-region="deep">
     <img src="logo.svg" alt="">
-    <div><h1 id="e-title">安装浏览器扩展</h1><p id="e-sub">从本地文件夹添加扩展</p></div>
+    <div><h1 id="e-title" tabindex="-1">安装浏览器扩展</h1><p id="e-sub">请在常用浏览器中手动添加</p></div>
   </div>
   <div class="main">
-    <ol class="steps" id="e-steps">
-      <li>打开浏览器的扩展管理页</li>
-      <li>开启 <b>开发者模式</b></li>
-      <li>点 <b>加载解压缩的扩展</b>，选中下面这个文件夹</li>
+    <aside class="ext-callout" id="e-requirement" aria-labelledby="e-requirement-title">
+      <h2 id="e-requirement-title">要使用全部下载功能，请安装扩展</h2>
+      <p>网页上的闪电下载按钮和浏览器下载接管都需要扩展。暂不安装也可以在程序里手动添加链接。</p>
+    </aside>
+    <ol class="steps" role="list">
+      <li><span class="step-number" aria-hidden="true">1</span><div class="step-body">先打开常用浏览器的<b>扩展管理页</b>
+        <div class="ext-actions" id="e-browsers" role="group" aria-label="选择浏览器"></div>
+        <div class="ext-path ext-actions ext-address">
+          <input id="e-address" type="text" readonly spellcheck="false" aria-label="扩展管理页地址" aria-describedby="e-browser-note">
+          <button class="btn ghost" id="e-open" aria-live="polite" aria-describedby="e-browser-note" hidden>打开扩展页</button>
+          <button class="btn ghost" id="e-copy-address" aria-describedby="e-browser-note">复制地址</button>
+        </div>
+        <div class="note ext-feedback" id="e-browser-note" role="status"></div>
+      </div></li>
+      <li><span class="step-number" aria-hidden="true">2</span><div class="step-body" id="e-step-two"></div></li>
+      <li><span class="step-number" aria-hidden="true">3</span><div class="step-body"><span id="e-step-three"></span>
+        <div class="ext-dir" id="e-folder" hidden>
+          <div class="ext-path ext-actions">
+            <input type="text" id="e-dir" aria-label="扩展文件夹" readonly spellcheck="false" aria-describedby="e-folder-note">
+            <button class="btn ghost" id="e-copy">复制路径</button>
+            <button class="btn ghost" id="e-reveal">定位文件夹</button>
+          </div>
+          <div class="note ext-feedback" id="e-folder-note" role="status"></div>
+        </div>
+      </div></li>
+      <li id="e-step-pin"><span class="step-number" aria-hidden="true">4</span><div class="step-body">
+        <svg width="0" height="0" aria-hidden="true" style="position:absolute"><symbol id="i-ext" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7 5C7 2.79086 8.79086 1 11 1C13.2091 1 15 2.79086 15 5H20C20.5523 5 21 5.44772 21 6V10.1707C21 10.4953 20.8424 10.7997 20.5774 10.9872C20.3123 11.1746 19.9728 11.2217 19.6668 11.1135C19.4595 11.0403 19.2355 11 19 11C17.8954 11 17 11.8954 17 13C17 14.1046 17.8954 15 19 15C19.2355 15 19.4595 14.9597 19.6668 14.8865C19.9728 14.7783 20.3123 14.8254 20.5774 15.0128C20.8424 15.2003 21 15.5047 21 15.8293V20C21 20.5523 20.5523 21 20 21H4C3.44772 21 3 20.5523 3 20V6C3 5.44772 3.44772 5 4 5H7ZM11 3C9.89543 3 9 3.89543 9 5C9 5.23554 9.0403 5.45952 9.11355 5.66675C9.22172 5.97282 9.17461 6.31235 8.98718 6.57739C8.79974 6.84243 8.49532 7 8.17071 7H5V19H19V17C16.7909 17 15 15.2091 15 13C15 10.7909 16.7909 9 19 9V7H13.8293C13.5047 7 13.2003 6.84243 13.0128 6.57739C12.8254 6.31235 12.7783 5.97282 12.8865 5.66675C12.9597 5.45952 13 5.23555 13 5C13 3.89543 12.1046 3 11 3Z"/></symbol><symbol id="i-pin" viewBox="0 0 24 24"><path transform="rotate(42 12 12)" d="M8 4h8l-1 5 3 4v2H6v-2l3-4-1-5ZM12 15v6"/></symbol>
+  <symbol id="i-pin-next" viewBox="0 0 24 24"><path d="M4 12h15m-5-5 5 5-5 5"/></symbol></svg>
+        <span class="pin-guide-title"><b>固定</b>到扩展栏（推荐）</span>
+        <div class="pin-guide"><span>点击浏览器地址栏右侧<svg class="pin-guide-icon" role="img" aria-label="扩展图标"><title>扩展图标</title><use href="#i-ext"/></svg></span><svg class="pin-guide-icon" aria-hidden="true"><use href="#i-pin-next"/></svg><span>找到<img class="pin-guide-logo" src="logo.svg" alt="">闪电全能下载</span><svg class="pin-guide-icon" aria-hidden="true"><use href="#i-pin-next"/></svg><span>点击右侧<svg class="pin-guide-icon" role="img" aria-label="图钉"><title>图钉</title><use href="#i-pin"/></svg>固定</span></div>
+      </div></li>
     </ol>
-    <div class="ext-dir">
-      <input type="text" id="e-dir" readonly spellcheck="false">
-      <button class="btn ghost" id="e-reveal">打开文件夹</button>
-    </div>
-    <div class="note" id="e-note"></div>
+    <div class="note ext-feedback" id="e-note" role="status"></div>
   </div>
   <div class="foot" id="e-foot"></div>
 </section>
 
-<!-- 用户协议 / 隐私说明全文（内容在 legal.js，和 App 里「关于」共用一份） -->
+<!-- 用户协议 / 隐私说明全文（内容在 legal.js，和 App 里的关于共用一份） -->
 <div class="doc" id="doc" hidden>
   <div class="doc-head">
     <h2>用户协议与隐私说明</h2>
@@ -343,8 +430,9 @@ function fit(center = false) {
   if (!page) return;
   const height = Math.ceil(page.getBoundingClientRect().height);
   // Windows re-applies the window bounds on every fit, even at the same size.
-  if (fitRequest?.height === height && !center) return;
-  const request = { height, center };
+  const extensionGuide = page.id === "p-ext";
+  if (fitRequest?.height === height && fitRequest.extensionGuide === extensionGuide && !center) return;
+  const request = { height, center, extensionGuide };
   fitRequest = request;
   invoke("fit_window", request).catch(() => {
     if (fitRequest === request) fitRequest = null;
@@ -377,17 +465,27 @@ function result({ ok, title, text, buttons, openRow = false, extensionChanged = 
   $("r-ext-row").hidden = !needExt;
   $("r-ext").checked = needExt;
   const updatingExt = extensionChanged && !!extensionFrom;
-  $("r-ext-label").textContent = updatingExt ? "查看扩展升级步骤（需要重新加载）" : "安装浏览器扩展，接管浏览器里的下载";
-  const notice = $("r-ext-update");
-  notice.hidden = !openRow || !extensionChanged || !extensionTo;
-  notice.textContent = updatingExt
-    ? `浏览器扩展 ${extensionFrom} → ${extensionTo}。请在扩展管理页点「重新加载」，再刷新已打开的网页。`
-    : extensionTo ? `已包含浏览器扩展 ${extensionTo}。首次使用需要在浏览器中加载。` : "";
+  $("r-ext-title").textContent = updatingExt ? "浏览器扩展需要重新加载" : "完整下载功能需要浏览器扩展";
+  $("r-ext-label").textContent = updatingExt ? "继续查看扩展更新步骤" : "继续查看扩展安装步骤";
+  $("r-ext").dataset.nextLabel = updatingExt ? "下一步：更新扩展" : "下一步：安装扩展";
+  $("r-ext-update").textContent = updatingExt && extensionTo
+    ? `浏览器扩展 ${extensionFrom} → ${extensionTo}。请在扩展管理页点 重新加载，再刷新已打开的网页。`
+    : updatingExt ? "请在扩展管理页点 重新加载，再刷新已打开的网页。"
+    : "网页上的闪电下载按钮和浏览器下载接管都需要扩展。";
   const foot = $("r-foot");
   foot.innerHTML = "";
   buttons.forEach((b) => foot.appendChild(b));
+  updateResultNextButton();
   show("p-result");
 }
+function updateResultNextButton() {
+  if ($("r-ext-row").hidden || finishing) return;
+  const button = $("r-foot").lastElementChild;
+  const choice = $("r-ext");
+  button.classList.toggle("result-next", choice.checked);
+  button.textContent = choice.checked ? choice.dataset.nextLabel : "完成";
+}
+$("r-ext").addEventListener("change", updateResultNextButton);
 const quit = () => closing ??= invoke("close_app").catch(error => {
   closing = null;
   throw error;
@@ -406,33 +504,42 @@ async function confirmClose(dir, withData, noteEl) {
 
 // ---------- 安装 ----------
 async function goInstall(automatic = false) {
-  if (!info || working || !$("i-dir").value.trim()) return;
+  if (!info || working) return;
+  const path = $("i-dir");
+  const note = $("i-note");
+  if (!path.value.trim()) {
+    path.setAttribute("aria-invalid", "true");
+    path.focus();
+    note.classList.add("warn");
+    note.textContent = "请选择或输入安装位置，然后再点击安装。";
+    fit();
+    return;
+  }
+  const machine = upgradeMachine ?? $("i-machine").checked;
   working = true;
-  $("i-go").disabled = true;
-  $("close").disabled = true;
+  setInstallPending(true);
   try {
     // 升级固定原目录和范围；自动参数也不能绕过这一步。
-    const dir = info.installedVersion ? info.dir : await invoke("normalize_dir", { dir: $("i-dir").value });
-    $("i-dir").value = dir;
-    const machine = upgradeMachine ?? $("i-machine").checked;
-    if (!automatic && !(await confirmClose(dir, false, $("i-note")))) return;
+    const dir = info.installedVersion ? info.dir : await invoke("normalize_dir", { dir: path.value });
+    path.value = dir;
+    if (!automatic && !(await confirmClose(dir, false, note))) return;
     const opts = { dir, desktop: $("i-desktop").checked, machine };
-    $("i-note").classList.remove("warn");
-    $("i-note").textContent = "正在检查安装权限…";
+    note.classList.remove("warn");
+    note.textContent = "正在检查安装权限…";
     fit();
     if (await invoke("needs_admin", { machine })) {
-      $("i-note").textContent = info.installedVersion
+      note.textContent = info.installedVersion
         ? "更新原安装位置需要管理员确认；确认前不会关闭旧程序。"
         : "为所有用户安装需要管理员确认。";
       fit();
       try {
         await invoke("elevate_install", { opts });
       } catch (e) {
-        $("i-note").classList.add("warn");
-        $("i-note").textContent = String(e) === "cancelled"
+        note.classList.add("warn");
+        note.textContent = String(e) === "cancelled"
           ? (info.installedVersion
             ? "未获得管理员确认，更新未开始。更新原安装位置需要确认，原程序和下载记录保持不变。"
-            : "为所有用户安装需要管理员确认。也可以选「仅为我安装」，不需要确认。")
+            : "为所有用户安装需要管理员确认。也可以选 仅为我安装，不需要确认。")
           : "无法获取管理员权限：" + e;
         fit();
       }
@@ -440,14 +547,19 @@ async function goInstall(automatic = false) {
     }
     await runInstall(opts);
   } catch (e) {
-    $("i-note").classList.add("warn");
-    $("i-note").textContent = String(e);
+    note.classList.add("warn");
+    note.textContent = String(e);
     fit();
   } finally {
     working = false;
-    $("i-go").disabled = false;
-    $("close").disabled = false;
+    setInstallPending(false);
   }
+}
+function setInstallPending(pending) {
+  for (const id of ["i-go", "i-cancel", "i-pick", "i-desktop", "close"]) $(id).disabled = pending;
+  const locked = pending || !!info.installedVersion;
+  $("i-user").disabled = $("i-machine").disabled = locked;
+  $("i-dir").readOnly = locked;
 }
 
 async function runInstall({ dir, desktop, machine }) {
@@ -473,18 +585,66 @@ async function runInstall({ dir, desktop, machine }) {
         return;
       }
     }
+    // Bundled files can be unchanged even after the browser extension was removed.
+    const initiallyShowGuide = !info.installedVersion || installed.extensionChanged;
+    const extensionInfo = readExtInfo(dir);
+    const finishButton = btn("完成", "primary", () => completeInstall(exe, extensionInfo));
     result({
       ok: true,
       title: info.installedVersion ? "更新完成" : "安装完成",
-      text: "可以从开始菜单打开，也可以在系统设置的「应用」里卸载。",
+      text: "可以从开始菜单打开，也可以在系统设置的应用里卸载。",
       openRow: true,
       extensionChanged: installed.extensionChanged,
       extensionFrom: installed.extensionFrom,
       extensionTo: installed.extensionTo,
-      buttons: [btn("完成", "primary", () => completeInstall(installed, exe, extensionInfo))],
+      buttons: [finishButton],
     });
-    // 在完成页后台检查，扩展引导可以一次显示完整内容。
-    const extensionInfo = $("r-ext-row").hidden ? null : readExtInfo(dir);
+    if (!initiallyShowGuide) {
+      finishButton.disabled = true;
+      finishButton.textContent = "正在检查扩展…";
+    }
+    extensionInfo.then(data => {
+      if ($("p-result").hidden || closing) return;
+      const detected = data?.browsers?.filter(browser => browser.hasExtension).map(browser => browser.name) || [];
+      const alreadyAdded = detected.length > 0;
+      const old = data?.browsers?.filter(browser => browser.versionStatus === "older") || [];
+      const unverified = data?.browsers?.some(browser => ["unverified", "unavailable"].includes(browser.versionStatus));
+      if (!initiallyShowGuide) {
+        finishButton.disabled = false;
+        finishButton.textContent = "完成";
+        if ((alreadyAdded && !old.length && !unverified) || data?.browsers?.length === 0) return;
+        $("r-ext-row").hidden = false;
+        $("r-ext").checked = true;
+      }
+      if (!data) {
+        $("r-ext-title").textContent = "未能检查浏览器扩展";
+        $("r-ext-update").textContent = "可查看安装步骤，或稍后在设置中检查。";
+        $("r-ext").dataset.nextLabel = "下一步：查看扩展";
+        updateResultNextButton();
+        fit();
+        return;
+      }
+      if (!data.browsers?.length) return;
+      if (old.length || unverified) {
+        $("r-ext-title").textContent = old.length ? "检测到旧版浏览器扩展" : "未能核对扩展版本";
+        $("r-ext-update").textContent = old.length
+          ? old.map(browser => browser.name + (browser.versionLabel ? " " + browser.versionLabel : "")).join("、") + " 有新版可用。"
+          : "可打开扩展页核对版本。";
+        $("r-ext-label").textContent = old.length ? "查看扩展更新步骤" : "查看扩展管理步骤";
+        $("r-ext").dataset.nextLabel = old.length ? "下一步：更新扩展" : "下一步：查看扩展";
+        updateResultNextButton();
+        fit();
+        return;
+      }
+      $("r-ext-title").textContent = alreadyAdded ? "检测到已添加浏览器扩展" : "完整下载功能需要浏览器扩展";
+      $("r-ext-update").textContent = alreadyAdded
+        ? `${detected.join("、")} 已添加闪电扩展。可在扩展管理页重新加载，无需重复添加。`
+        : "网页上的闪电下载按钮和浏览器下载接管都需要扩展。";
+      $("r-ext-label").textContent = alreadyAdded ? "继续查看扩展管理步骤" : "继续查看扩展安装步骤";
+      $("r-ext").dataset.nextLabel = alreadyAdded ? "下一步：管理扩展" : "下一步：安装扩展";
+      updateResultNextButton();
+      fit();
+    });
   } catch (e) {
     result({
       ok: false,
@@ -495,11 +655,21 @@ async function runInstall({ dir, desktop, machine }) {
   }
 }
 
-function readExtInfo(dir) {
-  return invoke("ext_info", { dir }).catch(() => null);
+async function readExtInfo(dir) {
+  let timeout;
+  try {
+    return await Promise.race([
+      invoke("ext_info", { dir }),
+      new Promise(resolve => { timeout = setTimeout(resolve, 2000, null); }),
+    ]);
+  } catch (_) {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
-async function completeInstall(installed, exe, extensionInfo) {
+async function completeInstall(exe, extensionInfo) {
   if (working || finishing || closing) return;
   let shouldLaunch = $("r-open").checked;
   const finish = async (note, button) => {
@@ -531,15 +701,17 @@ async function completeInstall(installed, exe, extensionInfo) {
   if (!$("r-ext-row").hidden && $("r-ext").checked) {
     const button = $("r-foot").lastElementChild;
     finishing = true;
+    $("r-ext").disabled = true;
     button.disabled = true;
     button.textContent = "正在准备…";
     try {
       const data = await extensionInfo;
-      if (!closing) showExtGuide(!!installed.extensionFrom, finish, data);
+      if (!closing) showExtGuide(finish, data);
     } finally {
       finishing = false;
+      $("r-ext").disabled = false;
       button.disabled = false;
-      button.textContent = "完成";
+      updateResultNextButton();
     }
   } else {
     await finish($("r-text"), $("r-foot").lastElementChild);
@@ -547,63 +719,228 @@ async function completeInstall(installed, exe, extensionInfo) {
 }
 
 // ---------- 浏览器扩展 ----------
-function showExtGuide(updating, finish, extensionInfo) {
-  $("e-title").textContent = updating ? "更新浏览器扩展" : "安装浏览器扩展";
-  $("e-sub").textContent = updating ? "已添加的扩展无需删除重装。" : "首次添加扩展时使用下方文件夹。";
-  $("e-steps").innerHTML = updating
-    ? '<li>打开正在使用的浏览器的扩展管理页</li><li>找到「闪电全能下载」，选择 <b>重新加载</b></li><li><b>刷新已打开的网页</b>，即可使用新版</li>'
-    : '<li>打开正在使用的浏览器的扩展管理页</li><li>开启 <b>开发者模式</b></li><li>加载下方文件夹中的本地扩展</li>';
-  $("e-dir").value = extensionInfo?.dir ?? "";
-  $("e-reveal").disabled = !extensionInfo;
-  const foot = $("e-foot");
-  foot.innerHTML = "";
-  const note = $("e-note");
-  note.classList.remove("warn");
-  note.textContent = extensionInfo ? "" : "无法读取浏览器扩展信息，可以先点「完成」。";
-  const done = btn("完成", "primary", () => finish(note, done));
-  foot.appendChild(done);
-  const browsers = extensionInfo ? (extensionInfo.browsers.length ? extensionInfo.browsers : [["chrome", "Chrome", false], ["edge", "Edge", false]]) : [];
-  for (const [key, name, available] of browsers) {
-    const label = available ? `打开 ${name} 扩展页` : `复制 ${name} 地址`;
-    const button = btn(label, "ghost", async () => {
-      button.disabled = true;
-      if (available) button.textContent = "正在打开…";
-      const address = key === "edge" ? "edge://extensions/" : "chrome://extensions/";
-      try {
-        if (available && await invoke("open_ext_page", { browser: key }).catch(() => false)) {
-          note.textContent = `已交给 ${name} 打开扩展管理页。`;
-          return;
-        }
-        await navigator.clipboard.writeText(address);
-        note.textContent = `已复制地址，请在 ${name} 地址栏粘贴打开。`;
-      } catch (_) {
-        note.textContent = `请在 ${name} 地址栏打开 ${address}`;
-      } finally {
-        button.disabled = false;
-        button.textContent = label;
-        fit();
-      }
-    });
-    foot.insertBefore(button, done);
-  }
-  if (updating && extensionInfo) foot.insertBefore(btn("首次添加扩展", "ghost", () => showExtGuide(false, finish, extensionInfo)), done);
-  show("p-ext");
-  done.focus();
+const browserGuide = {
+  chrome: { name: "Chrome", address: "chrome://extensions/", developer: "开发者模式", position: "扩展页右上角", load: "加载未打包的扩展程序" },
+  edge: { name: "Edge", address: "edge://extensions/", developer: "开发人员模式", position: "扩展页左下角", load: "加载解压缩的扩展" },
+};
+let selectedBrowser;
+let guideToken = 0;
+function setExtNote(id, message, warn = false) {
+  $(id).classList.toggle("warn", warn);
+  $(id).textContent = message;
+  fit();
 }
-$("e-reveal").addEventListener("click", () => invoke("reveal_ext", { dir: $("e-dir").value }));
+function showExtGuide(finish, extensionInfo) {
+  const extensionDir = extensionInfo?.dir || "";
+  const reported = extensionInfo?.browsers?.filter(browser => Object.hasOwn(browserGuide, browser.key));
+  const browsers = reported?.length ? reported : Object.keys(browserGuide).map(key => ({ key, hasExtension: false }));
+  const browserActions = $("e-browsers");
+  browserActions.replaceChildren();
+  $("e-dir").value = extensionDir;
+  $("e-dir").title = extensionDir;
+  $("e-foot").replaceChildren();
+  const later = document.createElement("span");
+  later.className = "grow";
+  later.textContent = "可在 设置 → 浏览器扩展 管理扩展、查看安装指引。";
+  const note = $("e-note");
+  const done = btn("完成", "primary", () => finish(note, done));
+  $("e-foot").append(later, done);
+  for (const browser of browsers) {
+    const name = browserGuide[browser.key].name;
+    const state = browser.versionStatus === "older" ? " · 需更新" : browser.hasExtension ? " · 已添加" : "";
+    const button = btn(name + state, "ghost", () => selectExtBrowser(browser));
+    button.dataset.browser = browser.key;
+    browserActions.appendChild(button);
+  }
+  selectExtBrowser(browsers.find(browser => browser.versionStatus === "older") ?? browsers.find(browser => browser.hasExtension) ?? browsers[0]);
+  show("p-ext");
+  $("e-title").focus({ preventScroll: true });
+}
+function setExtOpenState(name, state) {
+  const button = $("e-open");
+  button.disabled = state === "opening";
+  button.classList.toggle("opened", state === "opened");
+  button.textContent = state === "opened" ? "已打开" + name + "扩展页"
+    : state === "opening" ? "正在打开…" : "打开 " + name + " 扩展页";
+  if (state === "opened") button.title = "再次打开 " + name + " 扩展页";
+  else button.removeAttribute("title");
+}
+function selectExtBrowser(browser) {
+  selectedBrowser = browser;
+  guideToken++;
+  const { name, address, developer, position, load } = browserGuide[browser.key];
+  const added = browser.hasExtension;
+  const old = browser.versionStatus === "older";
+  const replace = old && browser.replaceFolder;
+  for (const button of $("e-browsers").children) {
+    button.setAttribute("aria-pressed", String(button.dataset.browser === browser.key));
+  }
+  $("e-title").textContent = old ? "更新浏览器扩展" : added ? "管理浏览器扩展" : "安装浏览器扩展";
+  $("e-sub").textContent = old ? `${name} 的闪电扩展版本较旧`
+    : added ? `${name} 已添加闪电扩展，无需重复添加。` : `在 ${name} 中手动添加`;
+  $("e-requirement").hidden = added;
+  $("e-address").value = address;
+  $("e-open").hidden = !added;
+  setExtOpenState(name, "idle");
+  $("e-copy-address").textContent = `复制 ${name} 地址`;
+  const dir = $("e-dir").value;
+  const corner = position.replace("扩展页", "");
+  $("e-step-two").innerHTML = replace
+    ? "<b>移除</b>旧扩展，在" + corner + "开启 <b>" + developer + "</b>。"
+    : added
+      ? `找到 闪电全能下载，点 <b>重新加载</b>。<br><span id="e-reload-note">没看到 重新加载？先开${corner} <b>${developer}</b>。</span>`
+      : `在${position}开启 <b>${developer}</b>`;
+  $("e-step-three").innerHTML = added && !replace
+    ? "<b>刷新</b>已打开的网页"
+    : `点 <b>${load}</b>，${dir ? "选择下面的扩展文件夹" : "选择 设置 → 浏览器扩展 里显示的文件夹"}`;
+  $("e-folder").hidden = (added && !replace) || !dir;
+  setExtNote("e-note", !added && !dir ? "暂时无法读取扩展文件夹。可以先完成，再从程序设置安装。" : "", !added && !dir);
+  setExtNote("e-folder-note", "");
+  setExtNote("e-browser-note", added ? "" : `复制地址，再粘贴到 ${name} 地址栏打开。`);
+}
+$("e-open").addEventListener("click", async () => {
+  const browser = selectedBrowser;
+  if (!browser?.hasExtension || $("e-open").disabled) return;
+  const token = guideToken;
+  const name = browserGuide[browser.key].name;
+  setExtOpenState(name, "opening");
+  setExtNote("e-browser-note", "");
+  let opened = false;
+  try {
+    opened = (await invoke("open_ext_page", { browser: browser.key }).catch(() => false)) === true;
+    if (token !== guideToken) return;
+    if (!opened) await copyExtAddress(browser, token);
+  } finally {
+    if (token === guideToken) setExtOpenState(name, opened ? "opened" : "idle");
+  }
+});
+async function copyExtAddress(browser, token) {
+  if (!browser || token !== guideToken) return;
+  const { name } = browserGuide[browser.key];
+  const input = $("e-address");
+  setExtNote("e-browser-note", "正在复制…");
+  try {
+    // Automatic opening may have moved focus out of the WebView.
+    await invoke("copy_ext_address", { browser: browser.key });
+    if (token === guideToken) setExtNote("e-browser-note", `已复制。请粘贴到 ${name} 地址栏并按 Enter。`);
+  } catch (_) {
+    if (token !== guideToken) return;
+    input.focus();
+    input.select();
+    setExtNote("e-browser-note", `已选中地址。按 Ctrl+C，再粘贴到 ${name} 地址栏。`, true);
+  }
+}
+$("e-copy-address").addEventListener("click", () => copyExtAddress(selectedBrowser, guideToken));
+$("e-copy").addEventListener("click", async () => {
+  const path = $("e-dir");
+  if (!path.value) return;
+  const token = guideToken;
+  setExtNote("e-folder-note", "正在复制…");
+  try {
+    await navigator.clipboard.writeText(path.value);
+    if (token === guideToken) setExtNote("e-folder-note", "已复制扩展文件夹路径。可以粘贴到浏览器的文件夹选择窗口。");
+  } catch (_) {
+    if (token !== guideToken) return;
+    path.focus();
+    path.select();
+    setExtNote("e-folder-note", "无法自动复制，已选中路径。按 Ctrl+C 复制。", true);
+  }
+});
+$("e-reveal").addEventListener("click", async () => {
+  const dir = $("e-dir").value;
+  if (!dir) return;
+  const button = $("e-reveal");
+  const token = guideToken;
+  button.disabled = true;
+  button.textContent = "定位中…";
+  setExtNote("e-folder-note", "正在定位文件夹…");
+  try {
+    await invoke("reveal_ext", { dir });
+    if (token === guideToken) setExtNote("e-folder-note", "");
+  } catch (error) {
+    if (token === guideToken) {
+      const reason = typeof error === "string" ? error : "无法定位文件夹。";
+      setExtNote("e-folder-note", `${reason} 可点击 复制路径，再手动粘贴。`, true);
+    }
+  } finally {
+    button.textContent = "定位文件夹";
+    button.disabled = false;
+  }
+});
+
+// ---------- 便携版工具 ----------
+function showPortableTools() {
+  $("t-dir").textContent = info.dir;
+  $("t-dir").title = info.dir;
+  show("p-portable");
+  $("t-title").focus({ preventScroll: true });
+}
+
+async function createPortableShortcuts() {
+  if (working) return;
+  working = true;
+  $("close").disabled = true;
+  $("g-title").textContent = "正在创建快捷方式";
+  $("g-sub").textContent = info.dir;
+  setBar(0, "正在创建…");
+  show("p-progress");
+  const back = () => info.mode === "portable-tools" ? [btn("返回工具", "ghost", showPortableTools)] : [];
+  try {
+    await invoke("create_portable_shortcuts");
+    result({ ok: true, title: "快捷方式已就绪", text: "桌面和开始菜单中已有指向这份便携版的快捷方式。",
+      buttons: [...back(), btn("完成", "primary", quit)] });
+  } catch (error) {
+    result({ ok: false, title: "未能创建快捷方式", text: String(error),
+      buttons: [...back(), btn("关闭", "primary", quit)] });
+  }
+}
+
+function showUninstall() {
+  $("u-note").textContent = "";
+  $("u-data").checked = false;
+  show("p-uninstall");
+  $("u-title").focus({ preventScroll: true });
+}
 
 // ---------- 卸载 ----------
 async function goUninstall() {
+  if (working) return;
+  const portable = info.portable === true;
   const removeData = $("u-data").checked;
-  if (!(await confirmClose(info.dir, removeData, $("u-note")))) return;
+  if (!portable && !(await confirmClose(info.dir, removeData, $("u-note")))) return;
+  if (working) return;
   working = true;
   $("close").disabled = true;
-  $("g-title").textContent = "正在卸载闪电全能下载";
+  $("g-title").textContent = portable ? "正在准备卸载便携版" : "正在卸载闪电全能下载";
   $("g-sub").textContent = info.dir;
   setBar(0, "正在准备…");
   show("p-progress");
   try {
     const r = await invoke("uninstall", { removeData });
+    if (!r) {
+      working = false;
+      $("close").disabled = false;
+      show("p-uninstall");
+      return;
+    }
+    if (portable) {
+      result({
+        ok: true,
+        title: "最后一步：回收解压文件夹",
+        text: (removeData ? "共享的闪电用户数据已清除。" : "闪电的任务、设置和账号已保留。")
+          + "已移除本便携版的快捷方式。请检查解压文件夹，移走下载或其它个人文件，再将文件夹移入回收站。",
+        buttons: [btn("关闭", "ghost", quit), btn("定位解压文件夹", "primary", async () => {
+          try {
+            await invoke("reveal_portable_folder");
+            await quit();
+          } catch (e) {
+            $("r-text").textContent = `${e} 解压位置：${info.dir}`;
+            fit();
+          }
+        })],
+      });
+      return;
+    }
     const buttons = [btn("完成", "primary", quit)];
     if (r.left) buttons.unshift(btn("打开文件夹", "ghost", () => invoke("open_folder", { path: r.dir })));
     result({
@@ -623,17 +960,38 @@ async function goUninstall() {
 // ---------- 启动 ----------
 (async () => {
   info = await invoke("setup_info");
-  if (info.mode === "uninstall") {
+  const portableTools = info.mode === "portable-tools";
+  if (info.mode === "portable-shortcuts") {
+    await createPortableShortcuts();
+    return;
+  }
+  if (info.mode === "uninstall" || portableTools) {
     $("u-dir").textContent = info.dir;
+    $("u-data").checked = false;
+    if (info.portable) {
+      $("u-title").textContent = "卸载闪电全能下载便携版";
+      $("u-summary").textContent = "关闭这份便携版并移除快捷方式与启动登记；正在下载的任务会中断。";
+      $("u-data-label").textContent = "同时清除共享的闪电用户数据";
+    }
     $("u-data-row").hidden = !info.hasData;
     $("u-go").addEventListener("click", goUninstall);
-    $("u-cancel").addEventListener("click", quit);
+    $("u-cancel").textContent = portableTools ? "返回" : "取消";
+    $("u-cancel").addEventListener("click", portableTools ? showPortableTools : quit);
     $("u-data").addEventListener("change", () => {
       $("u-note").classList.remove("warn");
-      $("u-note").textContent = $("u-data").checked ? "下载历史、设置、封面和登录信息都会删除，不能恢复。已下载的文件不受影响。" : "";
+      $("u-note").textContent = !$("u-data").checked ? "" : info.portable
+        ? "安装版和其它便携副本也会失去当前 Windows 用户的任务记录、设置、账号和缓存。不能恢复；已下载的文件保留。"
+        : "下载历史、设置、封面和登录信息都会删除，不能恢复。已下载的文件不受影响。";
       fit();
     });
-    show("p-uninstall");
+    if (portableTools) {
+      $("t-shortcuts").addEventListener("click", createPortableShortcuts);
+      $("t-uninstall").addEventListener("click", showUninstall);
+      $("t-close").addEventListener("click", quit);
+      showPortableTools();
+    } else {
+      showUninstall();
+    }
     return;
   }
   const upgrade = !!info.installedVersion;
@@ -644,16 +1002,28 @@ async function goUninstall() {
   $("i-user").checked = !initialMachine;
   $("i-machine").disabled = upgrade;
   $("i-user").disabled = upgrade;
+  const updateScopeAction = () => {
+    if (upgrade) return;
+    $("i-go").textContent = $("i-machine").checked ? "为所有用户安装" : "开始安装";
+    $("i-dir").removeAttribute("aria-invalid");
+    $("i-note").classList.remove("warn");
+    $("i-note").textContent = `需要约 ${info.sizeMb} MB 空间。`;
+  };
   const pickScope = () => {
     if (upgrade) return;
     $("i-dir").value = $("i-machine").checked ? info.machineDir : info.userDir;
-    $("i-note").classList.remove("warn");
-    $("i-note").textContent = `需要约 ${info.sizeMb} MB 空间。`;
     delete $("i-note").dataset.confirmed;
+    updateScopeAction();
+    fit();
+  };
+  const clearInvalidDir = () => {
+    if (!$("i-dir").hasAttribute("aria-invalid") || !$("i-dir").value.trim()) return;
+    updateScopeAction();
     fit();
   };
   $("i-user").addEventListener("change", pickScope);
   $("i-machine").addEventListener("change", pickScope);
+  $("i-dir").addEventListener("input", clearInvalidDir);
   // 只有 NAS 才标注，写在版本号后面：0.1.5 NAS
   const verText = (v, ed) => (ed === "nas" ? `${v} NAS` : v);
   const newLabel = verText(info.version, info.edition);
@@ -670,10 +1040,10 @@ async function goUninstall() {
   // 更新就装在原位置：换位置会留下旧目录
   $("i-dir").readOnly = upgrade;
   $("i-pick").hidden = upgrade;
-  $("i-note").textContent = upgrade
-    ? (info.machine ? "原程序安装在系统目录，写入新版需要管理员确认。原安装范围、下载记录和设置会保留。" : "下载记录和设置会保留。")
-    : `需要约 ${info.sizeMb} MB 空间。`;
-  $("i-go").textContent = !upgrade ? "安装" : cmp === "downgrade" ? "降级安装" : cmp === "same" ? "重新安装" : "升级";
+  if (upgrade) {
+    $("i-note").textContent = info.machine ? "原程序安装在系统目录，写入新版需要管理员确认。原安装范围、下载记录和设置会保留。" : "下载记录和设置会保留。";
+    $("i-go").textContent = cmp === "downgrade" ? "降级安装" : cmp === "same" ? "重新安装" : "升级";
+  } else updateScopeAction();
   // 降级和换版别容易是拿错了安装包，要说清楚
   const warns = [];
   if (upgrade && cmp === "downgrade") warns.push(`这个安装包比已安装的版本旧。`);
@@ -687,7 +1057,10 @@ async function goUninstall() {
   $("i-pick").addEventListener("click", async () => {
     if (upgrade || working) return;
     const d = await invoke("pick_dir", { current: $("i-dir").value }).catch(() => null);
-    if (d) $("i-dir").value = d;
+    if (d && !working) {
+      $("i-dir").value = d;
+      clearInvalidDir();
+    }
   });
   show("p-install");
   // 外部自动启动与提权重启共用上面已经识别并绑定的升级流程。
@@ -707,10 +1080,6 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !working && e.target.tagName !== "BUTTON") {
     if (!$("p-install").hidden) goInstall();
     else if (!$("p-result").hidden) $("r-foot").lastElementChild?.click();
-    else if (!$("p-ext").hidden) {
-      e.preventDefault();
-      $("e-foot").lastElementChild?.click();
-    }
   }
 });
 document.addEventListener("contextmenu", (e) => {

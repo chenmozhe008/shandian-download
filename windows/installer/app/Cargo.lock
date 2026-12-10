@@ -2800,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "shandian-setup"
-version = "0.2.41"
+version = "0.2.52"
 dependencies = [
  "serde",
  "serde_json",

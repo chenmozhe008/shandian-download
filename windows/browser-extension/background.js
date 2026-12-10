@@ -16,8 +16,10 @@ async function ping() {
     const manifest=chrome.runtime.getManifest?.() || {};
     const canLink=typeof accountLinkSubmit==="function";
     await fetch(PING, { method: "POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({
-      extensionVersion:manifest.version || "", cloudAccountLink:canLink,
-      cloudAccountOfficial:canLink,
+      extensionVersion:manifest.version || "", extensionVersionName:manifest.version_name || "",
+      cloudAccountLink:canLink,
+      cloudAccountManual:canLink,
+      cloudAliResumeAuto:canLink,
       cloudResumeAccount:canLink && typeof startCloudRefreshInTab==="function",
       cloudAccountProviders:canLink && typeof CLOUD_ACCOUNT_LINK_SITES!=="undefined" ? CLOUD_ACCOUNT_LINK_SITES.map(site=>site.id) : [],
     }) });
@@ -300,6 +302,110 @@ async function submitHuggingFaceTree(page, selected) {
   });
 }
 
+const aigeiPreviewTabs = new Set();
+
+function aigeiFileStem(title, ext) {
+  const clean = title.replace(/[<>:"/\\|?*\u0000-\u001F]/g, " ").trim().replace(/[. ]+$/, "");
+  const suffix = "." + ext;
+  const stem = clean.toLowerCase().endsWith(suffix.toLowerCase()) ? clean.slice(0, -suffix.length) : clean;
+  return stem.slice(0, 80).replace(/[. ]+$/, "") || "爱给音效";
+}
+async function handoffAigeiPreview(message, sender) {
+  const tabId = sender.tab?.id;
+  const cardId = typeof message.cardId === "string" && message.cardId;
+  const err = error => ({ok:false,error});
+  if (sender.frameId !== 0 || tabId == null || !/^audioItemBox_[a-zA-Z0-9_-]{1,48}$/.test(cardId || "")) return err("试听入口不可用");
+  let page;
+  try { page = new URL(sender.url); } catch (_) { return err("试听入口不可用"); }
+  if (page.protocol !== "https:" || !/^(www\.)?aigei\.com$/i.test(page.hostname) || page.port || page.username || page.password) return err("试听入口不可用");
+  if (aigeiPreviewTabs.has(tabId)) return err("正在处理本页的单条试听");
+  aigeiPreviewTabs.add(tabId);
+  const owner = Symbol("aigei preview");
+  const target = sender.documentId ? {tabId,documentIds:[sender.documentId]} : {tabId,frameIds:[0]};
+  const inspect = start => chrome.scripting.executeScript({
+    target, world:"MAIN", func:playAigeiCard, args:[cardId,page.href,start]
+  }).then(([frame])=>frame?.result);
+  const cleanPage = new URL(page);
+  cleanPage.search = cleanPage.hash = "";
+  const matched = () => cachedAigeiItem(tabId,sender.documentId,cardId,cleanPage.href);
+  try {
+    // 仅用户点击时申请原有可选权限；不能等异步播放后再索要授权。
+    let audio = matched();
+    let title = audio?.trackTitle;
+    if (!audio) {
+      const consent = chrome.permissions.request({permissions:["webRequest"]}).catch(() => false);
+      retainNetworkPermission(owner);
+      await restoreCapture;
+      const granted = await consent;
+      audio = matched();
+      title = audio?.trackTitle;
+      if (!audio) {
+        if (!granted) return err("请允许试听侦测后再试");
+        attachCaptureListener();
+        if (!captureListenerAttached || !watchAigeiRequestStarts()) return err("浏览器未能启动试听侦测");
+        const seen = new Map();
+        singleAigeiCapture.set(tabId,{tabId,documentId:sender.documentId,origin:page.origin,starts:new Map(),record(item,requestAt){
+          const previous = seen.get(item.url);
+          if (!previous || requestAt > previous.requestAt) seen.set(item.url,{item,requestAt,seenAt:Date.now()});
+        }});
+        const played = await inspect(true);
+        if (played?.missing) return err("没找到本条的播放按钮");
+        if (played?.switched) return err("网页已切换，请重新选择");
+        title = played?.title;
+        if (played?.url) {
+          const direct=classifyCapturedMedia({method:"GET",statusCode:200,url:played.url});
+          if (publicPreviewItem(direct)) audio=direct;
+        }
+        const end = Date.now() + AIGEI_SINGLE_WAIT;
+        if (!audio && !played?.started) {
+          // 刚手动试听时，批量侦测可能已在收这条的响应，等它绑定到同一卡片即可。
+          while (!audio && captureState?.aigei && captureState.tabId === tabId &&
+                 captureState.pageURL === cleanPage.href && Date.now() < end) {
+            await new Promise(resolve=>setTimeout(resolve,45));
+            audio = matched();
+          }
+          if (!audio) return err("这条已在播放，请从扩展侦测结果下载");
+        }
+        while (!audio && Date.now() < end) {
+          await new Promise(resolve=>setTimeout(resolve,45));
+          const candidates=()=>[...seen.values()].filter(entry=>entry.requestAt>=played.startedAt-5);
+          const choices=candidates();
+          if (choices.length > 1) return err("同时抓到多条音频，请只播放这条后重试");
+          if (choices.length !== 1 || Date.now()-choices[0].seenAt < 130) continue;
+          const status = await inspect(false);
+          if (status?.switched || status?.missing) return err("网页已切换，请重新选择");
+          if (status?.active && candidates().length === 1) audio = choices[0].item;
+        }
+        if (!audio) return err("这条试听未返回可确认的音频");
+      }
+    }
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.pendingUrl || tab.url !== page.href) return err("网页已切换，请重新选择音效");
+    // 某些播放器重放只走浏览器缓存，不再发出可侦测的请求；只复用同一页面同一卡片已确认的结果。
+    rememberAigeiSingle(tabId,sender.documentId,cardId,cleanPage.href,audio,title);
+    const name = aigeiFileStem(title || audio.trackTitle || "爱给音效", audio.ext);
+    // 单条仍进普通单任务入口，不读 Cookie、不触发批量弹窗。
+    const response = await fetch(APP, {
+      method:"POST", headers:{"Content-Type":"application/json"}, signal:AbortSignal.timeout(4500),
+      body:JSON.stringify({url:audio.url, name:name + "." + audio.ext, page:cleanPage.href,
+        sizeBytes:knownFileBytes(audio.size), headers:{Referer:cleanPage.href}})
+    });
+    if (!response.ok || (await response.json())?.ok !== true) return err("已找到试听，请打开闪电全能下载后重试");
+    return {ok:true};
+  } catch (_) {
+    return err("试听侦测未完成，请刷新原网页后再试");
+  } finally {
+    const watched = singleAigeiCapture.delete(tabId);
+    aigeiPreviewTabs.delete(tabId);
+    if (watched) {
+      stopAigeiRequestStarts();
+      inspect("clear").catch(()=>{});
+    }
+    if (!captureState && !singleAigeiCapture.size) detachCaptureListener();
+    if (networkPermissionLeases.has(owner)) await releaseNetworkPermission(owner).catch(()=>{});
+  }
+}
+
 async function submitCapturedMedia(tabId, urls) {
   const tab = await chrome.tabs.get(tabId);
   const captured = await capturedForTab(tabId);
@@ -314,7 +420,8 @@ async function submitCapturedMedia(tabId, urls) {
   const names = new Set();
   const links = await Promise.all(chosen.map(async item => {
     const title = item.trackTitle || item.filename || (item.kind + " " + (items.indexOf(item) + 1));
-    const stem = title.replace(/[\\/:*?"<>|]/g, " ").trim().replace(/[. ]+$/, "").slice(0, 80) || item.kind;
+    const stem = /^(www\.)?aigei\.com$/i.test(page.hostname) ? aigeiFileStem(title, item.ext)
+      : title.replace(/[\\/:*?"<>|]/g, " ").trim().replace(/[. ]+$/, "").slice(0, 80) || item.kind;
     let name = stem + "." + item.ext;
     for (let number = 2; names.has(name.toLowerCase()); number++) name = stem + " (" + number + ")." + item.ext;
     names.add(name.toLowerCase());
@@ -344,6 +451,30 @@ const PICK_FROM_PAGE = /(^|\.)(douyin\.com|xiaohongshu\.com|xinpianchang\.com|we
 // 都会被当成文件下载：内核下回来一个 HTML，文件名就是文章 id，用户不知道那是什么（11-14 用户实测）。
 const VIDEO_PAGE_HOSTS = /(^|\.)(bilibili\.com|b23\.tv|youtube\.com|youtu\.be|douyin\.com|xiaohongshu\.com|xhslink\.com|kuaishou\.com|weibo\.com|weibo\.cn|ixigua\.com|vimeo\.com|x\.com|twitter\.com|xinpianchang\.com)$|^movie\.douban\.com$/;
 
+async function xPostVideo(tab) {
+  const page = new URL(tab.url);
+  if (!/(^|\.)(x\.com|twitter\.com)$/.test(page.hostname)) return null;
+  const id = /^\/[^/]+\/status\/(\d+)/.exec(page.pathname)?.[1];
+  if (!id) return null;
+  const [check] = await chrome.scripting.executeScript({
+    target:{tabId:tab.id},
+    args:[id],
+    func:(id) => {
+      const article = [...document.querySelectorAll('article')].find(row =>
+        [...row.querySelectorAll('a[href*="/status/"] time')].some(time =>
+          time.closest("article") === row && new URL(time.parentElement.href).pathname.endsWith("/status/" + id)));
+      if (!article) return null;
+      const video = [...article.querySelectorAll('video, [data-testid="videoPlayer"]')].some(el => el.closest('article') === article);
+      const author = article.querySelector('[data-testid="User-Name"] span')?.textContent?.trim() || "";
+      const summary = article.querySelector('[data-testid="tweetText"]')?.textContent?.replace(/\s+/g, " ").trim() || "";
+      return {video, title:[author, summary.slice(0,90)].filter(Boolean).join(" · ")};
+    }
+  }).catch(() => []);
+
+  return check?.result || null;
+}
+
+
 async function downloadVideoInTab(tab, requireVideo = false, quality = "") {
   // 视频号预览页直接在后台解析，无需用户复制分享链接或切换页面。
   const sph = wechatShareOf(tab.url);
@@ -354,6 +485,11 @@ async function downloadVideoInTab(tab, requireVideo = false, quality = "") {
   }
   const page = new URL(tab.url);
   const pageHost = page.hostname;
+  if (/(^|\.)(x\.com|twitter\.com)$/.test(pageHost)) {
+    const post = await xPostVideo(tab);
+    if (!post?.video) return null;
+    return sendToApp(page.origin + page.pathname, tab.url, post.title || undefined, tab.id);
+  }
   const knownSite = VIDEO_PAGE_HOSTS.test(pageHost) || ShSources.socialVideo(page);
   // requireVideo：用户明确要页面里的视频，不交页面地址。已知视频站也没必要先去页面里翻 <video>（那只是 CDN 的一段）
   if (!requireVideo && knownSite && !PICK_FROM_PAGE.test(pageHost)) {
@@ -1194,8 +1330,47 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   return true;
 });
 
+const INSTALLER_EXTENSIONS = "http://127.0.0.1:16748/installer-extensions";
+async function openInstallerExtensions(nonce, sender) {
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab
+      || sender.url?.split("#")[0] !== INSTALLER_EXTENSIONS || !/^[a-f0-9]{32}$/.test(nonce || "")) return {ok:false};
+  const report = async (kind, data) => {
+    const response = await fetch(INSTALLER_EXTENSIONS + "/" + kind, {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({token:nonce,...data})
+    });
+    return response.ok && (await response.json()).ok === true;
+  };
+  if (!(await report("claim"))) return {ok:false};
+  const edge = navigator.userAgent.includes("Edg/") || navigator.userAgentData?.brands?.some(x => x.brand === "Microsoft Edge");
+  const page = edge ? "edge://extensions/" : "chrome://extensions/";
+  const windowId = sender.tab.windowId;
+  const isManagementTab = url => url === page || url?.startsWith(page + "?") || url?.startsWith(page + "#");
+  let opened = false;
+  try {
+    const existing = (await chrome.tabs.query({windowId})).find(tab => isManagementTab(tab.url));
+    const target = existing ? await chrome.tabs.update(existing.id, {active:true}) : await chrome.tabs.create({url:page, active:true, windowId});
+    // A tab ID alone isn't proof: wait for the browser to commit the actual URL.
+    for (let attempt=0; attempt<16; attempt++) {
+      const tab = await chrome.tabs.get(target.id);
+      if (tab.active && isManagementTab(tab.url)) {
+        opened = true;
+        chrome.windows.update(windowId, {focused:true}).catch(()=>{});
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 125));
+    }
+  } catch (_) { /* The browser can deny navigation or close the tab during opening. */ }
+  const acknowledged = await report("result", {opened});
+  if (opened && acknowledged) chrome.tabs.remove(sender.tab.id).catch(()=>{});
+  return {ok:opened && acknowledged};
+}
+
 // 弹出面板发来的请求
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  if (msg.type === "openInstallerExtensions") {
+    openInstallerExtensions(msg.nonce, _sender).then(reply, () => reply({ok:false}));
+    return true;
+  }
   if (msg.type === "autoChannel") {
     // Only our loopback landing page may use this bridge; the App nonce remains single-use.
     if (!_sender.tab || _sender.id !== chrome.runtime.id || _sender.url?.split("#")[0] !== "http://127.0.0.1:6800/channel-open") {
@@ -1227,7 +1402,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
       share = `https://weixin.qq.com/sph/${id}`;
       const preview = `https://channels.weixin.qq.com/finder-preview/pages/sph?id=${id}`;
       extensionBatchRequest("wechat-auto", {token:msg.autoToken,share}).then(claim => claim?.ok
-        ? downloadChannel({..._sender.tab,url:preview})
+        ? downloadChannel({..._sender.tab,url:preview}, false, true)
         : {ok:false,error:"自动解析请求已过期，请重新复制视频号链接"}).then(result => {
           reply(result);
           if (result?.ok) chrome.tabs.remove(_sender.tab.id).catch(()=>{});
@@ -1269,7 +1444,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   }
 
   if (msg.type === "downloadPage" && msg.autoChannel && _sender.tab) {
-    extensionBatchRequest("wechat-auto",{token:msg.autoToken,share:wechatShareOf(_sender.tab.url)}).then(claim=>claim?.ok ? downloadChannel(_sender.tab) : {ok:false,error:"自动解析请求已过期，请点击闪电下载"}).then(reply).catch(()=>reply({ok:false,error:"自动解析失败，请点击扩展重试"}));
+    extensionBatchRequest("wechat-auto",{token:msg.autoToken,share:wechatShareOf(_sender.tab.url)}).then(claim=>claim?.ok ? downloadChannel(_sender.tab, false, true) : {ok:false,error:"自动解析请求已过期，请点击闪电下载"}).then(reply).catch(()=>reply({ok:false,error:"自动解析失败，请点击扩展重试"}));
     return true;
   }
   if (msg.type === "downloadPage") {
@@ -1321,6 +1496,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   }
   if (msg.type === "captureStatus") {
     capturedForTab(msg.tabId).then(reply).catch(() => reply({ active: false, items: [] }));
+    return true;
+  }
+  if (msg.type === "downloadAigeiPreview") {
+    handoffAigeiPreview(msg, _sender).then(reply, () => reply({ok:false, error:"试听入口暂时不可用"}));
     return true;
   }
   if (msg.type === "aigeiPlayback") {
@@ -1547,21 +1726,30 @@ importScripts("baidu.js");
 // 夸克 / UC 网盘直接下载
 importScripts("quark.js");
 importScripts("ali.js");
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (message?.type !== "xPostVideo" || sender.tab || sender.url !== `chrome-extension://${chrome.runtime.id}/popup.html`) return;
+  chrome.tabs.get(message.tabId).then(xPostVideo).then(reply, () => reply(null));
+  return true;
+});
+
+
 importScripts("cloud-sites.js", "extra-cloud.js");
 importScripts("cloud-account-link.js");
-// Report account-link support immediately after an unpacked-extension reload.
-ping();
 importScripts("linkswift-settings.js");
 importScripts("wechat.js");
 
 importScripts("cloud-refresh.js");
+// Report support only after every advertised handler is available.
+ping();
 
 // Cold startup may restore the first tab before declarative scripts are registered.
 // Reuse the same bridge script once the worker is ready; its isolated-world guard prevents duplicates.
 function reconnectChannelPage(tab) {
   try {
     const page = new URL(tab.url || "");
-    if (page.origin !== "http://127.0.0.1:6800" || page.pathname !== "/channel-open" || !page.hash.includes("wechat-auto=")) return;
+    if (page.origin !== "http://127.0.0.1:6800" || page.pathname !== "/channel-open") return;
+    const params = new URLSearchParams(page.hash.slice(1));
+    if (!params.has("wechat-auto")) return;
     chrome.scripting.executeScript({target:{tabId:tab.id},files:["channel-open.js"]}).catch(()=>{});
   } catch (_) {}
 }

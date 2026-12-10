@@ -19,10 +19,16 @@ mod commands;
 mod cloud_resume;
 #[path = "../../shared/cloud.rs"]
 mod cloud;
+mod cloud_share;
+mod cloud_share_login;
+mod alipan_share;
 mod app_log;
 mod cache;
 #[path = "../../shared/browser_support.rs"]
 mod browser_support;
+mod extension_health;
+#[path = "../../shared/shell_reveal.rs"]
+mod shell_reveal;
 mod dialog;
 mod engine;
 mod float;
@@ -43,11 +49,17 @@ mod thunder;
 mod proxy;
 mod settings;
 mod subtitle_ai;
+mod subtitle_cpu;
+mod subtitle_jobs;
+mod review_details;
+mod subtitle_transcribe;
 mod shell;
 mod sources;
 mod theme;
 mod polish;
 mod thumbs;
+mod local_subtitle_files;
+mod local_subtitle_recycle;
 mod tools;
 mod trash;
 mod tray;
@@ -111,12 +123,19 @@ pub fn mark(what: &str) {
     app_log::record("app", &line);
 }
 
+fn shows_on_app_page_load(label: &str) -> bool {
+    label == "main" || label.starts_with("dialog-")
+}
+
 /// 前端首帧画完后回报一次（毫秒）：顺手把窗口亮出来。
 /// 之前是等 WebView2 的 PageLoad Finished 才 show，那个事件偶尔会拖到 3 秒开外
 /// （子资源、WebView2 进程冷启动），用户看到的就是「点了图标半天不出窗口」。
 /// 前端自己说了首帧已画完，这时候 show 既不闪白也不用等别人。
 #[tauri::command]
 fn ui_ready(window: tauri::WebviewWindow, ui_ms: u64) {
+    if !shows_on_app_page_load(window.label()) {
+        return;
+    }
     let Some(t0) = STARTED_AT.get() else {
         let _ = window.show();
         return;
@@ -236,6 +255,10 @@ fn main() {
         // 这是 Windows 下载工具的通行做法，也是 Mac 版的行为（关窗口 LPS 还在跑）。
         // WebView2 什么时候真的开始/结束加载页面：这是「窗口早就在了但一直白着」的分界
         .on_page_load(|w, payload| {
+            // 后台检查登录状态的窗口和通知卡片各自控制何时显示。
+            if !shows_on_app_page_load(w.label()) {
+                return;
+            }
             match payload.event() {
                 tauri::webview::PageLoadEvent::Started => mark("页面开始加载"),
                 tauri::webview::PageLoadEvent::Finished => {
@@ -248,8 +271,8 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // 新建框、确认框是真关，不收进托盘
-                if window.label().starts_with("dialog-") {
+                // 只有主窗口关闭时收进托盘，登录窗口关闭时结束本次登录。
+                if window.label() != "main" {
                     return;
                 }
                 api.prevent_close();
@@ -316,9 +339,8 @@ fn main() {
             mark("窗口建好（WebView2 环境就绪）");
             // 文件拖进窗口没反应的根源：Tauri v2 默认接管了 WebView 的原生拖放
             // （dragDropEnabled），页面里的 HTML5 dragover/drop 不会触发，路径只能在
-            // Rust 侧从 Tauri 的拖放事件里拿。Drop 的每个路径发一条 ext-add 给主窗口，
-            // 前端走和粘贴/浏览器扩展同一条流程（确认框或直接投任务），别在这边直接
-            // 调 add_link_full。多个文件就发多条事件。
+            // Rust 侧从 Tauri 的拖放事件里拿。音视频批量交给主窗口按当前页面处理，
+            // 其他路径保持 ext-add 流程。
             {
                 let win = main_window.clone();
                 main_window.on_window_event(move |event| {
@@ -336,8 +358,18 @@ fn main() {
                     if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
                         event
                     {
+                        let mut media = Vec::new();
+                        let mut folders = Vec::new();
                         for path in paths {
                             let url = path.to_string_lossy().into_owned();
+                            if path.is_dir() {
+                                folders.push(url);
+                                continue;
+                            }
+                            if subtitle_transcribe::local_media(path) {
+                                media.push(url);
+                                continue;
+                            }
                             // LinkKind::of 判断认不认识：.torrent 本地路径（文件存在才算）、
                             // 磁力、ed2k、直链文本都认识。认识的发 ext-add 走前端全套流程；
                             // 不认识的（.txt/.jpg 之类）也发一条，前端会弹「这个链接不认识」，
@@ -351,6 +383,8 @@ fn main() {
                                 serde_json::json!({ "url": url, "headers": [], "name": "" }),
                             );
                         }
+                        if !media.is_empty() { let _ = win.emit("subtitle-media-drop", media); }
+                        if !folders.is_empty() { let _ = win.emit("subtitle-folder-drop", folders); }
                     }
                 });
             }
@@ -461,6 +495,8 @@ fn main() {
             engine::multi_task_info,
             engine::multi_refresh_links,
             engine::baidu_http_renew,
+            engine::resume_alipan_multi,
+            engine::resume_quark_multi,
             engine::multi_refresh_prepare,
             engine::task_select_files,
             thunder::thunder_to_local,
@@ -475,10 +511,32 @@ fn main() {
             engine::play_url,
             engine::verify_task,
             engine::probe_video,
+            engine::probe_youtube_subtitles,
             engine::probe_collection,
             engine::polish_task,
+            engine::pick_subtitle_video,
+            engine::generate_local_subtitle,
+            engine::local_subtitle_review_details,
+            engine::retry_local_subtitle_review,
+            engine::edit_local_subtitle_review,
+            engine::discard_local_subtitle_review,
+            subtitle_jobs::prepare_local_subtitle_run,
+            subtitle_jobs::cancel_local_subtitle_run,
+            engine::local_subtitle_capacity,
+            engine::detect_local_subtitle_language,
+            engine::detect_task_subtitle_language,
+            local_subtitle_files::local_subtitle_sources,
+            local_subtitle_files::local_subtitle_group_artwork,
+            local_subtitle_recycle::local_subtitle_open_source,
+            local_subtitle_recycle::local_subtitle_open_folder,
+            local_subtitle_recycle::local_subtitle_recycle,
+            engine::local_subtitle_cover,
+            engine::scan_local_subtitle_folders,
+            engine::style_local_subtitle,
             engine::polish_restore,
             engine::subtitle_look,
+            engine::export_subtitled_video,
+            engine::export_local_subtitled_video,
             engine::subtitle_fetch,
             engine::system_fonts,
             theme::pick_screen_color,
@@ -486,8 +544,11 @@ fn main() {
             engine::ollama_models,
             subtitle_ai::subtitle_ai_settings,
             subtitle_ai::save_subtitle_ai,
+            subtitle_ai::select_subtitle_ai,
             subtitle_ai::subtitle_ai_status,
             subtitle_ai::test_subtitle_ai,
+            subtitle_transcribe::whisper_ready,
+            subtitle_transcribe::install_whisper,
             subtitle_ai::subtitle_ai_models,
             engine::set_queue_order,
             engine::is_dev_build,
@@ -504,6 +565,9 @@ fn main() {
             engine::item_reveal,
             engine::item_path,
             engine::open_url,
+            cloud_share::preview_cloud_share,
+            cloud_share::cloud_share_space,
+            cloud_share::download_cloud_share,
             engine::purge_missing,
             trash::trash_list,
             trash::trash_delete,
@@ -513,6 +577,9 @@ fn main() {
             trash::trash_thumb,
             update::update_check,
             update::update_install,
+            update::update_history,
+            update::update_notes,
+            update::update_notes_seen,
             commands::reveal_path,
             commands::quit_app,
             commands::open_logs_dir,
@@ -524,9 +591,12 @@ fn main() {
             cache::clear_cache,
             engine::bt_files,
             commands::get_settings,
+            commands::portable_tools_available,
+            commands::open_portable_tool,
             commands::clipboard_read_text,
             commands::clipboard_write_text,
             gateway::extension_status,
+            gateway::extension_browser_status,
             gateway::rpc_info,
             mcp::mcp_config,
             gateway::extension_dir,
@@ -537,6 +607,7 @@ fn main() {
             wechat::wechat_confirm,
             wechat::wechat_cancel,
             wechat::wechat_open_preview,
+            wechat::wechat_prompt_on_top,
             float::float_pending,
             float::float_action,
             float::float_close,
@@ -575,6 +646,7 @@ fn main() {
             cloud::cloud_device_result,
             cloud::cloud_device_cancel,
             cloud::cloud_account_link,
+            cloud::cloud_account_browser_action,
             cloud::cloud_resume_account_link,
             cloud::cloud_account_remove,
             cloud::cloud_accounts,
@@ -602,5 +674,7 @@ fn main() {
         .expect("启动失败");
     // build() 返回时窗口（含 WebView2 环境）已经建好，run() 里才跑 setup
     mark("builder.build 完成（窗口与 WebView2 已就绪）");
-    app.run(|_app, _event| {});
+    app.run(|_app, event| {
+        if matches!(event, tauri::RunEvent::Exit) { subtitle_jobs::stop_all(); }
+    });
 }
