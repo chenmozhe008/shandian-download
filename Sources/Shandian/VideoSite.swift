@@ -214,21 +214,35 @@ enum MediaRuntime {
     private static func installFFmpeg() async -> Bool {
         let fm = FileManager.default
         try? fm.createDirectory(at: binDir, withIntermediateDirectories: true)
-        let okMain = await downloadGunzip(
+        let ffmpegDest = binDir.appendingPathComponent("ffmpeg")
+        let ffprobeDest = binDir.appendingPathComponent("ffprobe")
+        let okMain = await downloadGunzipWithMirrors(
             from: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-\(archSuffix).gz",
-            to: binDir.appendingPathComponent("ffmpeg")
+            to: ffmpegDest,
+            verifyArgs: ["-version"]
         )
-        _ = await downloadGunzip(
+        let okProbe = await downloadGunzipWithMirrors(
             from: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-\(archSuffix).gz",
-            to: binDir.appendingPathComponent("ffprobe")
+            to: ffprobeDest,
+            verifyArgs: ["-version"]
         )
-        return okMain && ffmpegPath != nil
+        return okMain && okProbe && ffmpegPath != nil && ffprobePath != nil
     }
 
     private static func installDeno() async -> Bool {
         let fm = FileManager.default
         try? fm.createDirectory(at: binDir, withIntermediateDirectories: true)
-        guard let url = URL(string: "https://github.com/denoland/deno/releases/latest/download/deno-\(denoTriple).zip") else { return false }
+        let raw = "https://github.com/denoland/deno/releases/latest/download/deno-\(denoTriple).zip"
+        for candidate in candidateDownloadURLs(for: raw) {
+            if await downloadAndExtractDeno(from: candidate) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func downloadAndExtractDeno(from url: URL) async -> Bool {
+        let fm = FileManager.default
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 120
@@ -249,15 +263,36 @@ enum MediaRuntime {
         let extracted = staging.appendingPathComponent("deno")
         guard unzip.terminationStatus == 0, fm.fileExists(atPath: extracted.path) else { return false }
         try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: extracted.path)
+        guard prepareAndVerifyBinary(at: extracted, args: ["--version"]) else { return false }
         let target = binDir.appendingPathComponent("deno")
         if fm.fileExists(atPath: target.path) { _ = try? fm.replaceItemAt(target, withItemAt: extracted) }
         else { try? fm.moveItem(at: extracted, to: target) }
         return fm.isExecutableFile(atPath: target.path)
     }
 
-    private static func downloadGunzip(from raw: String, to destination: URL) async -> Bool {
+    /// 官方地址优先，失败时自动回退到项目内置的 GitHub 公开镜像站
+    private static func candidateDownloadURLs(for raw: String) -> [URL] {
+        var list: [URL] = []
+        if let direct = URL(string: raw) { list.append(direct) }
+        for mirror in GitHubMirror.githubMirrors.prefix(4) {
+            if let proxied = URL(string: "\(mirror)/\(raw)") {
+                list.append(proxied)
+            }
+        }
+        return list
+    }
+
+    private static func downloadGunzipWithMirrors(from raw: String, to destination: URL, verifyArgs: [String]) async -> Bool {
+        for candidate in candidateDownloadURLs(for: raw) {
+            if await downloadGunzip(from: candidate, to: destination, verifyArgs: verifyArgs) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func downloadGunzip(from url: URL, to destination: URL, verifyArgs: [String]) async -> Bool {
         let fm = FileManager.default
-        guard let url = URL(string: raw) else { return false }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 120
@@ -284,9 +319,44 @@ enum MediaRuntime {
             return false
         }
         try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmp.path)
+        guard prepareAndVerifyBinary(at: tmp, args: verifyArgs) else { return false }
         if fm.fileExists(atPath: destination.path) { _ = try? fm.replaceItemAt(destination, withItemAt: tmp) }
         else { try? fm.moveItem(at: tmp, to: destination) }
         return fm.isExecutableFile(atPath: destination.path)
+    }
+
+    /// 清除隔离属性并实测可执行文件能否正常启动；Apple Silicon 若因签名被拒则自动 ad-hoc 签名后复测
+    private static func prepareAndVerifyBinary(at url: URL, args: [String]) -> Bool {
+        let strip = Process()
+        strip.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+        strip.arguments = ["-dr", "com.apple.quarantine", url.path]
+        strip.standardOutput = FileHandle.nullDevice
+        strip.standardError = FileHandle.nullDevice
+        try? strip.run()
+        strip.waitUntilExit()
+
+        if runVersionCheck(at: url, args: args) { return true }
+
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", url.path]
+        sign.standardOutput = FileHandle.nullDevice
+        sign.standardError = FileHandle.nullDevice
+        try? sign.run()
+        sign.waitUntilExit()
+
+        return runVersionCheck(at: url, args: args)
+    }
+
+    private static func runVersionCheck(at url: URL, args: [String]) -> Bool {
+        let p = Process()
+        p.executableURL = url
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
     }
 }
 

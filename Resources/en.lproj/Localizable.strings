@@ -871,3 +871,31 @@
 "操作演示" = "Interactive Demo";
 "演示 1 · 安装扩展" = "Demo 1 · Install Extension";
 "演示 2 · 固定到工具栏" = "Demo 2 · Pin to Toolbar";
+
+/* Settings Tabs & Subtitles UX */
+"基础字幕处理" = "Basic Subtitle Cleanup";
+"AI 字幕翻译与校对" = "AI Subtitle Translation & Proofreading";
+"无字幕视频语音转写（本地 Whisper，可选）" = "Speech-to-Text for Videos Without Subtitles (Local Whisper, Optional)";
+"未启用" = "Disabled";
+"已就绪 · %@ (%@)" = "Ready · %@ (%@)";
+"待填写 API 密钥" = "API Key Required";
+"待完善配置" = "Setup Incomplete";
+"开启后可在下载视频时选择 AI 翻译或校对字幕。支持本机 Ollama（完全免费离线）以及 DeepSeek、通义千问、Kimi、OpenAI 等云端模型。" = "Enable to translate or proofread subtitles when downloading videos. Supports free offline local Ollama as well as DeepSeek, Qwen, Kimi, OpenAI, and other cloud APIs.";
+"有可下载的字幕轨时，可为本次任务选择只下原字幕或 AI 翻译。字幕默认不勾选，可按需使用。" = "When subtitle tracks are available, choose original subtitles or AI translation per task. Subtitles are unchecked by default.";
+"服务商" = "Provider";
+"本机 Ollama 免费离线运行，无需 API 密钥" = "Local Ollama runs free and offline with no API key required";
+"安装指引" = "Setup Guide";
+"收起指引" = "Hide Guide";
+"下载安装并打开 Ollama（免费本地 AI 工具）" = "Download, install, and launch Ollama (free local AI tool)";
+"下载 Ollama" = "Download Ollama";
+"打开 Mac 的「终端」应用，粘贴并回车运行下面命令，下载免费翻译模型：" = "Open the Terminal app on your Mac, paste and run the command below to download the free translation model:";
+"已复制" = "Copied";
+"复制命令" = "Copy Command";
+"例如 qwen2.5:3b" = "e.g. qwen2.5:3b";
+"点「测试连接」会自动读取本机 Ollama 已安装的模型并更新上方下拉框。" = "Click \"Test Connection\" to auto-detect models installed in your local Ollama and update the dropdown above.";
+"仅当视频本身没有字幕轨时，用于在本机把原声转写为字幕（完全离线，可选配置）。若只需翻译平台已有字幕，无需下载语音模型。" = "Only used to transcribe audio locally when a video has no subtitle tracks (fully offline, optional). Not needed if you only translate existing platform subtitles.";
+"加速统计" = "Acceleration Stats";
+"累计已通过迅雷或云盘自动救回 %d 条停滞任务" = "Automatically rescued %d stalled tasks via Thunder or cloud drive";
+"去配置 →" = "Configure →";
+"打开后，新建任务直接从上次存的文件夹开始，不用每次去挑。磁力/种子、视频网站、其他文件各记一份。关掉则每次回到上面设置的默认位置。" = "When enabled, new tasks start in the last used folder (tracked separately for torrents, videos, and other files). Turn off to always use the default folders above.";
+"云盘" = "Cloud Drive";

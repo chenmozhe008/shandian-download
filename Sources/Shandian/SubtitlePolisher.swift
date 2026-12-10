@@ -99,7 +99,7 @@ struct SubtitlePolishConfig: Codable, Equatable, Sendable {
             case .openai: ["gpt-5.5-mini", "gpt-5.5"]
             case .gemini: ["gemini-3-flash", "gemini-3-pro"]
             case .anthropic: ["claude-haiku-5-5", "claude-sonnet-5-5"]
-            case .ollama: ["qwen2.5:7b", "qwen2.5:14b"]
+            case .ollama: ["qwen2.5:3b", "qwen2.5:7b", "qwen2.5:14b"]
             case .custom: []
             }
         }
@@ -164,6 +164,7 @@ struct SubtitlePolishConfig: Codable, Equatable, Sendable {
     }
 
     private static let key = "subtitlePolishConfig"
+    static let didChangeNotification = Notification.Name("SubtitlePolishConfigDidChange")
 
     static var current: SubtitlePolishConfig {
         get {
@@ -176,6 +177,7 @@ struct SubtitlePolishConfig: Codable, Equatable, Sendable {
         set {
             if let data = try? JSONEncoder().encode(newValue) {
                 UserDefaults.standard.set(data, forKey: key)
+                NotificationCenter.default.post(name: didChangeNotification, object: nil)
             }
         }
     }
