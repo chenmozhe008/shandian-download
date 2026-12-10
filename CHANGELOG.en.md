@@ -1,5 +1,32 @@
 # What's New
 
+## 0.22.81 · 2026-12-10（开发版）
+
+- Rebuilt the bundled download engine with the latest supported runtime release, including upstream TLS and URL parsing security fixes.
+- Hardened automatic media component installation with mirror fallback, executable verification, and automatic quarantine/signature handling to prevent silent failures.
+- Finalized placeholder thumbnails in the task list with a deep tinted cover layout featuring a corner emblem, short label, and subtle watermark to match real video covers.
+
+## 0.22.80 · 2026-12-10（开发版）
+
+- Refined placeholder thumbnails and Trash icons with a clean warm-neutral card base and centered vivid app-style icon badges, removing redundant Chinese source badges and faded opacity for a crisper native macOS look.
+
+## 0.22.79 · 2026-12-10（开发版）
+
+- Redesigned placeholder thumbnails in task lists and Trash with soft tinted cards tailored for both Light and Dark Mode, giving Baidu Netdisk, Alibaba Cloud Drive, Quark Drive, installers, media, and general files crisp colors instead of flat grey blocks.
+- Removed the dark question-mark folder badge overlaid on moved files in favor of a subtle dim effect, while preserving cloud-drive and multi-file folder icons even after files are moved.
+
+## 0.22.78 · 2026-12-10（开发版）
+
+- Polished the local Ollama setup card in Video Subtitles settings with plain two-step guidance, clearer Download and Copy buttons, no accidental link highlighting, and automatic collapse once connected.
+- Removed the legacy Tampermonkey cloud-drive script section from Browser Extension settings to avoid confusion with built-in cloud drive downloads.
+
+## 0.22.77 · 2026-12-10（开发版）
+
+- Moved video subtitles into its own dedicated Settings tab and merged save folder locations into the Downloads tab, keeping six balanced settings tabs.
+- Reorganized the Video Subtitles tab to place AI subtitle translation and proofreading at the top with a live readiness indicator, local Ollama setup guidance with one-click command copy and auto model detection, and moved optional local speech-to-text into its own section below.
+- Added a direct Configure button in the new video task panel to jump straight to Video Subtitles settings, with changes reflected immediately once configured.
+- Moved the rescued task counter to the bottom of the Acceleration tab with a clearer label explaining that it tracks cumulative automatically rescued tasks.
+
 ## 0.22.76 · 2026-12-10（开发版）
 
 - Fixed subtitle downloads on non-YouTube sites potentially failing when the video merger component is missing, keeping external subtitle files instead.

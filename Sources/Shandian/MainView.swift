@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct MainView: View {
     @ObservedObject var store: DownloadStore
     @State private var isFullScreen = false
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         // 系统原生分栏：侧栏玻璃、红绿灯位置、工具栏都由系统排，和访达一致
@@ -26,6 +27,9 @@ struct MainView: View {
                 .searchable(text: $store.search, placement: .toolbar, prompt: L("搜索"))
         }
         .tint(Theme.tint)
+        .onAppear {
+            SettingsNavigation.shared.opener = { openSettings() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { notification in
             if (notification.object as? NSWindow)?.identifier?.rawValue == "main" { isFullScreen = true }
         }
@@ -874,22 +878,35 @@ private struct EmptyState: View {
 
 // MARK: - 任务行
 
-/// 缩略图统一成三种样子：电影海报（模糊铺底 + 整张海报居中）、截帧或站点封面（铺满）、都没有时的标题卡
+/// 缩略图统一成三种样子：电影海报（模糊铺底 + 整张海报居中）、截帧或站点封面（铺满）、都没有时的清透柔彩卡片
 private struct Thumb: View {
     @ObservedObject var thumbs: Thumbnails
+    @Environment(\.colorScheme) private var colorScheme
     let item: Item
     var width: CGFloat = 112
 
     private struct VisualStyle {
-        let colors: [Color]
+        let topColor: Color
+        let bottomColor: Color
+        let glowColor: Color
         let symbol: String
-        let badge: String
+        let label: String
+    }
+
+    private var fileCountLabel: String? {
+        let source = item.title + " " + item.rawTitle
+        guard let range = source.range(of: #"\d+\s*个文件"#, options: .regularExpression) else { return nil }
+        return String(source[range]).replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
     }
 
     private var isFolder: Bool {
-        guard let target = item.file ?? (item.status == .done ? item.location : nil) else { return false }
-        var isDir: ObjCBool = false
-        return FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir) && isDir.boolValue
+        if let target = item.file ?? (item.status == .done ? item.location : nil) {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir), isDir.boolValue {
+                return true
+            }
+        }
+        return fileCountLabel != nil
     }
 
     private var fileExtension: String {
@@ -910,37 +927,145 @@ private struct Thumb: View {
     }
 
     private var visualStyle: VisualStyle {
-        if isFolder {
-            return VisualStyle(colors: [Color(red: 0.24, green: 0.56, blue: 0.94), Color(red: 0.16, green: 0.42, blue: 0.82)], symbol: "folder.fill", badge: L("文件夹"))
-        }
         let ext = fileExtension
-        let upper = ext.isEmpty ? "" : ext.uppercased()
+        let shortExt = (!ext.isEmpty && ext.count <= 4) ? ext.uppercased() : ""
+        let origin = item.origin
+
+        // 1. 明确的文件后缀优先（安装包、压缩包、音视频、文档、图片）
         if ["dmg", "pkg", "iso", "app", "msi", "exe"].contains(ext) {
-            return VisualStyle(colors: [Color(red: 0.36, green: 0.48, blue: 0.62), Color(red: 0.24, green: 0.34, blue: 0.47)], symbol: ext == "dmg" || ext == "iso" ? "opticaldiscdrive.fill" : "shippingbox.fill", badge: upper)
+            return VisualStyle(
+                topColor: Color(red: 0.23, green: 0.36, blue: 0.86),
+                bottomColor: Color(red: 0.11, green: 0.16, blue: 0.36),
+                glowColor: Color(red: 0.58, green: 0.70, blue: 1.0),
+                symbol: ext == "dmg" || ext == "iso" ? "opticaldiscdrive.fill" : "shippingbox.fill",
+                label: shortExt
+            )
         }
         if ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"].contains(ext) {
-            return VisualStyle(colors: [Color(red: 0.24, green: 0.56, blue: 0.60), Color(red: 0.16, green: 0.40, blue: 0.46)], symbol: "doc.zipper", badge: upper)
+            return VisualStyle(
+                topColor: Color(red: 0.05, green: 0.58, blue: 0.53),
+                bottomColor: Color(red: 0.07, green: 0.29, blue: 0.28),
+                glowColor: Color(red: 0.37, green: 0.92, blue: 0.83),
+                symbol: "doc.zipper",
+                label: shortExt
+            )
         }
         if ["mp3", "wav", "m4a", "flac", "aac", "ogg", "opus", "aiff"].contains(ext) {
-            return VisualStyle(colors: [Color(red: 0.78, green: 0.34, blue: 0.52), Color(red: 0.54, green: 0.24, blue: 0.56)], symbol: "waveform", badge: upper)
+            return VisualStyle(
+                topColor: Color(red: 0.75, green: 0.09, blue: 0.36),
+                bottomColor: Color(red: 0.35, green: 0.11, blue: 0.53),
+                glowColor: Color(red: 0.96, green: 0.45, blue: 0.71),
+                symbol: "waveform",
+                label: shortExt
+            )
         }
         if ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "md", "txt", "epub", "pages", "key", "numbers"].contains(ext) {
-            return VisualStyle(colors: [Color(red: 0.76, green: 0.34, blue: 0.30), Color(red: 0.56, green: 0.22, blue: 0.22)], symbol: "doc.text.fill", badge: upper)
+            return VisualStyle(
+                topColor: Color(red: 0.86, green: 0.15, blue: 0.15),
+                bottomColor: Color(red: 0.45, green: 0.09, blue: 0.09),
+                glowColor: Color(red: 0.99, green: 0.65, blue: 0.65),
+                symbol: "doc.text.fill",
+                label: shortExt
+            )
         }
         if ["jpg", "jpeg", "png", "webp", "heic", "gif", "bmp", "svg"].contains(ext) {
-            return VisualStyle(colors: [Color(red: 0.22, green: 0.64, blue: 0.54), Color(red: 0.14, green: 0.48, blue: 0.42)], symbol: "photo.fill", badge: upper)
+            return VisualStyle(
+                topColor: Color(red: 0.02, green: 0.59, blue: 0.41),
+                bottomColor: Color(red: 0.02, green: 0.31, blue: 0.23),
+                glowColor: Color(red: 0.43, green: 0.91, blue: 0.72),
+                symbol: "photo.fill",
+                label: shortExt
+            )
         }
-        if item.category == .movie || item.category == .video || FileSelection.videoExt.contains(ext) {
-            return VisualStyle(colors: [Theme.tint.opacity(0.90), Theme.tint.opacity(0.62)], symbol: "film.fill", badge: upper.isEmpty ? L("视频") : upper)
+        if FileSelection.videoExt.contains(ext) {
+            return VisualStyle(
+                topColor: Color(red: 0.85, green: 0.47, blue: 0.02),
+                bottomColor: Color(red: 0.49, green: 0.18, blue: 0.07),
+                glowColor: Color(red: 0.99, green: 0.73, blue: 0.45),
+                symbol: "play.rectangle.fill",
+                label: shortExt
+            )
         }
-        if ext == "torrent" || item.origin == "磁力" || item.origin == "种子文件" {
-            return VisualStyle(colors: [Color(red: 0.38, green: 0.46, blue: 0.74), Color(red: 0.26, green: 0.32, blue: 0.56)], symbol: "arrow.down.circle.fill", badge: upper.isEmpty ? "BT" : upper)
+
+        // 2. 网盘 / 云盘来源
+        if origin.contains("百度网盘") {
+            return VisualStyle(
+                topColor: Color(red: 0.12, green: 0.37, blue: 0.84),
+                bottomColor: Color(red: 0.06, green: 0.20, blue: 0.47),
+                glowColor: Color(red: 0.49, green: 0.73, blue: 1.0),
+                symbol: isFolder ? "folder.fill" : "icloud.fill",
+                label: fileCountLabel ?? (isFolder ? L("文件夹") : L("云盘"))
+            )
         }
-        return VisualStyle(colors: [Color(red: 0.44, green: 0.48, blue: 0.54), Color(red: 0.32, green: 0.36, blue: 0.42)], symbol: "doc.fill", badge: upper)
+        if origin.contains("阿里云盘") {
+            return VisualStyle(
+                topColor: Color(red: 0.31, green: 0.27, blue: 0.90),
+                bottomColor: Color(red: 0.15, green: 0.12, blue: 0.48),
+                glowColor: Color(red: 0.65, green: 0.63, blue: 1.0),
+                symbol: isFolder ? "folder.fill" : "icloud.fill",
+                label: fileCountLabel ?? (isFolder ? L("文件夹") : L("云盘"))
+            )
+        }
+        if origin.contains("夸克") {
+            return VisualStyle(
+                topColor: Color(red: 0.01, green: 0.52, blue: 0.78),
+                bottomColor: Color(red: 0.05, green: 0.29, blue: 0.43),
+                glowColor: Color(red: 0.49, green: 0.83, blue: 0.99),
+                symbol: isFolder ? "folder.fill" : "icloud.fill",
+                label: fileCountLabel ?? (isFolder ? L("文件夹") : L("云盘"))
+            )
+        }
+        if origin.contains("PikPak") || origin.contains("云盘") || origin.contains("网盘") {
+            return VisualStyle(
+                topColor: Color(red: 0.26, green: 0.22, blue: 0.79),
+                bottomColor: Color(red: 0.13, green: 0.11, blue: 0.42),
+                glowColor: Color(red: 0.65, green: 0.71, blue: 0.99),
+                symbol: isFolder ? "folder.fill" : "icloud.fill",
+                label: fileCountLabel ?? (origin.contains("PikPak") ? "PikPak" : L("云盘"))
+            )
+        }
+
+        // 3. 文件夹 / 视频 / BT / 暖琥珀深调兜底
+        if isFolder {
+            return VisualStyle(
+                topColor: Color(red: 0.12, green: 0.37, blue: 0.84),
+                bottomColor: Color(red: 0.06, green: 0.20, blue: 0.47),
+                glowColor: Color(red: 0.49, green: 0.73, blue: 1.0),
+                symbol: "folder.fill",
+                label: fileCountLabel ?? L("文件夹")
+            )
+        }
+        if item.category == .movie || item.category == .video {
+            return VisualStyle(
+                topColor: Color(red: 0.85, green: 0.47, blue: 0.02),
+                bottomColor: Color(red: 0.49, green: 0.18, blue: 0.07),
+                glowColor: Color(red: 0.99, green: 0.73, blue: 0.45),
+                symbol: "play.rectangle.fill",
+                label: shortExt.isEmpty ? L("视频") : shortExt
+            )
+        }
+        if ext == "torrent" || origin == "磁力" || origin == "种子文件" {
+            return VisualStyle(
+                topColor: Color(red: 0.23, green: 0.36, blue: 0.86),
+                bottomColor: Color(red: 0.11, green: 0.16, blue: 0.36),
+                glowColor: Color(red: 0.58, green: 0.70, blue: 1.0),
+                symbol: "arrow.down.circle.fill",
+                label: shortExt.isEmpty ? "BT" : shortExt
+            )
+        }
+        return VisualStyle(
+            topColor: Color(red: 0.71, green: 0.33, blue: 0.04),
+            bottomColor: Color(red: 0.42, green: 0.18, blue: 0.05),
+            glowColor: Color(red: 0.99, green: 0.73, blue: 0.45),
+            symbol: "doc.fill",
+            label: shortExt
+        )
     }
 
     var body: some View {
         let h = width * 9 / 16
+        let radius: CGFloat = width > 150 ? 10 : 8
+        let hasArtwork = thumbs.poster(for: item.id) != nil || (thumbs.image(for: item.id) ?? (item.isActive ? nil : localImage)) != nil
         ZStack {
             if let poster = thumbs.poster(for: item.id) {
                 Image(nsImage: poster).resizable().aspectRatio(contentMode: .fill).blur(radius: width / 10).opacity(0.85)
@@ -952,36 +1077,57 @@ private struct Thumb: View {
                 Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
             } else {
                 let style = visualStyle
-                LinearGradient(colors: style.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                // 方案 A：电影封面感深柔彩渐变 + 左上柔光
+                LinearGradient(
+                    colors: [style.topColor, style.bottomColor],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(
+                    colors: [style.glowColor.opacity(0.34), .clear],
+                    center: UnitPoint(x: 0.12, y: 0.10),
+                    startRadius: 0,
+                    endRadius: width * 0.68
+                )
+
+                // 右下大号裁切水印图标，营造封面景深
                 Image(systemName: style.symbol)
-                    .font(.system(size: max(18, width * 0.24), weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .offset(y: style.badge.isEmpty ? 0 : -4)
-                if !style.badge.isEmpty {
-                    Text(style.badge)
-                        .font(.system(size: max(9, width * 0.095), weight: .bold, design: .rounded))
+                    .font(.system(size: max(30, width * 0.44), weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.16))
+                    .rotationEffect(.degrees(-8))
+                    .offset(x: width * 0.28, y: h * 0.24)
+
+                // 左上清晰图标 + 左下精致短标签
+                VStack(alignment: .leading, spacing: 0) {
+                    Image(systemName: style.symbol)
+                        .font(.system(size: max(13, width * 0.145), weight: .semibold))
                         .foregroundStyle(.white.opacity(0.95))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.black.opacity(0.24)))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                        .padding(6)
+                        .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
+                    Spacer(minLength: 0)
+                    if !style.label.isEmpty {
+                        Text(style.label)
+                            .font(.system(size: max(9.5, width * 0.098), weight: .bold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .lineLimit(1)
+                            .shadow(color: .black.opacity(0.20), radius: 1.5, y: 1)
+                    }
                 }
-            }
-            if item.fileGone {
-                Image(systemName: "questionmark.folder.fill")
-                    .font(.system(size: max(10, width * 0.105), weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.95))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.black.opacity(0.50)))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(6)
+                .padding(max(8, width * 0.085))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .frame(width: width, height: h)
-        .clipShape(RoundedRectangle(cornerRadius: width > 150 ? 10 : 8, style: .continuous))
-        .shadow(color: .black.opacity(0.10), radius: 6, y: 3)
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(
+                    hasArtwork
+                        ? (colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08))
+                        : Color.white.opacity(0.14),
+                    lineWidth: 1
+                )
+        )
+        .shadow(color: .black.opacity(hasArtwork ? 0.10 : 0.08), radius: hasArtwork ? 6 : 4, y: hasArtwork ? 3 : 2)
     }
 }
 
@@ -1048,12 +1194,20 @@ struct TaskRow: View {
                                 .buttonStyle(.plain)
                                 .fixedSize()
                             }
-                        } else if m.contains("设置") || m.contains("组件") || m.contains("FFmpeg") || m.contains("科学上网") {
+                        } else if m.contains("设置") || m.contains("组件") || m.contains("FFmpeg") || m.contains("科学上网") || m.contains("字幕") {
                             SettingsLink {
                                 Text("打开设置")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(Theme.tint)
                             }
+                            .simultaneousGesture(TapGesture().onEnded {
+                                if m.contains("字幕") {
+                                    SettingsNavigation.shared.requestedTab = .subtitles
+                                } else if m.contains("组件") || m.contains("FFmpeg") {
+                                    SettingsNavigation.shared.requestedTab = .download
+                                }
+                                NSApp.activate(ignoringOtherApps: true)
+                            })
                             .buttonStyle(.plain)
                             .fixedSize()
                         }
@@ -1935,47 +2089,66 @@ private struct TrashFileIcon: View {
     let title: String
     let origin: String
 
-    private var appearance: (colors: [Color], symbol: String) {
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var appearance: (top: Color, bottom: Color, symbol: String) {
         let ext = (title as NSString).pathExtension.lowercased()
         if ["dmg", "pkg", "iso", "app", "msi", "exe"].contains(ext) {
-            return ([Color(red: 0.36, green: 0.48, blue: 0.62), Color(red: 0.24, green: 0.34, blue: 0.47)],
+            return (Color(red: 0.24, green: 0.58, blue: 0.98), Color(red: 0.14, green: 0.42, blue: 0.86),
                     ext == "dmg" || ext == "iso" ? "opticaldiscdrive.fill" : "shippingbox.fill")
         }
         if ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"].contains(ext) {
-            return ([Color(red: 0.24, green: 0.56, blue: 0.60), Color(red: 0.16, green: 0.40, blue: 0.46)], "doc.zipper")
+            return (Color(red: 0.14, green: 0.72, blue: 0.68), Color(red: 0.06, green: 0.54, blue: 0.54), "doc.zipper")
         }
         if ["mp3", "wav", "m4a", "flac", "aac", "ogg", "opus", "aiff"].contains(ext) {
-            return ([Color(red: 0.78, green: 0.34, blue: 0.52), Color(red: 0.54, green: 0.24, blue: 0.56)], "waveform")
+            return (Color(red: 0.92, green: 0.36, blue: 0.62), Color(red: 0.72, green: 0.22, blue: 0.50), "waveform")
         }
         if ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "md", "txt", "epub"].contains(ext) {
-            return ([Color(red: 0.76, green: 0.34, blue: 0.30), Color(red: 0.56, green: 0.22, blue: 0.22)], "doc.text.fill")
+            return (Color(red: 0.94, green: 0.38, blue: 0.32), Color(red: 0.78, green: 0.24, blue: 0.22), "doc.text.fill")
         }
         if ["jpg", "jpeg", "png", "webp", "heic", "gif", "bmp", "svg"].contains(ext) {
-            return ([Color(red: 0.22, green: 0.64, blue: 0.54), Color(red: 0.14, green: 0.48, blue: 0.42)], "photo.fill")
+            return (Color(red: 0.20, green: 0.76, blue: 0.56), Color(red: 0.10, green: 0.58, blue: 0.42), "photo.fill")
         }
         if FileSelection.videoExt.contains(ext) || ["B站", "YouTube", "抖音", "小红书", "视频号", "X"].contains(origin) {
-            return ([Theme.tint.opacity(0.92), Theme.tint.opacity(0.65)], "film.fill")
+            return (Color(red: 0.98, green: 0.64, blue: 0.16), Color(red: 0.90, green: 0.46, blue: 0.06), "film.fill")
+        }
+        if origin.contains("百度网盘") {
+            return (Color(red: 0.16, green: 0.60, blue: 1.00), Color(red: 0.06, green: 0.42, blue: 0.90), title.contains("个文件") ? "folder.fill" : "icloud.fill")
+        }
+        if origin.contains("阿里云盘") {
+            return (Color(red: 0.50, green: 0.42, blue: 1.00), Color(red: 0.34, green: 0.26, blue: 0.88), title.contains("个文件") ? "folder.fill" : "icloud.fill")
+        }
+        if origin.contains("夸克") {
+            return (Color(red: 0.12, green: 0.68, blue: 0.96), Color(red: 0.04, green: 0.50, blue: 0.82), title.contains("个文件") ? "folder.fill" : "icloud.fill")
         }
         if origin.contains("网盘") || origin.contains("云盘") {
-            return ([Color(red: 0.24, green: 0.54, blue: 0.90), Color(red: 0.16, green: 0.38, blue: 0.78)], "icloud.fill")
+            return (Color(red: 0.42, green: 0.50, blue: 0.98), Color(red: 0.28, green: 0.36, blue: 0.84), "icloud.fill")
         }
         if origin == "磁力" || origin == "种子文件" || origin == "迅雷" {
-            return ([Color(red: 0.38, green: 0.46, blue: 0.74), Color(red: 0.26, green: 0.32, blue: 0.56)], "arrow.down.circle.fill")
+            return (Color(red: 0.44, green: 0.52, blue: 0.96), Color(red: 0.30, green: 0.38, blue: 0.84), "arrow.down.circle.fill")
         }
-        return ([Color(red: 0.46, green: 0.50, blue: 0.56), Color(red: 0.34, green: 0.38, blue: 0.44)], "doc.fill")
+        return (Color(red: 0.98, green: 0.64, blue: 0.16), Color(red: 0.90, green: 0.46, blue: 0.06), "doc.fill")
     }
 
     var body: some View {
         let style = appearance
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(LinearGradient(colors: style.colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+            .fill(LinearGradient(colors: [style.top, style.bottom], startPoint: .topLeading, endPoint: .bottomTrailing))
             .frame(width: 36, height: 36)
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(colors: [.white.opacity(0.36), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1
+                    )
+            )
             .overlay {
                 Image(systemName: style.symbol)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.95))
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.14), radius: 1, y: 0.5)
             }
-            .shadow(color: .black.opacity(0.06), radius: 3, y: 1)
+            .shadow(color: style.bottom.opacity(colorScheme == .dark ? 0.35 : 0.22), radius: 4, y: 2)
     }
 }
 

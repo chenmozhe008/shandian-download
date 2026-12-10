@@ -120,7 +120,6 @@ struct BrowserSetupView: View {
     let token: String
     @State private var seen: [String: Date] = [:]
     @State private var copied = ""
-    @State private var showPan = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -235,24 +234,6 @@ struct BrowserSetupView: View {
             }
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.raised))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.line))
-            DisclosureGroup(isExpanded: $showPan) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("百度网盘等需要在网页里先取得直链。可另装篡改猴和 LinkSwift 脚本，把直链推送给闪电全能下载。")
-                        .font(.system(size: 12.5)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Button("篡改猴（Chrome）") { open("https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo", app: "Google Chrome") }
-                        Button("篡改猴（Edge）") { open("https://microsoftedge.microsoft.com/addons/detail/iikmkjmpaadaobahmlepeloendndfphd", app: "Microsoft Edge") }
-                        Button("LinkSwift 脚本") { NSWorkspace.shared.open(URL(string: "https://greasyfork.org/scripts/583582-linkswift")!) }
-                    }
-                    .controlSize(.small)
-                    Text(verbatim: String(localized: "LinkSwift 设置 → Aria2 RPC：地址 http://127.0.0.1，端口 \(String(Gateway.port))，路径 /jsonrpc，密钥填下面的 Token。"))
-                        .font(.system(size: 12.5)).foregroundStyle(Theme.text.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
-                    field(L("密钥 / Token"), token)
-                }
-                .padding(.top, 8)
-            } label: {
-                Text("网盘直链（可选）").font(.system(size: 14, weight: .semibold))
-            }
         }
         .padding(26)
         .frame(width: 708)

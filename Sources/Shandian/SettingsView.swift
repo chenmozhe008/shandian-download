@@ -67,12 +67,23 @@ final class SleepGuard {
     }
 }
 
-enum SettingsTab { case general, download, locations, acceleration, browser, ai }
+enum SettingsTab { case general, download, subtitles, acceleration, browser, ai }
 
 @MainActor
 final class SettingsNavigation: ObservableObject {
     static let shared = SettingsNavigation()
     @Published var requestedTab: SettingsTab?
+    var opener: (() -> Void)?
+
+    func open(_ tab: SettingsTab) {
+        requestedTab = tab
+        NSApp.activate(ignoringOtherApps: true)
+        if let opener {
+            opener()
+        } else if !NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
+            NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+        }
+    }
 }
 
 private struct ShandianPrimaryButtonStyle: ButtonStyle {
@@ -238,10 +249,14 @@ struct SettingsView: View {
             }
 
             Section("保存位置") {
+                dirRow(L("磁力、种子"), key: "dir.movie", current: Folders.movies)
+                dirRow(L("视频网站"), key: "dir.video", current: Folders.videos)
+                dirRow(L("其他文件"), key: "dir.other", current: Folders.others)
                 Toggle("记住上次的保存位置", isOn: $rememberDir)
-                Text("打开后，新建任务直接从上次存的文件夹开始，不用每次去挑。磁力/种子、视频网站、其他文件各记一份。关掉则每次回到设置里的默认位置。")
+                Text("打开后，新建任务直接从上次存的文件夹开始，不用每次去挑。磁力/种子、视频网站、其他文件各记一份。关掉则每次回到上面设置的默认位置。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            .id(dirsVersion)
 
             Section("定时下载") {
                 Toggle("只在指定时段下载", isOn: $scheduleOn)
@@ -305,32 +320,19 @@ struct SettingsView: View {
             } header: {
                 Text("视频解析与合并组件").font(.system(size: 13.5, weight: .semibold))
             }
-
-            SubtitleSettingsSection()
             }
             .formStyle(.grouped)
             .tabItem { Label("下载", systemImage: "arrow.down.circle") }
             .tag(SettingsTab.download)
 
-            Form {            Section("保存位置") {
-                dirRow(L("磁力、种子"), key: "dir.movie", current: Folders.movies)
-                dirRow(L("视频网站"), key: "dir.video", current: Folders.videos)
-                dirRow(L("其他文件"), key: "dir.other", current: Folders.others)
-            }
-            .id(dirsVersion)
-
+            Form {
+                SubtitleSettingsSection()
             }
             .formStyle(.grouped)
-            .tabItem { Label("保存位置", systemImage: "folder") }
-            .tag(SettingsTab.locations)
-
+            .tabItem { Label("视频字幕", systemImage: "captions.bubble") }
+            .tag(SettingsTab.subtitles)
 
             Form {
-            if rescuedCount > 0 {
-                Section {
-                    LabeledContent("已换路救回", value: String(localized: "\(rescuedCount) 条任务"))
-                }
-            }
 
             Section {
                 Text("复制带提取码的分享文案即可自动识别密码并解析下载；登录完全在官方网页或官方工具内完成，不保存账号密码。")
@@ -591,6 +593,20 @@ struct SettingsView: View {
             }
 
             ThunderSettingsSection()
+
+            if rescuedCount > 0 {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "bolt.shield.fill")
+                            .foregroundStyle(Theme.tint)
+                        Text(String(format: L("累计已通过迅雷或云盘自动救回 %d 条停滞任务"), rescuedCount))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.sub)
+                    }
+                } header: {
+                    Text("加速统计").font(.system(size: 13.5, weight: .semibold))
+                }
+            }
             }
             .formStyle(.grouped)
             .tabItem { Label("下载加速", systemImage: "bolt") }
@@ -767,6 +783,8 @@ struct SubtitleSettingsSection: View {
     @State private var manualModel = false
     @State private var testing = false
     @State private var testResult: (ok: Bool, message: String)?
+    @State private var copiedOllamaCmd = false
+    @State private var showOllamaGuide = false
     @State private var installingWhisper = false
     @State private var cliStatus: (ok: Bool, message: String)?
     @State private var hasWhisper = SubtitleTranscriber.whisperPath != nil
@@ -788,146 +806,48 @@ struct SubtitleSettingsSection: View {
         )
     }
 
+    private var aiStatusBadge: (text: String, ready: Bool) {
+        if !config.aiEnabled {
+            return (L("未启用"), false)
+        }
+        if config.isConfiguredForAI {
+            return (String(format: L("已就绪 · %@ (%@)"), config.provider.displayName, config.model), true)
+        }
+        if config.provider.needsAPIKey && !config.hasKeyForCurrentProvider {
+            return (L("待填写 API 密钥"), false)
+        }
+        return (L("待完善配置"), false)
+    }
+
     var body: some View {
-        Section("视频字幕") {
+        // 1. 基础字幕处理（零配置、离线）
+        Section {
             Toggle("清理自动字幕重叠与断句", isOn: $config.autoCleanStructure)
                 .onChange(of: config.autoCleanStructure) { SubtitlePolishConfig.current = config }
             Text("勾选下载字幕时自动建独立文件夹，清理滚动重复行并按标准语言代码命名（如 .en.srt / .zh-en.srt）；原字幕隐藏备份，可随时右键恢复。")
                 .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+        } header: {
+            Text("基础字幕处理").font(.system(size: 13.5, weight: .semibold))
+        }
 
+        // 2. AI 字幕翻译与校对（放在 Whisper 前面，打开即见）
+        Section {
             Toggle("在任务中提供 AI 字幕校对与翻译", isOn: $config.aiEnabled)
-                .onChange(of: config.aiEnabled) { SubtitlePolishConfig.current = config }
+                .onChange(of: config.aiEnabled) {
+                    SubtitlePolishConfig.current = config
+                    if config.aiEnabled && config.provider == .ollama && (config.fetchedModels[config.provider.rawValue] ?? []).isEmpty {
+                        runTest()
+                    }
+                }
 
-            if config.aiEnabled {
-                Text("有可下载的字幕轨时，可为本次任务选择下载原字幕或 AI 翻译。字幕默认不勾选。")
-                    .font(.caption).foregroundStyle(Theme.sub)
-                let currentModelExists = !transcriptionModel.isEmpty && FileManager.default.isReadableFile(atPath: transcriptionModel)
-                HStack {
-                    Text("本地语音转写模型")
-                    Spacer()
-                    Text(currentModelExists ? URL(fileURLWithPath: transcriptionModel).lastPathComponent : L("未选择"))
-                        .lineLimit(1).foregroundStyle(Theme.sub)
-                        .help(currentModelExists ? transcriptionModel : "")
-                    if currentModelExists {
-                        Button("在访达中显示") {
-                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: transcriptionModel)])
-                        }
-                    }
-                    Button("选择本地文件…") {
-                        let panel = NSOpenPanel()
-                        panel.canChooseDirectories = false
-                        panel.allowsMultipleSelection = false
-                        if panel.runModal() == .OK, let model = panel.url { transcriptionModel = model.path }
-                    }
-                }
-                HStack(spacing: 12) {
-                    statusPill("ffmpeg", ready: Thumbnails.ffmpeg != nil)
-                    statusPill("whisper-cli", ready: hasWhisper)
-                    statusPill(L("语音模型"), ready: currentModelExists)
-                    Spacer()
-                    if !hasWhisper && SubtitleTranscriber.brewPath != nil {
-                        Button(installingWhisper ? L("正在安装…") : L("一键安装 whisper-cli")) {
-                            installingWhisper = true
-                            cliStatus = nil
-                            Task {
-                                let res = await SubtitleTranscriber.installWhisperCLI()
-                                await MainActor.run {
-                                    installingWhisper = false
-                                    hasWhisper = SubtitleTranscriber.whisperPath != nil
-                                    cliStatus = res
-                                }
-                            }
-                        }
-                        .disabled(installingWhisper)
-                        .controlSize(.small)
-                    }
-                }
-                VStack(spacing: 0) {
-                    ForEach(Array(SubtitleTranscriber.PresetModel.presets.enumerated()), id: \.element.id) { index, preset in
-                        let localFile = SubtitleTranscriber.localURL(for: preset)
-                        let isActive = localFile != nil && localFile?.path == transcriptionModel
-                        let isDownloading = modelDownloader.activeModelID == preset.id
-                        let hasPartial = localFile == nil && SubtitleTranscriber.partialBytes(for: preset) > 0
-                        let canSelectRow = localFile != nil && !isActive && modelDownloader.activeModelID == nil
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(alignment: .center, spacing: 10) {
-                                Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 16))
-                                    .foregroundStyle(isActive ? Color.green : (localFile != nil ? Theme.sub : Theme.sub.opacity(0.35)))
-                                    .frame(width: 20)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text(L(preset.title))
-                                            .font(.system(size: 13.5, weight: .semibold))
-                                        if preset.recommended {
-                                            Text("推荐")
-                                                .font(.system(size: 11, weight: .medium))
-                                                .foregroundStyle(Theme.tint)
-                                                .padding(.horizontal, 6).padding(.vertical, 1.5)
-                                                .background(Capsule().fill(Theme.tint.opacity(0.14)))
-                                        }
-                                        Text("\(preset.sizeMB) MB")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(Theme.sub)
-                                    }
-                                    Text(L(preset.subtitle))
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Theme.sub)
-                                }
-                                Spacer()
-                                if isDownloading {
-                                    Text("\(Int(modelDownloader.progress * 100))%")
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .monospacedDigit()
-                                        .foregroundStyle(Theme.sub)
-                                    Button("暂停") { modelDownloader.cancel() }
-                                } else if isActive {
-                                    Text("当前使用")
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .foregroundStyle(Color.green)
-                                } else if localFile != nil {
-                                    Text("已下载")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Theme.sub)
-                                } else {
-                                    Button(hasPartial ? L("继续下载") : L("下载")) {
-                                        cliStatus = nil
-                                        modelDownloader.start(preset)
-                                    }
-                                    .disabled(modelDownloader.activeModelID != nil)
-                                }
-                            }
-                            if isDownloading {
-                                ProgressView(value: modelDownloader.progress)
-                                    .progressViewStyle(.linear)
-                                    .tint(Color.green)
-                            }
-                        }
-                        .padding(.horizontal, 12).padding(.vertical, 9)
-                        .background(isActive ? Color.green.opacity(0.06) : Color.clear)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            guard canSelectRow else { return }
-                            cliStatus = nil
-                            modelDownloader.start(preset)
-                        }
-                        if index < SubtitleTranscriber.PresetModel.presets.count - 1 {
-                            Divider().padding(.leading, 42)
-                        }
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.raised))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line))
-                if let st = cliStatus ?? modelDownloader.status {
-                    Text(st.message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(st.ok ? Color.green : Color.red)
-                } else {
-                    Text("已下载的模型点击整行即可切换；模型保存在应用支持目录，关闭窗口也会继续下载并支持断点续传。")
-                        .font(.system(size: 12)).foregroundStyle(Theme.sub)
-                }
-                Picker("服务", selection: $config.provider) {
+            if !config.aiEnabled {
+                Text("开启后可在下载视频时选择 AI 翻译或校对字幕。支持本机 Ollama（完全免费离线）以及 DeepSeek、通义千问、Kimi、OpenAI 等云端模型。")
+                    .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("有可下载的字幕轨时，可为本次任务选择只下原字幕或 AI 翻译。字幕默认不勾选，可按需使用。")
+                    .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+
+                Picker("服务商", selection: $config.provider) {
                     ForEach(SubtitlePolishConfig.Provider.allCases) { p in
                         Text(p.displayName).tag(p)
                     }
@@ -951,6 +871,89 @@ struct SubtitleSettingsSection: View {
                         manualModel = true
                     }
                     SubtitlePolishConfig.current = config
+                    if config.provider == .ollama && (config.fetchedModels[config.provider.rawValue] ?? []).isEmpty {
+                        runTest()
+                    }
+                }
+
+                if config.provider == .ollama {
+                    let ollamaReady = !(config.fetchedModels[config.provider.rawValue] ?? []).isEmpty || testResult?.ok == true
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: ollamaReady ? "checkmark.circle.fill" : "desktopcomputer")
+                                .foregroundStyle(ollamaReady ? Color(nsColor: .systemGreen) : Theme.tint)
+                            Text("本机 Ollama 免费离线运行，无需 API 密钥")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Theme.text)
+                            Spacer()
+                            Button(showOllamaGuide ? L("收起指引") : L("安装指引")) {
+                                withAnimation(.easeInOut(duration: 0.16)) { showOllamaGuide.toggle() }
+                            }
+                            .buttonStyle(ShandianSecondaryButtonStyle())
+                        }
+
+                        if showOllamaGuide {
+                            Divider()
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(alignment: .center, spacing: 10) {
+                                    Text("1")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 18, height: 18)
+                                        .background(Circle().fill(Theme.tint))
+                                    Text("下载安装并打开 Ollama（免费本地 AI 工具）")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.text.opacity(0.9))
+                                    Spacer()
+                                    Button("下载 Ollama") {
+                                        if let url = URL(string: "https://ollama.com") {
+                                            NSWorkspace.shared.open(url)
+                                        }
+                                    }
+                                    .buttonStyle(ShandianSecondaryButtonStyle())
+                                }
+
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(alignment: .center, spacing: 10) {
+                                        Text("2")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 18, height: 18)
+                                            .background(Circle().fill(Theme.tint))
+                                        Text("打开 Mac 的「终端」应用，粘贴并回车运行下面命令，下载免费翻译模型：")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Theme.text.opacity(0.9))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+
+                                    HStack(spacing: 8) {
+                                        Text(verbatim: "ollama pull qwen2.5:3b")
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .textSelection(.enabled)
+                                            .padding(.horizontal, 10).padding(.vertical, 6)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.line))
+
+                                        Button {
+                                            AppInfo.copy("ollama pull qwen2.5:3b")
+                                            copiedOllamaCmd = true
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copiedOllamaCmd = false }
+                                        } label: {
+                                            Label(copiedOllamaCmd ? L("已复制") : L("复制命令"), systemImage: copiedOllamaCmd ? "checkmark" : "doc.on.doc")
+                                        }
+                                        .buttonStyle(ShandianSecondaryButtonStyle())
+                                    }
+                                    .padding(.leading, 28)
+                                }
+                            }
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.tint.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.tint.opacity(0.18), lineWidth: 1))
                 }
 
                 if config.provider.needsBaseURLInput {
@@ -976,8 +979,11 @@ struct SubtitleSettingsSection: View {
                 }
 
                 if manualModel {
-                    TextField("模型名称", text: $config.model, prompt: Text("按服务商文档填写"))
-                        .onChange(of: config.model) { SubtitlePolishConfig.current = config }
+                    TextField("模型名称", text: $config.model, prompt: Text(config.provider == .ollama ? L("例如 qwen2.5:3b") : L("按服务商文档填写")))
+                        .onChange(of: config.model) {
+                            config.selectedModels[config.provider.rawValue] = config.model
+                            SubtitlePolishConfig.current = config
+                        }
                 }
 
                 Toggle("外语视频默认生成中外双语字幕（中文在上，原文在下）", isOn: $config.bilingual)
@@ -985,13 +991,16 @@ struct SubtitleSettingsSection: View {
 
                 HStack(spacing: 8) {
                     Button(testing ? L("正在测试…") : L("测试连接")) { runTest() }
+                        .buttonStyle(ShandianSecondaryButtonStyle())
                         .disabled(testing || (config.provider.needsAPIKey && keyInput.isEmpty && !config.hasKeyForCurrentProvider) || config.effectiveBaseURL.isEmpty)
                     Spacer()
                     if config.provider.needsAPIKey {
                         if !keyInput.isEmpty {
-                            Button("保存密钥") { saveKey() }.buttonStyle(.borderedProminent)
+                            Button("保存密钥") { saveKey() }
+                                .buttonStyle(ShandianPrimaryButtonStyle())
                         } else if config.hasKeyForCurrentProvider {
                             Button("删除密钥", role: .destructive) { deleteKey() }
+                                .buttonStyle(ShandianDangerButtonStyle())
                         }
                     }
                 }
@@ -999,12 +1008,175 @@ struct SubtitleSettingsSection: View {
                 if let testResult {
                     Text(testResult.message)
                         .font(.system(size: 12))
-                        .foregroundStyle(testResult.ok ? .green : .red)
+                        .foregroundStyle(testResult.ok ? Color(nsColor: .systemGreen) : Theme.failed)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Text("测试连接只读取服务商最新模型列表，不产生费用；连接成功后「模型」下拉框会自动更新为最新可用模型。")
+                Text(config.provider == .ollama
+                     ? L("点「测试连接」会自动读取本机 Ollama 已安装的模型并更新上方下拉框。")
+                     : L("测试连接只读取服务商最新模型列表，不产生费用；连接成功后「模型」下拉框会自动更新为最新可用模型。"))
                     .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
             }
+        } header: {
+            HStack {
+                Text("AI 字幕翻译与校对").font(.system(size: 13.5, weight: .semibold))
+                Spacer()
+                let badge = aiStatusBadge
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(badge.ready ? Color(nsColor: .systemGreen) : Theme.sub.opacity(0.45))
+                        .frame(width: 6, height: 6)
+                    Text(badge.text)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(badge.ready ? Color(nsColor: .systemGreen) : Theme.sub)
+                }
+            }
+        }
+        .onAppear {
+            config = SubtitlePolishConfig.current
+            let list = config.availableModels
+            manualModel = !config.model.isEmpty && !list.isEmpty && !list.contains(config.model)
+            hasWhisper = SubtitleTranscriber.whisperPath != nil
+            showOllamaGuide = (config.fetchedModels[SubtitlePolishConfig.Provider.ollama.rawValue] ?? []).isEmpty
+        }
+
+        // 3. 无字幕视频本地语音转写（与 AI 翻译解耦，可选进阶）
+        Section {
+            Text("仅当视频本身没有字幕轨时，用于在本机把原声转写为字幕（完全离线，可选配置）。若只需翻译平台已有字幕，无需下载语音模型。")
+                .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+
+            let currentModelExists = !transcriptionModel.isEmpty && FileManager.default.isReadableFile(atPath: transcriptionModel)
+            HStack {
+                Text("本地语音转写模型")
+                Spacer()
+                Text(currentModelExists ? URL(fileURLWithPath: transcriptionModel).lastPathComponent : L("未选择"))
+                    .lineLimit(1).foregroundStyle(Theme.sub)
+                    .help(currentModelExists ? transcriptionModel : "")
+                if currentModelExists {
+                    Button("在访达中显示") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: transcriptionModel)])
+                    }
+                    .buttonStyle(ShandianSecondaryButtonStyle())
+                }
+                Button("选择本地文件…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = false
+                    panel.allowsMultipleSelection = false
+                    if panel.runModal() == .OK, let model = panel.url { transcriptionModel = model.path }
+                }
+                .buttonStyle(ShandianSecondaryButtonStyle())
+            }
+            HStack(spacing: 12) {
+                statusPill("ffmpeg", ready: Thumbnails.ffmpeg != nil)
+                statusPill("whisper-cli", ready: hasWhisper)
+                statusPill(L("语音模型"), ready: currentModelExists)
+                Spacer()
+                if !hasWhisper && SubtitleTranscriber.brewPath != nil {
+                    Button(installingWhisper ? L("正在安装…") : L("一键安装 whisper-cli")) {
+                        installingWhisper = true
+                        cliStatus = nil
+                        Task {
+                            let res = await SubtitleTranscriber.installWhisperCLI()
+                            await MainActor.run {
+                                installingWhisper = false
+                                hasWhisper = SubtitleTranscriber.whisperPath != nil
+                                cliStatus = res
+                            }
+                        }
+                    }
+                    .buttonStyle(ShandianSecondaryButtonStyle())
+                    .disabled(installingWhisper)
+                }
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(SubtitleTranscriber.PresetModel.presets.enumerated()), id: \.element.id) { index, preset in
+                    let localFile = SubtitleTranscriber.localURL(for: preset)
+                    let isActive = localFile != nil && localFile?.path == transcriptionModel
+                    let isDownloading = modelDownloader.activeModelID == preset.id
+                    let hasPartial = localFile == nil && SubtitleTranscriber.partialBytes(for: preset) > 0
+                    let canSelectRow = localFile != nil && !isActive && modelDownloader.activeModelID == nil
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .center, spacing: 10) {
+                            Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 16))
+                                .foregroundStyle(isActive ? Color.green : (localFile != nil ? Theme.sub : Theme.sub.opacity(0.35)))
+                                .frame(width: 20)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(L(preset.title))
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                    if preset.recommended {
+                                        Text("推荐")
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(Theme.tint)
+                                            .padding(.horizontal, 6).padding(.vertical, 1.5)
+                                            .background(Capsule().fill(Theme.tint.opacity(0.14)))
+                                    }
+                                    Text("\(preset.sizeMB) MB")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.sub)
+                                }
+                                Text(L(preset.subtitle))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.sub)
+                            }
+                            Spacer()
+                            if isDownloading {
+                                Text("\(Int(modelDownloader.progress * 100))%")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.sub)
+                                Button("暂停") { modelDownloader.cancel() }
+                                    .buttonStyle(ShandianSecondaryButtonStyle())
+                            } else if isActive {
+                                Text("当前使用")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Color.green)
+                            } else if localFile != nil {
+                                Text("已下载")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.sub)
+                            } else {
+                                Button(hasPartial ? L("继续下载") : L("下载")) {
+                                    cliStatus = nil
+                                    modelDownloader.start(preset)
+                                }
+                                .buttonStyle(ShandianSecondaryButtonStyle())
+                                .disabled(modelDownloader.activeModelID != nil)
+                            }
+                        }
+                        if isDownloading {
+                            ProgressView(value: modelDownloader.progress)
+                                .progressViewStyle(.linear)
+                                .tint(Color.green)
+                        }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .background(isActive ? Color.green.opacity(0.06) : Color.clear)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard canSelectRow else { return }
+                        cliStatus = nil
+                        modelDownloader.start(preset)
+                    }
+                    if index < SubtitleTranscriber.PresetModel.presets.count - 1 {
+                        Divider().padding(.leading, 42)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.raised))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line))
+            if let st = cliStatus ?? modelDownloader.status {
+                Text(st.message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(st.ok ? Color.green : Color.red)
+            } else {
+                Text("已下载的模型点击整行即可切换；模型保存在应用支持目录，关闭窗口也会继续下载并支持断点续传。")
+                    .font(.system(size: 12)).foregroundStyle(Theme.sub)
+            }
+        } header: {
+            Text("无字幕视频语音转写（本地 Whisper，可选）").font(.system(size: 13.5, weight: .semibold))
         }
     }
 
@@ -1052,10 +1224,16 @@ struct SubtitleSettingsSection: View {
                 config.fetchedModels[requestedProvider.rawValue] = res.models
                 if !manualModel, !res.models.contains(config.model) {
                     config.model = res.models[0]
+                    config.selectedModels[requestedProvider.rawValue] = res.models[0]
+                } else if manualModel, res.models.contains(config.model) {
+                    manualModel = false
                 }
             }
             SubtitlePolishConfig.current = config
             testResult = (res.ok, res.message)
+            if requestedProvider == .ollama {
+                showOllamaGuide = !res.ok || res.models.isEmpty
+            }
         }
     }
 }

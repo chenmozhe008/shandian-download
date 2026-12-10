@@ -9,9 +9,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 B="/Volumes/Jack Feng/DevData/ShandianBuild"
 PROXY=http://127.0.0.1:7897
 mkdir -p "$B"
-if [ ! -x "$B/go/bin/go" ]; then
-  curl -sL -x $PROXY -o "$B/go.tgz" https://go.dev/dl/go1.24.11.darwin-arm64.tar.gz
-  echo "a9c90c786e75d5d1da0547de2d1199034df6a4b163af2fa91b9168c65f229c12  $B/go.tgz" | shasum -a 256 -c -
+GO_VERSION="go1.27.5"
+GO_SHA256="fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0"
+if [ ! -x "$B/go/bin/go" ] || [ "$("$B/go/bin/go" env GOVERSION 2>/dev/null || true)" != "$GO_VERSION" ]; then
+  [ -d "$B/go" ] && mv "$B/go" ~/.Trash/"go-old-$(date +%s)"
+  curl -sL -x $PROXY -o "$B/go.tgz" "https://go.dev/dl/${GO_VERSION}.darwin-arm64.tar.gz"
+  echo "${GO_SHA256}  $B/go.tgz" | shasum -a 256 -c -
   tar xzf "$B/go.tgz" -C "$B" && mv "$B/go.tgz" ~/.Trash/
 fi
 if [ ! -d "$B/gopeed-src" ]; then

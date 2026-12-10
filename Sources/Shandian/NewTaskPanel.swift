@@ -25,6 +25,11 @@ final class NewTaskPanels {
         panelLinks.removeAll()
     }
 
+    /// 打开设置窗口时降低确认框层级，避免浮动窗口遮挡设置页
+    func lowerPanelsForSettings() {
+        for p in panels { p.level = .normal }
+    }
+
     func present(links: [String], headers: [String: String], name: String?, store: DownloadStore, forceVideo: Bool = false, knownSize: Int64? = nil) {
         if let open = panels.first(where: { $0.isVisible && panelLinks[ObjectIdentifier($0)] == links }) {
             NSApp.activate(ignoringOtherApps: true)
@@ -81,7 +86,7 @@ final class NewTaskModel: ObservableObject {
     @Published var subtitleMode = SubtitleMode.original
     @Published var generateBilingual = false
     @Published private(set) var subtitleAvailability = SubtitleAvailability.checking
-    let subtitleConfig = SubtitlePolishConfig.current
+    @Published var subtitleConfig = SubtitlePolishConfig.current
 
     private let nameFromBrowser: String?
     private let defaultDir: URL
@@ -248,6 +253,9 @@ struct NewTaskView: View {
         .background(Theme.window)
         .tint(Theme.tint)
         .task { await model.checkSubtitleAvailability() }
+        .onReceive(NotificationCenter.default.publisher(for: SubtitlePolishConfig.didChangeNotification)) { _ in
+            model.subtitleConfig = SubtitlePolishConfig.current
+        }
     }
 
     private var heading: String {
@@ -376,8 +384,17 @@ struct NewTaskView: View {
                         .toggleStyle(.checkbox)
                         .disabled(!config.isConfiguredForAI || SubtitleTranscriber.configuredTools == nil)
                     if !config.isConfiguredForAI || SubtitleTranscriber.configuredTools == nil {
-                        Text("在设置中配置本地语音转写和 AI 字幕服务后可用。")
-                            .font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Text("在设置中配置本地语音转写和 AI 字幕服务后可用。")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Button("去配置 →") {
+                                NewTaskPanels.shared.lowerPanelsForSettings()
+                                SettingsNavigation.shared.open(.subtitles)
+                            }
+                            .buttonStyle(.plain)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.tint)
+                        }
                     } else if model.generateBilingual {
                         Text("中文原声会跳过。其他语言先在本机转写，再生成中英双语字幕。")
                             .font(.caption).foregroundStyle(.secondary)
@@ -401,6 +418,13 @@ struct NewTaskView: View {
                     } else if !config.isConfiguredForAI {
                         Text("可在设置中启用并配置 AI 字幕服务")
                             .foregroundStyle(Theme.sub).lineLimit(1)
+                        Button("去配置 →") {
+                            NewTaskPanels.shared.lowerPanelsForSettings()
+                            SettingsNavigation.shared.open(.subtitles)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.tint)
                     }
                 }
                 if model.subtitleMode.isAI && config.isConfiguredForAI {
