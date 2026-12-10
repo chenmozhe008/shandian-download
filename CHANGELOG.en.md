@@ -1,5 +1,10 @@
 # What's New
 
+## 0.22.76 · 2026-12-10（开发版）
+
+- Fixed subtitle downloads on non-YouTube sites potentially failing when the video merger component is missing, keeping external subtitle files instead.
+- Pre-fetches the missing video merger component quietly in the background after launch to reduce wait time on the first video site download.
+
 ## 0.22.75 · 2026-12-09
 
 - Preview Baidu Netdisk shares before downloading: check the link, list internal files and total size, warn early about expired links or wrong passcodes, show estimated remaining time for folder shares, and enable Reveal in Finder while downloading, with live speed and smoothed remaining time.
