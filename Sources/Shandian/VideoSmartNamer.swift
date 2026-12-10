@@ -91,11 +91,11 @@ enum VideoSmartNamer {
         let (author, body) = splitAuthorAndBody(rawTitle)
         let authorHint = author.map { "作者：\($0)\n" } ?? ""
         let systemPrompt = """
-        你是视频文件命名助手。把下面社交媒体视频的原始标题/正文，提炼成一个干净、易懂的文件名。
+        你是视频文件命名助手。把下面社交媒体视频的原始标题/正文，提炼成一个干净、易懂的中文文件名。
         规则：
         1. 格式严格为「核心内容 - 作者」（如果没有明确作者，只输出「核心内容」）；
-        2. 核心内容用简洁中文概括重点（10 到 22 个字），保留关键英文专有名词与版本号（如 Three.js、OpenAI、Astra 6.3 Max）；
-        3. 不要包含扩展名、引号、书名号、换行、斜杠、冒号或任何解释说明，只输出最终文件名一行。
+        2. 核心内容必须用简洁自然的中文概括重点（8 到 22 个字），专有名词与版本号保留英文（如 Wondy、Three.js、OpenAI），绝不要整句照搬英文或使用下划线连接单词；
+        3. 不要包含扩展名、引号、书名号、下划线、换行、斜杠、冒号或任何解释说明，只输出最终文件名一行。
         """
         let userContent = "\(authorHint)原始内容：\(String(body.prefix(320)))"
 
@@ -153,33 +153,70 @@ enum VideoSmartNamer {
         var value: String?
     }
 
-    /// 安全重命名下载完成的视频文件（如有同名文件自动追加 `(2)`、` (3)`，绝不覆盖已有文件）。
-    static func renameIfNeeded(video: URL, newStem: String) -> URL {
+    /// 安全重命名下载完成的视频文件（如有同名文件自动追加 `(2)`、`(3)`，绝不覆盖已有文件）。
+    /// 当视频位于 yt-dlp 创建的同名专属子目录（如带字幕视频）且提供了 `rootDir` 时，同步重命名外层专属文件夹及同前缀字幕文件，确保内外名称一致。
+    static func renameIfNeeded(video: URL, newStem: String, rootDir: URL? = nil) -> URL {
         let sanitized = sanitizeFilename(newStem)
         guard !sanitized.isEmpty else { return video }
         let fm = FileManager.default
         let dir = video.deletingLastPathComponent()
         let ext = video.pathExtension
         let currentStem = video.deletingPathExtension().lastPathComponent
-        if currentStem == sanitized { return video }
 
-        var target = dir.appendingPathComponent(ext.isEmpty ? sanitized : "\(sanitized).\(ext)")
-        var suffix = 2
-        while fm.fileExists(atPath: target.path), target.path != video.path {
-            let numbered = "\(sanitized) (\(suffix))"
-            target = dir.appendingPathComponent(ext.isEmpty ? numbered : "\(numbered).\(ext)")
-            suffix += 1
+        var currentVideo = video
+        if currentStem != sanitized {
+            var target = dir.appendingPathComponent(ext.isEmpty ? sanitized : "\(sanitized).\(ext)")
+            var suffix = 2
+            while fm.fileExists(atPath: target.path), target.path != video.path {
+                let numbered = "\(sanitized) (\(suffix))"
+                target = dir.appendingPathComponent(ext.isEmpty ? numbered : "\(numbered).\(ext)")
+                suffix += 1
+            }
+            let finalStem = target.deletingPathExtension().lastPathComponent
+            do {
+                try fm.moveItem(at: video, to: target)
+                currentVideo = target
+                // 同步重命名同目录下与原视频同前缀的外挂字幕文件
+                if let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                    for entry in entries where entry.standardizedFileURL != target.standardizedFileURL {
+                        let name = entry.lastPathComponent
+                        if name.hasPrefix(currentStem + ".") {
+                            let rest = String(name.dropFirst(currentStem.count))
+                            let dest = dir.appendingPathComponent(finalStem + rest)
+                            if !fm.fileExists(atPath: dest.path) {
+                                try? fm.moveItem(at: entry, to: dest)
+                            }
+                        }
+                    }
+                }
+            } catch {
+                return video
+            }
         }
-        do {
-            try fm.moveItem(at: video, to: target)
-            return target
-        } catch {
-            return video
+
+        // 若视频位于 yt-dlp 自动创建的同名专属子文件夹（dir != rootDir），同步把外层文件夹重命名为一致的干净标题
+        if let rootDir,
+           dir.standardizedFileURL != rootDir.standardizedFileURL,
+           dir.deletingLastPathComponent().standardizedFileURL == rootDir.standardizedFileURL,
+           dir.lastPathComponent == currentStem || dir.lastPathComponent != sanitized {
+            let folderStem = currentVideo.deletingPathExtension().lastPathComponent
+            var targetDir = rootDir.appendingPathComponent(folderStem, isDirectory: true)
+            var suffix = 2
+            while fm.fileExists(atPath: targetDir.path), targetDir.standardizedFileURL != dir.standardizedFileURL {
+                targetDir = rootDir.appendingPathComponent("\(folderStem) (\(suffix))", isDirectory: true)
+                suffix += 1
+            }
+            if targetDir.standardizedFileURL != dir.standardizedFileURL,
+               (try? fm.moveItem(at: dir, to: targetDir)) != nil {
+                return targetDir.appendingPathComponent(currentVideo.lastPathComponent)
+            }
         }
+
+        return currentVideo
     }
 
     static func sanitizeFilename(_ raw: String) -> String {
-        raw.replacingOccurrences(of: #"[/:\\*?\"<>|＂“”\r\n\t]+"#, with: " ", options: .regularExpression)
+        raw.replacingOccurrences(of: #"[/:\\*?\"<>|＂“”\r\n\t_]+"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: " .-_"))
     }

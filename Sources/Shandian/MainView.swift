@@ -212,28 +212,33 @@ private struct Sidebar: View {
 
     /// 侧栏底部一行：设置、关于；有更新或正在更新时显示状态
     private var versionRow: some View {
-        HStack(spacing: 16) {
-            SettingsLink {
-                sidebarLabel("设置", systemImage: "gearshape")
+        VStack(spacing: 8) {
+            Rectangle()
+                .fill(Theme.line)
+                .frame(height: 1)
+                .padding(.horizontal, 14)
+
+            HStack(spacing: 6) {
+                SettingsLink {
+                    SidebarFooterItem(title: L("设置"), systemImage: "gearshape")
+                }
+                .simultaneousGesture(TapGesture().onEnded { NSApp.activate(ignoringOtherApps: true) })
+                .help("设置（⌘,）")
+                Button { AppInfo.showAbout(.intro, openWindow) } label: {
+                    SidebarFooterItem(title: L("关于"), systemImage: "info.circle")
+                }
+                .help("关于闪电全能下载")
+                Spacer(minLength: 0)
+                UpdateBadge(checker: store.updates)
             }
-            .simultaneousGesture(TapGesture().onEnded { NSApp.activate(ignoringOtherApps: true) })
-            .help("设置（⌘,）")
-            Button { AppInfo.showAbout(.intro, openWindow) } label: {
-                sidebarLabel("关于", systemImage: "info.circle")
+            .buttonStyle(.plain)
+            .firstClickActivates()
+            .onReceive(NotificationCenter.default.publisher(for: PikPak.relinkRequested)) { _ in
+                openWindow(id: "pikpak-login")
+                NSApp.activate(ignoringOtherApps: true)
             }
-            .help("关于闪电全能下载")
-            Spacer(minLength: 0)
-            UpdateBadge(checker: store.updates)
+            .padding(.horizontal, 12)
         }
-        .labelStyle(.titleAndIcon)
-        .buttonStyle(.plain)
-        .font(.system(size: 12.5)).foregroundStyle(Theme.sub)
-        .firstClickActivates()
-        .onReceive(NotificationCenter.default.publisher(for: PikPak.relinkRequested)) { _ in
-            openWindow(id: "pikpak-login")
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        .padding(.horizontal, 18)
     }
 
     private func row(_ p: Pane, _ icon: Image) -> some View {
@@ -257,6 +262,67 @@ private struct Sidebar: View {
 }
 
 // MARK: - 右侧内容
+
+private struct SidebarFooterItem: View {
+    let title: String
+    let systemImage: String
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12.5, weight: .medium))
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+        }
+        .foregroundStyle(hovered ? Theme.text : Theme.text.opacity(0.76))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(hovered ? Theme.faint : Color.clear)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct HomeHintPill: View {
+    let title: String
+    let systemImage: String
+    var prominent: Bool = false
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: systemImage)
+                .font(.system(size: prominent ? 12 : 11.5, weight: prominent ? .semibold : .medium))
+                .foregroundStyle(prominent ? Theme.tint : (hovered ? Theme.tint : Theme.sub))
+            Text(title)
+                .font(.system(size: prominent ? 12.5 : 12, weight: prominent ? .semibold : .medium))
+                .foregroundStyle(prominent ? Theme.tint : (hovered ? Theme.text : Theme.text.opacity(0.66)))
+        }
+        .padding(.horizontal, prominent ? 13 : 11)
+        .padding(.vertical, prominent ? 6.5 : 5)
+        .background(
+            Capsule().fill(
+                prominent
+                    ? Theme.tint.opacity(hovered ? 0.17 : 0.11)
+                    : (hovered ? Theme.faint : Theme.faint.opacity(0.50))
+            )
+        )
+        .overlay(
+            Capsule().strokeBorder(
+                prominent
+                    ? Theme.tint.opacity(hovered ? 0.45 : 0.28)
+                    : (hovered ? Theme.line : Theme.line.opacity(0.70)),
+                lineWidth: 1
+            )
+        )
+        .contentShape(Capsule())
+        .onHover { hovered = $0 }
+    }
+}
 
 private struct DetailPane: View {
     @ObservedObject var store: DownloadStore
@@ -716,6 +782,9 @@ private struct SpeedChart: View {
 /// 无进行中任务时介绍浏览器扩展和常用下载来源。
 private struct EmptyState: View {
     @State private var hasExtension = BrowserExtension.hasConnectedExtension
+    @AppStorage("homeSubtitleHintDismissed") private var subtitleHintDismissed = false
+    @AppStorage("homeMCPHintDismissed") private var mcpHintDismissed = false
+    @State private var subtitleConfigured = SubtitlePolishConfig.current.isConfiguredForAI
     private struct Capability: Identifiable {
         let id: String
         let icon: String
@@ -724,14 +793,14 @@ private struct EmptyState: View {
     }
 
     private let capabilities = [
-        Capability(id: "video", icon: "play.rectangle", title: "视频与字幕",
-                   lines: ["YouTube · B 站 · 抖音", "小红书 · 微信视频号 · X", "微博 · 新片场 · 豆瓣预告"]),
+        Capability(id: "video", icon: "play.rectangle", title: "视频网站",
+                   lines: ["B 站 · 抖音 · 小红书", "微信视频号 · 新片场", "微博 · YouTube · X", "Instagram · Facebook"]),
         Capability(id: "cloud", icon: "cloud", title: "网盘直接下载",
-                   lines: ["百度网盘 · 阿里云盘", "夸克网盘 · UC 网盘"]),
+                   lines: ["百度网盘 · 阿里云盘", "夸克网盘 · PikPak 云盘"]),
         Capability(id: "links", icon: "link", title: "种子与直链",
                    lines: ["磁力链接 · BT 种子", "ed2k · HTTP 直链", "GitHub · Hugging Face"]),
         Capability(id: "docs", icon: "doc", title: "文档与网页",
-                   lines: ["飞书 · 轻雀文档音视频", "网页音视频嗅探 · 批量链接"]),
+                   lines: ["飞书 · 轻雀文档", "网页音视频嗅探", "多链接批量下载"]),
     ]
 
     var body: some View {
@@ -775,28 +844,64 @@ private struct EmptyState: View {
                 .foregroundStyle(Theme.text.opacity(0.68))
                 .padding(.horizontal, 16)
 
-            if !hasExtension {
-                SettingsLink {
-                    Label("安装浏览器扩展", systemImage: "puzzlepiece.extension")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(Theme.faint, in: Capsule())
-                        .overlay(Capsule().strokeBorder(Theme.line))
-                        .foregroundStyle(Theme.text.opacity(0.85))
+            let showSubtitleHint = !subtitleHintDismissed && !subtitleConfigured
+            let showMCPHint = !mcpHintDismissed
+            if !hasExtension || showSubtitleHint || showMCPHint {
+                VStack(spacing: 8) {
+                    if !hasExtension {
+                        SettingsLink {
+                            HomeHintPill(title: L("安装浏览器扩展 · 网页视频与网盘一键下载"), systemImage: "puzzlepiece.extension", prominent: true)
+                        }
+                        .help("在 B 站、YouTube、百度网盘等网页直接点击下载，无需手动复制链接")
+                        .simultaneousGesture(TapGesture().onEnded {
+                            SettingsNavigation.shared.requestedTab = .browser
+                            NSApp.activate(ignoringOtherApps: true)
+                        })
+                        .buttonStyle(.plain)
+                    }
+                    if showSubtitleHint || showMCPHint {
+                        HStack(spacing: 8) {
+                            if showSubtitleHint {
+                                SettingsLink {
+                                    HomeHintPill(title: L("视频字幕翻译（可选）"), systemImage: "captions.bubble")
+                                }
+                                .help("下载外语视频时可自动翻译双语字幕，也支持下载后单独翻译（按需开启）")
+                                .simultaneousGesture(TapGesture().onEnded {
+                                    subtitleHintDismissed = true
+                                    SettingsNavigation.shared.requestedTab = .subtitles
+                                    NSApp.activate(ignoringOtherApps: true)
+                                })
+                                .buttonStyle(.plain)
+                            }
+                            if showMCPHint {
+                                SettingsLink {
+                                    HomeHintPill(title: L("Agent 助手（可选）"), systemImage: "sparkles")
+                                }
+                                .help("接入 Claude、Cursor 等 AI 工具，通过对话提交和查看下载任务（按需配置）")
+                                .simultaneousGesture(TapGesture().onEnded {
+                                    mcpHintDismissed = true
+                                    SettingsNavigation.shared.requestedTab = .ai
+                                    NSApp.activate(ignoringOtherApps: true)
+                                })
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 }
-                .simultaneousGesture(TapGesture().onEnded {
-                    SettingsNavigation.shared.requestedTab = .browser
-                    NSApp.activate(ignoringOtherApps: true)
-                })
-                .buttonStyle(.plain)
-                .padding(.top, 6)
+                .padding(.top, 8)
             }
         }
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { hasExtension = BrowserExtension.hasConnectedExtension }
+        .onAppear {
+            hasExtension = BrowserExtension.hasConnectedExtension
+            subtitleConfigured = SubtitlePolishConfig.current.isConfiguredForAI
+        }
         .onReceive(NotificationCenter.default.publisher(for: BrowserExtension.statusChanged)) { _ in
             hasExtension = BrowserExtension.hasConnectedExtension
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SubtitlePolishConfig.didChangeNotification)) { _ in
+            subtitleConfigured = SubtitlePolishConfig.current.isConfiguredForAI
         }
     }
 

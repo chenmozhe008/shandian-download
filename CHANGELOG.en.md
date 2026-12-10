@@ -1,36 +1,13 @@
 # What's New
 
-## 0.22.81 · 2026-12-10（开发版）
+## 0.22.91 · 2026-12-10（开发版）
 
+- Moved Video Subtitles into its own dedicated Settings tab with in-app disk usage display, downloading, switching, and deletion for both local translation and speech models, automatically syncing when models are removed outside the app.
+- Upgraded subtitle translation speed and quality: local models now run smoothly without stalling at 5%, cloud APIs use higher concurrency with silence-aware scene chunking, cross-line clause merging, and automatic retries for missed lines, and bilingual subtitle fonts are larger and clearer.
+- Streamlined Settings and the idle home layout: merged save locations into Downloads, reorganized General into three sections, removed the legacy Tampermonkey script section, polished the Settings and About footer links, and added a prominent Browser Extension prompt alongside subtle one-time shortcuts plus updated Supported Sources and About pages.
+- Redesigned placeholder thumbnails in task lists and Trash with deep tinted covers, removed the moved-file question-mark badge, and synced smart video renaming with dedicated subtitle folders.
 - Rebuilt the bundled download engine with the latest supported runtime release, including upstream TLS and URL parsing security fixes.
-- Hardened automatic media component installation with mirror fallback, executable verification, and automatic quarantine/signature handling to prevent silent failures.
-- Finalized placeholder thumbnails in the task list with a deep tinted cover layout featuring a corner emblem, short label, and subtle watermark to match real video covers.
-
-## 0.22.80 · 2026-12-10（开发版）
-
-- Refined placeholder thumbnails and Trash icons with a clean warm-neutral card base and centered vivid app-style icon badges, removing redundant Chinese source badges and faded opacity for a crisper native macOS look.
-
-## 0.22.79 · 2026-12-10（开发版）
-
-- Redesigned placeholder thumbnails in task lists and Trash with soft tinted cards tailored for both Light and Dark Mode, giving Baidu Netdisk, Alibaba Cloud Drive, Quark Drive, installers, media, and general files crisp colors instead of flat grey blocks.
-- Removed the dark question-mark folder badge overlaid on moved files in favor of a subtle dim effect, while preserving cloud-drive and multi-file folder icons even after files are moved.
-
-## 0.22.78 · 2026-12-10（开发版）
-
-- Polished the local Ollama setup card in Video Subtitles settings with plain two-step guidance, clearer Download and Copy buttons, no accidental link highlighting, and automatic collapse once connected.
-- Removed the legacy Tampermonkey cloud-drive script section from Browser Extension settings to avoid confusion with built-in cloud drive downloads.
-
-## 0.22.77 · 2026-12-10（开发版）
-
-- Moved video subtitles into its own dedicated Settings tab and merged save folder locations into the Downloads tab, keeping six balanced settings tabs.
-- Reorganized the Video Subtitles tab to place AI subtitle translation and proofreading at the top with a live readiness indicator, local Ollama setup guidance with one-click command copy and auto model detection, and moved optional local speech-to-text into its own section below.
-- Added a direct Configure button in the new video task panel to jump straight to Video Subtitles settings, with changes reflected immediately once configured.
-- Moved the rescued task counter to the bottom of the Acceleration tab with a clearer label explaining that it tracks cumulative automatically rescued tasks.
-
-## 0.22.76 · 2026-12-10（开发版）
-
-- Fixed subtitle downloads on non-YouTube sites potentially failing when the video merger component is missing, keeping external subtitle files instead.
-- Pre-fetches the missing video merger component quietly in the background after launch to reduce wait time on the first video site download.
+- Hardened automatic media component installation with background pre-fetching, mirror fallback, executable verification, and clear progress/retry feedback, while keeping external subtitles if the merger component is unavailable.
 
 ## 0.22.75 · 2026-12-09
 
