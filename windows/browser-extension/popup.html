@@ -95,6 +95,8 @@
   html, .results { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
   .results { max-height: 170px; }
   .hint { color: var(--sub); font-size: 12px; margin-top: 8px; line-height: 1.5; }
+  .aigei-play-icon { display: inline-block; width: 16px; height: 16px; vertical-align: -4px; margin-inline: 2px; }
+  .hint-action { margin-top: 6px; padding: 2px 0; border: 0; background: transparent; color: var(--text); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 16px; border-top: 1px solid var(--line); }
   .row small { display: block; color: var(--sub); font-size: 11.5px; margin-top: 2px; line-height: 1.35; }
   body.show-settings .row input[type=checkbox] { flex-basis: 18px; width: 18px; height: 18px; margin-inline-end: 3.5px; }
@@ -148,7 +150,7 @@
     <label class="quality" id="site-batch-format-row" hidden><span>爱给音频格式</span><select id="site-batch-format"><option value="mp3">MP3</option><option value="wav">WAV（原站可用时）</option></select></label>
     <div id="more" hidden>
     <button class="scan" id="scan">查找音视频和字幕</button>
-    <div class="hint" id="media-hint" role="status"></div>
+    <div class="hint" id="media-hint" role="status" tabindex="-1"></div>
     <button class="scan" id="capture" hidden title="仅在本页侦测媒体类型，5 分钟后自动停止；首次启用需要浏览器授权">开始播放侦测</button>
     <div class="results" id="media-results"></div>
     <div class="media-player" id="media-player" hidden>
@@ -174,7 +176,8 @@
       <label><input type="checkbox" id="baidu-all"> 全选</label>
       <button id="baidu-dl">下载所选</button>
     </div>
-    <div class="hint" id="hint"></div>
+    <div class="hint" id="hint" role="status"></div>
+    <button class="hint-action" id="scan-media-fallback" type="button" aria-controls="more" hidden>改查音视频和字幕</button>
     <progress id="site-batch-progress" aria-label="获取下载地址" hidden></progress>
     <div class="batch-actions" id="site-batch-controls" hidden>
       <button type="button" id="site-batch-verify">查看原站验证</button>
@@ -200,7 +203,7 @@
   <details class="cloud-settings" data-settings>
     <summary class="row">百度 AppKey</summary>
     <div class="row" style="display:block">
-      <small>到<a href="https://pan.baidu.com/union/console" target="_blank" rel="noopener" style="color:var(--tint)">百度网盘开放平台</a>免费创建应用后填入，只存在本机；不要填 AppSecret</small>
+      <small>仅在扩展读取自己的百度网盘文件时需要。下载分享链接，直接粘贴到闪电并按提示授权即可，不用在这里填。AppKey 可在<a href="https://pan.baidu.com/union/console" target="_blank" rel="noopener" style="color:var(--tint)">百度网盘开放平台</a>创建应用后取得，只保存在本机；不要填 AppSecret。</small>
       <input class="wechat-input" id="baidu-appkey" aria-label="百度 AppKey" placeholder="AppKey" spellcheck="false" autocomplete="off">
     </div>
   </details>

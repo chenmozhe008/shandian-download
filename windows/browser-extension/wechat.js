@@ -44,7 +44,7 @@ async function parseWeChatInTab(tabId, share, originTabId = tabId, limits = {}, 
 }
 
 const channelRequests = new Map();
-function downloadChannel(tab, forceWake = false) {
+function downloadChannel(tab, forceWake = false, skipNative = false) {
   const share=wechatShareOf(tab.url);
   if (!share) return Promise.resolve({ok:false,error:"请打开具体的视频号预览页后下载。"});
   const previous=channelRequests.get(share);
@@ -52,17 +52,22 @@ function downloadChannel(tab, forceWake = false) {
   if (previous) previous.cancelled=true;
   const job={cancelled:false,delivered:false,expires:Date.now()+60000};
   channelRequests.set(share,job);
-  job.promise=runChannel(tab,forceWake,job).finally(()=>{if(channelRequests.get(share)===job)channelRequests.delete(share);});
+  job.promise=runChannel(tab,forceWake,job,skipNative).finally(()=>{if(channelRequests.get(share)===job)channelRequests.delete(share);});
   return job.promise;
 }
-async function runChannel(tab, forceWake, job) {
+async function runChannel(tab, forceWake, job, skipNative) {
   const share = wechatShareOf(tab.url);
   if (!share) return { ok: false, error: "请打开具体的视频号预览页后下载。" };
+  if (!forceWake && !skipNative) {
+    if (!(await appReady())) await launchApp(tab.id).catch(() => false);
+    const native = await extensionBatchRequest("wechat-resolve", {share}).catch(() => null);
+    if (native?.resolved) return native;
+    if (job.cancelled || Date.now() > job.expires) return {ok:false,error:"解析已超时，请重新点击下载。"};
+  }
   const existing = await chrome.tabs.query({ url: "https://yuanbao.tencent.com/*" });
   let parser = existing.find((t) => t.status === "complete") || existing[0];
+  if (!parser && !forceWake && !skipNative) return { ok: false, error: "暂未解析到视频，请在闪电里粘贴分享链接并登录腾讯元宝后重试。" };
   if (!parser) parser = await chrome.tabs.create({ url: "https://yuanbao.tencent.com/", active: false });
-  const session = chrome.storage.session;
-  const { channelParserWoken = false } = await session.get("channelParserWoken");
   const { channelBackgroundWait = 5 } = await chrome.storage.local.get("channelBackgroundWait");
   const waitMs = ([3,5,10].includes(Number(channelBackgroundWait)) ? Number(channelBackgroundWait) : 5) * 1000;
   const waitReady = async (timeout) => new Promise(resolve => {
@@ -78,16 +83,18 @@ async function runChannel(tab, forceWake, job) {
     catch (_) { return {ok:false,error:"腾讯元宝页面未就绪，请稍后重试。"}; }
   };
   let result;
-  if (channelParserWoken && !forceWake) {
+  if (!forceWake) {
     const began = Date.now();
     if (parser.discarded) await chrome.tabs.reload(parser.id);
     const loaded = parser.status === "complete" && !parser.discarded || await waitReady(waitMs);
     result = loaded ? await parse({attempts:1,timeout:Math.max(100,waitMs-(Date.now()-began))}) : {ok:false};
   }
   if (job.cancelled || Date.now()>job.expires) return {ok:false,error:"解析已超时，请重新点击下载。"};
+  if (!result?.ok && !result?.resolved && !forceWake && !skipNative) {
+    return {ok:false,error:result?.error || "暂未解析到视频，请在闪电里登录腾讯元宝后重试。"};
+  }
   if (!result?.ok && !result?.resolved) {
     // 首次直接唤醒；后续只有后台解析超时或失败时才唤醒。
-    await session.set({channelParserWoken:true});
     await chrome.tabs.update(parser.id,{active:true});
     if (chrome.windows?.update && parser.windowId != null) {
       const windowState=await chrome.windows.get(parser.windowId).catch(()=>null);
@@ -114,7 +121,7 @@ async function runChannel(tab, forceWake, job) {
       document.getElementById("shandian-channel-login")?.remove();
       const box = document.createElement("div"); box.id = "shandian-channel-login"; box.setAttribute("role", "status");
       box.style.cssText = "position:fixed;right:24px;bottom:24px;z-index:2147483647;max-width:340px;padding:16px;border-radius:12px;background:#27272e;color:#fff;font:14px/1.6 system-ui;box-shadow:0 6px 24px #0005;";
-      const text = document.createElement("div"); text.textContent = "首次解析会打开元宝完成初始化；页面就绪后点击闪电下载继续。";
+      const text = document.createElement("div"); text.textContent = "请在腾讯元宝官方页面用微信扫码。认证由腾讯处理，扩展使用浏览器中的元宝登录状态解析当前视频号链接。通常只需登录一次，登录后点「闪电下载」继续。";
       const button = document.createElement("button"); button.type = "button"; button.textContent = "闪电下载";
       button.style.cssText = "display:block;margin-top:12px;padding:8px 12px;border:0;border-radius:8px;background:#e0992f;color:#fff;cursor:pointer;font:inherit;";
       button.onclick = async () => {

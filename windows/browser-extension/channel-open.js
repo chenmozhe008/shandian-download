@@ -1,6 +1,8 @@
 // App-origin loopback landing page only. Keep the nonce out of history and never log it.
 (() => {
-  if (window.top !== window || location.origin !== "http://127.0.0.1:6800" || !["/channel-open","/linkswift-settings"].includes(location.pathname)) return;
+  const installer = location.origin === "http://127.0.0.1:16748" && location.pathname === "/installer-extensions";
+  const app = location.origin === "http://127.0.0.1:6800" && ["/channel-open","/linkswift-settings"].includes(location.pathname);
+  if (window.top !== window || (!app && !installer)) return;
   if (globalThis.__shandianChannelOpened) return;
   globalThis.__shandianChannelOpened = true;
   const params = new URLSearchParams(location.hash.slice(1));
@@ -10,6 +12,15 @@
     const update = () => { const el = document.getElementById("channel-status"); if (el) el.textContent = text; };
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", update, {once:true}); else update();
   };
+  if (installer) {
+    const nonce = params.get("nonce");
+    const unavailable = "未能打开扩展管理页。请将闪电复制的地址粘贴到浏览器地址栏。";
+    if (!/^[a-f0-9]{32}$/.test(nonce || "")) { status(unavailable); return; }
+    chrome.runtime.sendMessage({type:"openInstallerExtensions", nonce}).then(result => {
+      if (!result?.ok) status(unavailable);
+    }).catch(() => status(unavailable));
+    return;
+  }
   if (location.pathname === "/linkswift-settings") {
     const nonce=params.get("nonce");
     if (!/^[a-f0-9]{32}$/.test(nonce || "")) {status("请求已过期，请回到闪电重新点击「连接设置」。");return;}

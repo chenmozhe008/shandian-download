@@ -4,6 +4,7 @@
   const $ = id => document.getElementById(id);
   const batch=$('batch'), actions=$('batch-actions'), results=$('results');
   const selectAll=$('select-all'), download=$('download-selected'), hint=$('hint');
+  const scanMediaFallback=$('scan-media-fallback');
   const progress=$('site-batch-progress');
   const controls=$('site-batch-controls'), verify=$('site-batch-verify'), stop=$('site-batch-cancel');
   const formatRow=$('site-batch-format-row'), formatSelect=$('site-batch-format');
@@ -22,7 +23,9 @@
 
   const isPixabay=host==='pixabay.com';
   const isHuggingFace=!!huggingFaceTree(tab.url);
-  const batchLabel=isHuggingFace?'查找模型文件':isPixabay?'查找本页素材':host==='docs.qingque.cn'?'查找文档附件':'查找本页下载链接';
+  const isQingque=host==='docs.qingque.cn';
+  const genericLinks=!isHuggingFace && !isPixabay && !isQingque;
+  const batchLabel=isHuggingFace?'查找模型文件':isPixabay?'查找本页素材':isQingque?'查找文档附件':'查找本页下载链接';
   batch.textContent=batchLabel;
   let ownerTabId=tab.id, batchState=null, checkedRows=[], unchecked=new Set();
   let folderRows=[];
@@ -205,6 +208,7 @@
     scanning=true;batchState=null;
     document.body.classList.add('batch-mode');
     batch.textContent='正在抓取…';results.replaceChildren();checkedRows=[];folderRows=[];actions.hidden=true;
+    scanMediaFallback.hidden=true;
     updateButtons();
     try{
       const response=await chrome.runtime.sendMessage({type:'scanLinks',tabId:ownerTabId});
@@ -212,8 +216,12 @@
       const items=response?.items || [];
       drawRows(items,new Set(response?.known || []));
       const unavailable = response?.unavailable || 0;
+      const offerMedia = !items.length && genericLinks && !!scanMediaFallback.onclick;
       hint.textContent = items.length ? (unavailable ? `找到 ${items.length} 个附件，${unavailable} 个暂无原文件地址。`
-        : `找到 ${items.length} 个项目。`) : "当前网页没有找到可下载的链接。";
+        : `找到 ${items.length} 个项目。`) : offerMedia
+        ? "未找到可直接下载的文件链接（如 MP3、WAV）。如果音视频在网页播放器里，可以改用音视频查找。"
+        : "当前网页没有找到可下载的链接。";
+      scanMediaFallback.hidden = !offerMedia;
     }catch(error){hint.textContent=error.message;}
     finally{scanning=false;batch.textContent=batchLabel;updateButtons();}
   };

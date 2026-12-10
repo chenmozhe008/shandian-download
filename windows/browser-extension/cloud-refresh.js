@@ -168,10 +168,11 @@ async function runCloudRefresh(job) {
     const reply=await refreshRpc("info",{token:job.token});const info=reply.info;
     if(!info || Date.now()-job.at>600000){await putRefreshJobs((await refreshJobs()).filter(x=>x.token!==job.token));return;}
     const hosts=CLOUD_REFRESH_HOSTS[info.kind] || [];
+    const ali = info.kind === "阿里云盘";
     let tabs=(await chrome.tabs.query({})).filter(tab=>{try{const u=new URL(tab.url);return hosts.includes(u.hostname) && !/^\/(s|share)(\/|$)/.test(u.pathname)}catch{return false}});
     const remembered=(await chrome.storage.local.get("cloudRefreshFolders")).cloudRefreshFolders || {};
     const folder=info.files.map(f=>remembered[cloudFolderKey(info.kind,f)]?.url).find(Boolean);
-    if(info.kind !== "百度网盘" && folder && tabs.length){
+    if(!ali && info.kind !== "百度网盘" && folder && tabs.length){
       const target=new URL(folder);
       if(hosts.includes(target.hostname) && !tabs.some(t=>t.url===folder)){
         const tab=tabs.find(t=>t.id===job.openerTabId) || tabs.find(t=>t.active) || tabs[0];
@@ -182,7 +183,8 @@ async function runCloudRefresh(job) {
     let error="请进入原文件夹，扩展将自动匹配未完成文件，无需手动勾选。";
     for(const tab of tabs){
       let result;try{
-        if (info.kind !== "百度网盘") await wakeCloudTab(tab);
+        if (!ali && info.kind !== "百度网盘") await wakeCloudTab(tab);
+        if (ali && (tab.status === "loading" || tab.discarded || tab.frozen)) continue;
         for(let attempt=0;attempt<3;attempt++){
           result=await boundedCloudRead(info,tab);if(!result?.notFound)break;
           if(attempt<2)await new Promise(r=>setTimeout(r,600));
@@ -193,7 +195,13 @@ async function runCloudRefresh(job) {
       if(result.files.length!==info.files.length || names.size!==info.files.length || !info.files.every(f=>names.has(f.name)))continue;
       const applied=await refreshRpc("apply",{token:job.token,files:result.files});
       if(applied.ok){await rememberCloudFolder(info,tab);await putRefreshJobs((await refreshJobs()).filter(x=>x.token!==job.token));return;}
-      error=applied.error || "换链未完成，原进度保留";if(!/不是同一资源|文件名.*不匹配/.test(error))break;
+      error=applied.error || "换链未完成，原进度保留";
+      if (ali) {
+        await putRefreshJobs((await refreshJobs()).filter(x => x.token !== job.token));
+        await refreshNotice(job, error);
+        return;
+      }
+      if(!/不是同一资源|文件名.*不匹配/.test(error))break;
     }
     await refreshNotice(job,error);
     const jobs=await refreshJobs();const i=jobs.findIndex(x=>x.token===job.token);if(i>=0){jobs[i].lastMessage=job.lastMessage;await putRefreshJobs(jobs)}

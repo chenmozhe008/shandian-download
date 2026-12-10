@@ -3486,7 +3486,7 @@ dependencies = [
 
 [[package]]
 name = "shandian-windows"
-version = "0.2.41"
+version = "0.2.52"
 dependencies = [
  "quick-xml",
  "rand 0.8.8",
@@ -3503,7 +3503,9 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tokio",
  "url",
+ "webview2-com",
  "windows",
+ "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "winreg 0.52.0",
  "zip",

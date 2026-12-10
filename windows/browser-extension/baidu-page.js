@@ -72,7 +72,7 @@
         if (r?.ok) text = r.resumed ? "已继续原任务" : r.needCode ? "请在闪电填提取码" : r.pending ? "请在闪电确认" : share ? "已交给闪电" : `已交给闪电（${r.sent}）`;
         else if (r?.noKey) {
           text = "需要 AppKey";
-          detail = "百度直下需要你自己的 AppKey（免费）。到百度网盘开放平台创建应用后，在扩展设置中填写 AppKey；也可以使用 LinkSwift 的 Aria2 下载助手连接闪电。";
+          detail = "扩展读取自己的网盘文件才需要 AppKey，可在百度网盘开放平台申请。分享链接可粘贴到闪电按提示授权；LinkSwift 也能将取得的直链交给闪电。";
           action = {label:"打开开放平台",run:()=>window.open("https://pan.baidu.com/union/console","_blank","noopener")};
         } else if (r?.needAuth) text = "看弹窗提示";
         else { detail = r?.error || "获取失败，请刷新网盘页面后重试。"; text = "获取失败"; }

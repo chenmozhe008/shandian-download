@@ -18,6 +18,7 @@ const state = {
   view: "all",
   tasks: [],
   creatingTasks: new Map(),
+  transferActions: new Map(),
   trash: [],
   engineRunning: false,
   busy: false,
@@ -119,6 +120,7 @@ const TITLE = {
   video: "视频",
   cloud: "云盘",
   other: "其他文件",
+  "local-subtitle": "生成字幕",
   settings: "设置",
 };
 
@@ -251,7 +253,7 @@ async function copyText(text) {
 }
 
 /// 提示条。「已复制」这种一眼看完的很快收走，说明原因的话要留够读的时间；点一下提前关。
-/// opts.action = { label, run } 在右边放一个按钮
+/// opts.action = { label, run } 放主操作，opts.dismissLabel 可增加一个只关闭当前提示的按钮
 let toastSequence = 0;
 function toast(msg, opts = {}) {
   const sequence = ++toastSequence;
@@ -259,7 +261,7 @@ function toast(msg, opts = {}) {
   const text = String(msg);
   inlineToastClose();inlineToastClose=()=>{};
   const feedback=window.ShFeedback,ctx=opts.anchor?feedback?.context(opts.anchor):null;
-  const inlineClose=!opts.action && feedback?.inline(ctx?.anchor,text);
+  const inlineClose=!opts.action && !opts.dismissLabel && feedback?.inline(ctx?.anchor,text);
   if(inlineClose){
     clearTimeout(toastTimer);clearTimeout(toastHide);el.hidden=true;
     inlineToastClose=inlineClose;
@@ -272,14 +274,32 @@ function toast(msg, opts = {}) {
   body.className = "toast-text";
   body.textContent = text;
   el.append(body);
-  if (opts.action) {
-    const b = document.createElement("button");
-    b.className = "toast-act";
-    b.textContent = opts.action.label;
-    b.onclick = () => opts.action.run();
-    el.append(b);
+  const close = () => {
+    if (sequence !== toastSequence) return;
+    clearTimeout(toastTimer); clearTimeout(toastHide);
+    el.hidden = true; el.classList.remove("out");
+  };
+  const addButton = (parent, label, run, secondary = false) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = secondary ? "toast-act toast-dismiss" : "toast-act";
+    button.textContent = label;
+    button.onclick = (event) => {
+      event.stopPropagation();
+      if (sequence !== toastSequence || el.hidden) return;
+      close();
+      run?.();
+    };
+    parent.append(button);
+  };
+  const actions = opts.dismissLabel ? document.createElement("div") : el;
+  if (opts.dismissLabel) {
+    actions.className = "toast-actions";
+    addButton(actions, opts.dismissLabel, null, true);
+    el.append(actions);
   }
-  const ms = opts.action || text.length > 40 ? 15000 : text.length > 10 ? 9000 : 3000;
+  if (opts.action) addButton(actions, opts.action.label, opts.action.run);
+  const ms = opts.action || opts.dismissLabel || text.length > 40 ? 15000 : text.length > 10 ? 9000 : 3000;
   el.classList.remove("out");
   el.hidden = false;
   // 连续提示时让入场动画重新播一遍：先掐掉再强制回流
@@ -297,11 +317,7 @@ function toast(msg, opts = {}) {
       el.classList.remove("out");
     }, 200);
   }, ms);
-  return () => {
-    if (sequence !== toastSequence) return;
-    clearTimeout(toastTimer); clearTimeout(toastHide);
-    el.hidden = true; el.classList.remove("out");
-  };
+  return close;
 }
 $("toast").addEventListener("click", () => {
   clearTimeout(toastTimer);
@@ -319,7 +335,7 @@ let buttonHoverHints = true;
 function isButtonTip(el) {
   return el.dataset.tipKind !== "content" &&
     !el.matches(".task-name, .fd-file-entry, .cf-file .n") &&
-    !!el.closest('button, [role="button"], input[type="button"], input[type="submit"], a.ghost, a.primary, .download-empty-sources > li');
+    !!el.closest('button, [role="button"], input[type="button"], input[type="submit"], a.ghost, a.primary, .download-empty-sources > li, .subtitle-source-check');
 }
 
 function applyButtonHoverHints(value) {
@@ -348,21 +364,45 @@ function menuOpen() {
 }
 function showTip(el) {
   const text = el.dataset.tip || "";
-  if (!text || !tipEl || menuOpen() || (!buttonHoverHints && isButtonTip(el))) return;
+  const menu = el.hasAttribute("data-tip-in-menu") ? el.closest(".ctx-menu:not([hidden])") : null;
+  if (!text || !tipEl || (!menu && menuOpen()) || (!buttonHoverHints && isButtonTip(el))) return;
   if (el.classList.contains("task-name") && el.scrollWidth <= el.clientWidth) return;
   tipEl.textContent = text;
   tipEl.hidden = false;
-  tipEl.classList.remove("tip-up"); // 默认尖朝上 = 卡片在下方
+  tipEl.classList.remove("tip-up", "tip-menu-left", "tip-menu-right");
+  tipEl.style.removeProperty("max-width");
+  delete tipEl.dataset.tipOwner;
+  const r = el.getBoundingClientRect();
+  if (menu) {
+    tipEl.dataset.tipOwner = "menu";
+    const popup = menu.getBoundingClientRect();
+    const gap = 12, margin = 6;
+    const roomRight = window.innerWidth - popup.right - gap - margin;
+    const roomLeft = popup.left - gap - margin;
+    const onRight = roomRight >= tipEl.offsetWidth || roomRight >= roomLeft;
+    const room = onRight ? roomRight : roomLeft;
+    if (room >= 112) {
+      tipEl.style.maxWidth = Math.min(320, room) + "px";
+      const middle = r.top + r.height / 2;
+      const height = tipEl.offsetHeight;
+      const y = Math.min(Math.max(margin, middle - height / 2), window.innerHeight - height - margin);
+      tipEl.classList.add(onRight ? "tip-menu-right" : "tip-menu-left");
+      tipEl.style.left = Math.round(onRight ? popup.right + gap : popup.left - gap - tipEl.offsetWidth) + "px";
+      tipEl.style.top = Math.round(y) + "px";
+      tipEl.style.setProperty("--tip-arrow-y", Math.round(Math.max(8, Math.min(height - 8, middle - y))) + "px");
+      return;
+    }
+  }
   const tw = tipEl.offsetWidth;
   const th = tipEl.offsetHeight;
-  const r = el.getBoundingClientRect();
   // 左右别贴边出界
   let x = r.left + r.width / 2 - tw / 2;
   x = Math.min(Math.max(6, x), window.innerWidth - tw - 6);
   // 选项行和来源胶囊的间距较小，提示靠近一点。
   const rowGap = el.closest(".grab-row") ? 8 : 14;
   let y = r.bottom + (el.closest(".download-empty-sources") ? 8 : rowGap);
-  if (y + th > window.innerHeight - 4) {
+  const preferAbove = el.dataset.tipSide === "above" && r.top - th >= 16;
+  if (preferAbove || y + th > window.innerHeight - 4) {
     y = r.top - th - 10;
     tipEl.classList.add("tip-up");
   }
@@ -800,10 +840,30 @@ function filterTask(t) {
   return filterHit(t.id, t.meta?.req?.url || "", t.name || t.meta?.res?.name || "", t.protocol === "video" || String(t.id).startsWith("v:"), isBt(t) || /^NAS · (磁力|种子)/.test(t.kind || ""), (t.meta?.res?.files || []).map((x) => x.name), t.kind);
 }
 function syncFilterBtn() {
-  $("filter-btn")?.classList.toggle("on", !!(filterState.sources.size || filterState.types.size));
+  $("filter-btn")?.classList.toggle("on", Object.values(activeTaskFilters()).some(group => group.size));
+}
+function activeTaskFilters() {
+  return state.view === "local-subtitle" ? localSubtitleFilters : filterState;
+}
+function taskFilterGroup(filters, key, all, items, count) {
+  const cell = (value, label) => {
+    const checked = value === null ? !filters[key].size : filters[key].has(value);
+    const attrs = value === null ? `data-all="${key}"` : `data-k="${key}" data-v="${value}"`;
+    return `<label><input type="checkbox" ${attrs}${checked ? " checked" : ""}><span class="filter-t">${escapeHtml(label)}</span><span class="filter-n">${count(key, value)}</span></label>`;
+  };
+  return `<div class="filter-grid">${cell(null, all)}${items.map(([value, label]) => cell(value, label)).join("")}</div>`;
 }
 function renderFilterPop() {
   const pop = $("filter-pop");
+  const group = (key, all, items, count) => taskFilterGroup(activeTaskFilters(), key, all, items, count);
+  const reset = '<div class="filter-foot"><button class="ghost" id="filter-reset">重置</button></div>';
+  if (state.view === "local-subtitle") {
+    const pool = localSubtitleTasks.filter(localSubtitleSearchHit);
+    const count = (key, value) => pool.filter(job => localSubtitleFilterHit(job, key, value)).length;
+    const modes = [["unset", "未选语言"], ...Object.keys(LOCAL_SUBTITLE_PAIRS).map(mode => [mode, localSubtitleModeLabel(mode)])];
+    pop.innerHTML = `<h4>任务状态</h4>${group("statuses", "全部状态", Object.entries(LOCAL_SUBTITLE_STATES), count)}<h4>字幕语言</h4>${group("modes", "全部语言", modes, count)}${reset}`;
+    return;
+  }
   const sources = [["local", "本机"], ...($("nav-nas") ? [["nas", "NAS"]] : []), ["cloud", "云盘"], ...(thunderInfo.installed ? [["thunder", "迅雷"]] : [])];
   // 每一项后面标出当前页里有多少条：只勾这一项（另一组的勾选照旧）时能筛出几条
   const pool = state.view === "trash"
@@ -816,16 +876,15 @@ function renderFilterPop() {
     filterState[key] = keep;
     return n;
   };
-  const num = (n) => `<span class="filter-n">${n}</span>`;
-  // 两组放在同一个 grid 里：勾选框、名称、数字三列都跨分组对齐
-  const cells = (key, all, items) => `<label><input type="checkbox" data-all="${key}" ${filterState[key].size ? "" : "checked"}><span class="filter-t">${all}</span>${num(count(key, null))}</label>${items.map(([v, l]) => `<label><input type="checkbox" data-k="${key}" data-v="${v}" ${filterState[key].has(v) ? "checked" : ""}><span class="filter-t">${l}</span>${num(count(key, v))}</label>`).join("")}`;
-  const group = (key, all, items) => `<div class="filter-grid">${cells(key, all, items)}</div>`;
-  pop.innerHTML = `<h4>文件来源</h4>${group("sources", "全部来源", sources)}<h4>文件类型</h4>${group("types", "全部类型", FILTER_TYPES)}<div class="filter-foot"><button class="ghost" id="filter-reset">重置</button></div>`;
+  pop.innerHTML = `<h4>文件来源</h4>${group("sources", "全部来源", sources, count)}<h4>文件类型</h4>${group("types", "全部类型", FILTER_TYPES, count)}${reset}`;
 }
 function applyFilter() {
-  try { localStorage.setItem("sd.filter", JSON.stringify({ sources: [...filterState.sources], types: [...filterState.types] })); } catch (_) {}
+  const subtitle = state.view === "local-subtitle";
+  const filters = Object.entries(activeTaskFilters()).map(([key, values]) => [key, [...values]]);
+  try { localStorage.setItem(subtitle ? LOCAL_SUBTITLE_FILTER_KEY : "sd.filter", JSON.stringify(Object.fromEntries(filters))); } catch (_) {}
   syncFilterBtn();
   renderFilterPop();
+  if (subtitle) return renderLocalSubtitleTasks();
   $("task-list").__key = "";
   renderTasks();
 }
@@ -841,18 +900,18 @@ $("filter-btn")?.addEventListener("click", (e) => {
 });
 $("filter-pop")?.addEventListener("change", (e) => {
   const b = e.target;
-  if (b.dataset.all) filterState[b.dataset.all].clear();
-  else if (b.dataset.k) {
-    if (b.checked) filterState[b.dataset.k].add(b.dataset.v);
-    else filterState[b.dataset.k].delete(b.dataset.v);
+  const filters = activeTaskFilters();
+  if (filters[b.dataset.all]) filters[b.dataset.all].clear();
+  else if (filters[b.dataset.k]) {
+    if (b.checked) filters[b.dataset.k].add(b.dataset.v);
+    else filters[b.dataset.k].delete(b.dataset.v);
   }
   applyFilter();
 });
 $("filter-pop")?.addEventListener("click", (e) => {
   e.stopPropagation();
   if (e.target.id === "filter-reset") {
-    filterState.sources.clear();
-    filterState.types.clear();
+    Object.values(activeTaskFilters()).forEach(group => group.clear());
     applyFilter();
   }
 });
@@ -914,7 +973,12 @@ function updateTaskStatus(el, value, spin) {
   if (el.dataset.mode !== mode) {
     el.dataset.mode = mode;
     el.innerHTML = taskStatusHtml(value, spin);
-  } else if (!spin && el.textContent !== value) {
+  } else if (spin) {
+    let label = el.querySelector(".spin + span");
+    if (value && !label) el.append(label = document.createElement("span"));
+    if (label && value && label.textContent !== value) label.textContent = value;
+    if (label && !value) label.remove();
+  } else if (el.textContent !== value) {
     el.textContent = value;
   }
 }
@@ -932,6 +996,7 @@ function rowHtml(t) {
   const kind = taskKind(t);
   const origin = t.originLabel || kind;
   const ownShare = isOwnBaiduShare(t);
+  const browserHelp = xpcMetadataRefused(t);
   const actBtn = t.creating ? "" :
     t.status === "done"
       ? `<button class="circle sm" data-act="redl" title="重新下载"><svg class="ic"><use href="#i-dl-box"/></svg></button>
@@ -947,7 +1012,7 @@ function rowHtml(t) {
   const missing = !!t.missing;
   // 文件没了，这些信息仍然有用：认得出是哪个版本，才好决定要不要重下
   const metaBody = `<span class="res"${v.resText ? "" : ' style="display:none"'}>${escapeHtml(v.resText)}</span>
-        <span class="task-subtitles subtitle-controls">${renderSubtitleControls(t)}</span>
+        <span class="task-subtitles subtitle-controls">${renderSubtitleControls(t, false)}</span>
         <span class="sz">${escapeHtml(v.sizeText)}</span>
         ${v.timeText ? `<span class="tm">${escapeHtml(v.timeText)}</span>` : ""}`;
 
@@ -963,20 +1028,96 @@ function rowHtml(t) {
       </div>
     </div>
     <div class="task-tail">
-      <div class="task-acts">${!t.creating && canPlay(t) ? `<button class="circle sm" data-act="play" title="${t.status === "done" ? "播放" : "边下边播"}"><svg class="ic"><use href="#i-play"/></svg></button>` : ""}${actBtn}</div>
-      <div class="task-right${v.mainSpin ? " spinning" : ""}">
-        <div class="main-val" data-mode="${v.mainSpin ? "spin" : "text"}">${taskStatusHtml(v.mainSpin ? "" : v.mainVal, v.mainSpin)}</div>
+      <div class="task-acts"><span class="task-subtitle-acts">${renderCompletedSubtitleActions(t)}</span>${!t.creating && canPlay(t) ? `<button class="circle sm" data-act="play" title="${t.status === "done" ? "播放" : "边下边播"}"><svg class="ic"><use href="#i-play"/></svg></button>` : ""}${actBtn}</div>
+      <div class="task-right${v.mainSpin && !v.mainVal ? " spinning" : ""}"${v.transferPending ? " data-transfer-pending" : ""}${v.subtitleFailed ? " data-subtitle-failed" : ""}>
+        <div class="main-val" data-mode="${v.mainSpin ? "spin" : "text"}">${taskStatusHtml(v.mainVal, v.mainSpin)}</div>
         <div class="sub-val" data-mode="${v.subSpin ? "spin" : "text"}"${v.subTip ? ` data-tip="${escapeHtml(v.subTip)}"` : ""}>${taskStatusHtml(v.subVal, v.subSpin)}</div>
       </div>
     </div>
     ${isErr
-      ? `<div class="err-line"><span class="err-text">${escapeHtml(errSummary(err))}</span><button class="err-more" data-act="errinfo">详情</button></div>`
+      ? `<div class="err-line"><span class="err-text">${escapeHtml(browserHelp ? xpcErrorTitle() : errSummary(err))}</span><button class="err-more${browserHelp ? " browser-help" : ""}" data-act="errinfo">${browserHelp ? "查看解决办法" : "详情"}</button></div>`
       : `<div class="bar${v.indet ? " indet" : ""}"><i${v.indet ? "" : ` style="width:${v.pct}%"`}></i></div>`}
   </div>`;
 }
 
 /// 列表里只放一句话：friendly_error 把人话写在第一段，后面才是英文原文。
 /// 没有人话的原始报错，去掉 yt-dlp 的「[站点] id:」前缀，长了由样式截断，全文在「详情」里
+// This is a fallback for a confirmed failure of the built-in extractor. It
+// never blocks a pasted link up front, retries a rejected request, or opens a page without a click.
+function xpcMetadataRefused(task) {
+  if (task?.status !== "error") return false;
+  const message = String(task.shandianError || "");
+  return (/\[xinpianchang\]/i.test(message) || !!xpcPageUrl(task)) &&
+    /unable to download json metadata/i.test(message) && /(?:http error|status)\s*403\b/i.test(message);
+}
+
+function xpcPageUrl(task) {
+  try {
+    const url = new URL(task?.meta?.req?.url || "");
+    if (/^https?:$/.test(url.protocol) && !url.username && !url.password && !url.port &&
+        ["xinpianchang.com", "www.xinpianchang.com"].includes(url.hostname) && /^\/a[0-9]+\/?$/.test(url.pathname)) {
+      return url.href;
+    }
+  } catch (_) {}
+  return "";
+}
+
+function xpcErrorTitle() {
+  return "站点拒绝了应用内解析（403），可从浏览器网页发起";
+}
+
+async function showBrowserExtensionSettings() {
+  await switchView("settings");
+  const guide = $("extension-install-guide");
+  if (guide) guide.open = true;
+  $("browser-extension-card")?.scrollIntoView({block:"nearest"});
+  const first = ["btn-ext-chrome", "btn-ext-edge", "btn-ext-folder"].map($).find(button => button && !button.hidden);
+  first?.focus({preventScroll:true});
+}
+
+let xpcHelpDialog = null;
+function showXpcDownloadHelp(task) {
+  if (xpcHelpDialog) return xpcHelpDialog;
+  xpcHelpDialog = (async () => {
+    const url = xpcPageUrl(task);
+    const status = await invoke("extension_status").catch(() => null);
+    const choose = await askChoice({
+      title: "新片场拒绝了这次应用内解析（403）",
+      desc: !status?.connected
+        ? "1. 没有安装或启用扩展？点「安装或检查扩展」，在常用浏览器完成一次安装。\n2. 点「打开原网页」。确认视频在浏览器里可以正常播放，再点网页里的「闪电下载」。"
+        : "1. 点「打开原网页」，确认视频在浏览器里能正常播放。\n2. 点网页里的「闪电下载」。如果看不到按钮，请检查扩展是否在当前浏览器启用。",
+      buttons: [
+        { label: "复制报错", value: "copy" },
+        { label: "安装或检查扩展", value: "setup", primary: !status?.connected || !url },
+        ...(url ? [{ label: "打开原网页", value: "open", primary: !!status?.connected }] : []),
+      ],
+    });
+    if (choose === "setup") await showBrowserExtensionSettings();
+    if (choose === "open" && url) await invoke("open_url", {url}).catch(error => toast(String(error)));
+    if (choose === "copy") toast((await copyText(task.shandianError)) ? "已复制报错" : "复制失败");
+  })().finally(() => { xpcHelpDialog = null; });
+  return xpcHelpDialog;
+}
+
+let seenXpcParseFailures = null;
+let lastXpcHelpToast = -Infinity;
+function notifyXpcParseFailures(tasks) {
+  const failures = tasks.filter(xpcMetadataRefused);
+  const fresh = seenXpcParseFailures ? failures.filter(task => !seenXpcParseFailures.has(task.id)) : [];
+  seenXpcParseFailures = new Set(failures.map(task => task.id));
+  // Skip historical failures at startup. Each affected card keeps its own help
+  // button, but multiple failures do not stack modal dialogs.
+  if (!fresh.length || Date.now() - lastXpcHelpToast < 12_000) return;
+  lastXpcHelpToast = Date.now();
+  const close = toast(
+    fresh.length > 1 ? `有 ${fresh.length} 条新片场任务解析失败，可从浏览器网页发起。` : "新片场解析被拒（403），可从浏览器网页发起。",
+    { action: { label: "查看解决办法", run: () => {
+      close();
+      void showXpcDownloadHelp(fresh[0]).catch(error => toast(String(error)));
+    }}}
+  );
+}
+
 function errSummary(err) {
   const first = String(err || "").split("\n").map((s) => s.trim()).find(Boolean) || "下载失败";
   return first.replace(/^\[[^\]]+\]\s*[^\s:]*:\s*/, "");
@@ -1008,7 +1149,7 @@ function subtitleState(t) {
 }
 
 function rowVals(t) {
-  if (t.creating) return { pct:0, indet:true, name:t.name, subsText:"", mainVal:"正在准备", mainSpin:true, subSpin:false, subVal:"正在准备", subTip:"", sizeText:"", timeText:fmtTime(t.created), resText:"" };
+  if (t.creating) return { pct:0, indet:true, name:t.name, subsText:"", mainVal:"", mainSpin:true, subSpin:false, subVal:"正在准备", subTip:"", sizeText:"", timeText:fmtTime(t.created), resText:"" };
   const total = t.meta?.res?.size || 0;
   const done = t.progress?.downloaded || 0;
   const run = t.status === "running";
@@ -1039,6 +1180,12 @@ function rowVals(t) {
   const paused = t.status === "pause";
   const isErr = t.status === "error";
 
+  const subtitle = t.status === "done"
+    ? pendingSubtitleExports.has(t.id)
+      ? {label:localSubtitleStageWaiting(pendingSubtitleExports.get(t.id)) ? "等待导出" : "正在导出",detail:pendingSubtitleExports.get(t.id)}
+      : subtitleTaskProgress(t)
+    : null;
+  const subtitleResult = t.status === "done" && !subtitle ? subtitleTaskResult(t) : null;
   let mainVal = STATUS[t.status] || t.status;
   let subVal = "";
   let subTip = "";
@@ -1064,11 +1211,12 @@ function rowVals(t) {
     // 原因在下面的报错行，这里不再说一遍
     mainVal = "出错";
   } else if (t.status === "done") {
-    mainVal = "已完成";
-    // NAS 正在补字幕等后台步骤：写出来，免得点了没反应
-    if (t.collectionPolishBusy) subVal = `润色字幕 ${t.collectionPolishBusy} 项`;
-    else if (t.collectionPolishFailed) subVal = `润色失败 ${t.collectionPolishFailed} 项`;
-    else if (t.collectionPolished) subVal = `字幕已润色 ${t.collectionPolished} 项`;
+    mainVal = subtitle?.label || subtitleResult?.label || "已完成";
+    if (subtitle) subVal = subtitle.detail;
+    else if (subtitleResult?.error) subTip = subVal = subtitleResult.error;
+    else if (t.collectionPolishBusy) subVal = `正在处理 ${t.collectionPolishBusy} 集字幕`;
+    else if (t.collectionPolishFailed) subVal = `${t.collectionPolishFailed} 集字幕处理失败`;
+    else if (t.collectionPolished) subVal = `${t.collectionPolished} 集字幕已处理`;
     else if (t.stage && !t.stage.includes("字幕")) subVal = t.stage;
     else
     // 文件已存在被 yt-dlp 跳过时要显示出来，否则像「秒下完成」
@@ -1087,7 +1235,13 @@ function rowVals(t) {
   // 启动头 3 秒内核还在恢复任务、速度还没测出来，这时别转圈——那几秒的「连接中」
   // 只是启动过程，用户看到的就是「一打开就在转」（旧版本刷新慢，没那么显眼）
   const settled = performance.now() - BOOT_AT > 3000;
-  const mainSpin = !spd && !t.stage && !checking && !checkFailed && !lastBit && !stall && t.status !== "wait" && ACTIVE.has(t.status) && settled;
+  const connecting = !spd && !t.stage && !checking && !checkFailed && !lastBit && !stall && t.status !== "wait" && ACTIVE.has(t.status) && settled;
+  const pending = state.transferActions.get(t.id);
+  const mainSpin = pending ? pending.loading : !!subtitle || connecting;
+  if (pending) {
+    mainVal = pending.label;
+    subVal = pct ? `${Math.round(pct)}%` : "";
+  } else if (connecting) mainVal = "";
   const subSpin = t.status === "done" && isBaiduFileTask(t) && subVal === "正在校验本地文件…";
   // timeText 只在重建行时用（updateRow 不碰它）：created 不会变，放这儿不会让结构 key 抖
   // resText 是分辨率小字（契约：t.resolution，可能没有），下载中可能从空补上，updateRow 会跟着刷
@@ -1097,7 +1251,7 @@ function rowVals(t) {
   const sizeText = t.status === "done"
     ? bytes(total || done)
     : `${bytes(done || (isBt(t) && barHigh[t.id]?.done) || 0)}${total && !sizeUnknown ? " / " + bytes(total) : ""}`;
-  return { pct, indet, name, subsText: t.subs && subtitleState(t).label ? `${t.subs} · ${subtitleState(t).label}` : t.subs || subtitleState(t).label, mainVal, mainSpin, subSpin, subVal, subTip, sizeText, timeText: fmtTime(t.created), resText: t.resolution || "" };
+  return { pct, indet, name, subsText: t.subs && subtitleState(t).label ? `${t.subs} · ${subtitleState(t).label}` : t.subs || subtitleState(t).label, mainVal, mainSpin, subSpin, subVal, subTip, transferPending: !!pending, subtitleFailed: !!subtitleResult?.error, sizeText, timeText: fmtTime(t.created), resText: t.resolution || "" };
 }
 
 /// 缩略图缓存：id -> data URI。
@@ -1324,8 +1478,7 @@ function downloadEmptyMarkup(watchClipboard) {
     <li lang="en">Vimeo</li><li lang="en">Facebook</li><li lang="en">Instagram</li><li lang="en">X</li><li>抖音</li>
     <li>小红书</li><li data-tip="在微信视频号点分享按钮，再选择复制链接">微信视频号</li><li>快手</li><li>微博</li><li>新片场</li>
     <li lang="en">GitHub</li><li lang="en">Hugging Face</li>
-    <li data-tip="在新建下载中粘贴百度网盘分享链接，可选择分享中的文件下载。">百度分享</li>
-    <li data-tip="支持百度网盘、夸克、阿里云盘、UC、123 云盘、迅雷、光鸭、天翼、移动。各网盘支持的操作及下载能力有差异，可查看网页内的「闪电下载」或扩展里的选文件入口，随时可能发生变化，不保证稳定性，速度受会员影响。">各种网盘</li>
+    <li data-tip="支持百度网盘、夸克、阿里云盘、UC、123 云盘、迅雷、光鸭、天翼、移动。各网盘支持的操作及下载能力有差异，可查看网页内的「闪电下载」或扩展里的选文件入口，随时可能发生变化，不保证稳定性，部分网盘速度受会员影响。">网盘</li>
     <li data-tip="关联 PikPak 后可离线中转">PikPak 离线</li>
     <li>网页音视频</li><li lang="en">Pixabay</li><li>爱给</li>
     <li data-tip="通过扩展查找网页提供的 VTT、SRT 等字幕文件">字幕文件</li>
@@ -1335,7 +1488,7 @@ function downloadEmptyMarkup(watchClipboard) {
 }
 
 function renderTasks() {
-  if (rowDragging) return; // 拖动中别重排，松手再画
+  if (rowDragging || state.view === "local-subtitle") return;
   const box = $("task-list");
   const q = state.query.trim().toLowerCase();
 
@@ -1436,14 +1589,46 @@ try {
 } catch (_) {}
 
 function syncSortIcon() {
-  $("sort-btn")?.classList.toggle("asc", sortPref.dir > 0);
+  const pref = state.view === "local-subtitle" ? localSubtitleSort : sortPref;
+  $("sort-btn")?.classList.toggle("asc", pref.key !== "manual" && pref.dir > 0);
 }
 syncSortIcon();
 
+function episodeSortKey(name) {
+  if (!name) return null;
+  const seasonEpisode = /(?:season|s)[ ._-]*(\d{1,4})[ ._-]*(?:episode|ep|e)[ ._-]*(\d{1,4})(?!\d)/i.exec(name)
+    || /第\s*(\d{1,4})\s*季[ ._-]*第?\s*(\d{1,4})\s*[集话話]/.exec(name);
+  if (seasonEpisode) return [+seasonEpisode[1], +seasonEpisode[2]];
+  const numberedEpisode = /(?:^|[^a-z0-9])(?:e|ep|episode)[ ._-]*(\d{1,4})(?![a-z0-9])/i.exec(name)
+    || /第\s*(\d{1,4})\s*[集话話]/.exec(name);
+  return numberedEpisode ? [1, +numberedEpisode[1]] : null;
+}
+
+// Only replace recognized episode slots in each scope. Ordinary names keep
+// their existing time/provider/queue order, even when mixed with episode names.
+function sortEpisodeSlots(rows, nameOf, scopeOf = () => null) {
+  const groups = new Map();
+  rows.forEach((row, index) => {
+    const key = episodeSortKey(nameOf(row));
+    if (!key) return;
+    const scope = scopeOf(row);
+    if (!groups.has(scope)) groups.set(scope, []);
+    groups.get(scope).push({ row, index, key });
+  });
+  const ordered = rows.slice();
+  for (const slots of groups.values()) {
+    if (slots.length < 2) continue;
+    const sorted = slots.slice().sort((a, b) =>
+      a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.index - b.index);
+    slots.forEach(({ index }, i) => ordered[index] = sorted[i].row);
+  }
+  return ordered;
+}
+
 const textOrder = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 /// 每种排序怎么比。同值时按时间新的在前，顺序才稳定
-function comparer(get) {
-  const { key, dir } = sortPref;
+function comparer(get, pref = sortPref) {
+  const { key, dir } = pref;
   const f = get[key];
   return (a, b) => {
     const x = f(a), y = f(b);
@@ -1481,22 +1666,27 @@ $("sort-btn")?.addEventListener("click", () => {
   }
   menu.dataset.owner = "sort";
   menu.innerHTML = "";
-  for (const s of SORTS) {
+  const subtitle = state.view === "local-subtitle";
+  const pref = subtitle ? localSubtitleSort : sortPref;
+  for (const s of subtitle ? LOCAL_SUBTITLE_SORTS : SORTS) {
     const b = document.createElement("button");
     b.className = "ctx-item";
     b.textContent = s.label;
-    if (s.key === sortPref.key) {
+    if (s.key === pref.key) {
       const mark = document.createElement("span");
       mark.className = "sort-mark";
-      mark.textContent = sortPref.dir < 0 ? "↓" : "↑";
+      mark.textContent = s.key === "manual" ? "✓" : pref.dir < 0 ? "↓" : "↑";
       b.append(mark);
     }
     b.addEventListener("click", () => {
       // 再点当前项就反过来
-      sortPref = s.key === sortPref.key ? { key: s.key, dir: -sortPref.dir } : { key: s.key, dir: s.dir };
-      try { localStorage.setItem("sd.sort", JSON.stringify(sortPref)); } catch (_) {}
+      const next = { key: s.key, dir: s.key === pref.key && s.key !== "manual" ? -pref.dir : s.dir };
+      if (subtitle) localSubtitleSort = next;
+      else sortPref = next;
+      try { localStorage.setItem(subtitle ? LOCAL_SUBTITLE_SORT_KEY : "sd.sort", JSON.stringify(next)); } catch (_) {}
       syncSortIcon();
       closeCtx();
+      if (subtitle) return renderLocalSubtitleTasks();
       $("task-list").__key = "";
       renderTasks();
     });
@@ -1513,6 +1703,39 @@ $("sort-btn")?.addEventListener("click", () => {
 
 let rowDragging = false;
 const DRAG_MAX_CARDS = 10;
+
+function createTaskDragStack(group, bounds, gap = 0) {
+  const ghost = document.createElement("div");
+  ghost.className = "drag-stack";
+  ghost.inert = true;
+  ghost.setAttribute("aria-hidden", "true");
+  for (const source of group.slice(0, DRAG_MAX_CARDS)) {
+    const card = source.cloneNode(true);
+    for (const attr of ["data-id", "data-local-subtitle-row", "data-subtitle-job", "tabindex"]) card.removeAttribute(attr);
+    card.classList.remove("sel");
+    card.classList.add("drag-ghost");
+    card.style.marginBottom = `${gap}px`;
+    ghost.append(card);
+  }
+  if (group.length > DRAG_MAX_CARDS) {
+    const count = document.createElement("span");
+    count.className = "drag-count";
+    count.textContent = group.length;
+    ghost.append(count);
+  }
+  ghost.style.left = `${bounds.left}px`;
+  ghost.style.width = `${bounds.width}px`;
+  ghost.style.top = `${bounds.top}px`;
+  document.body.append(ghost);
+  return ghost;
+}
+
+// A release can synthesize a click. It must not change the selection after a drag.
+function suppressDragClick() {
+  const eat = event => { event.stopPropagation(); event.preventDefault(); };
+  addEventListener("click", eat, {capture:true, once:true});
+  setTimeout(() => removeEventListener("click", eat, {capture:true}), 50);
+}
 let queueOrder = [];
 try { queueOrder = JSON.parse(localStorage.getItem("sd.queueOrder") || "[]"); } catch (_) {}
 if (!Array.isArray(queueOrder)) queueOrder = [];
@@ -1617,27 +1840,7 @@ $("task-list").addEventListener("pointerdown", (e) => {
     // 拖着的就是真实的卡片，最多叠 10 张，再多看数字
     const shown = group.slice(0, DRAG_MAX_CARDS);
     stackTop = Math.max(0, shown.indexOf(row)) * step;
-    ghost = document.createElement("div");
-    ghost.className = "drag-stack";
-    for (const source of shown) {
-      const card = source.cloneNode(true);
-      card.removeAttribute("data-id");
-      card.removeAttribute("tabindex");
-      card.classList.remove("sel");
-      card.classList.add("drag-ghost");
-      card.style.marginBottom = `${step - height}px`;
-      ghost.append(card);
-    }
-    if (group.length > DRAG_MAX_CARDS) {
-      const count = document.createElement("span");
-      count.className = "drag-count";
-      count.textContent = group.length;
-      ghost.append(count);
-    }
-    ghost.style.left = `${r.left}px`;
-    ghost.style.width = `${r.width}px`;
-    ghost.style.top = `${r.top - stackTop}px`;
-    document.body.append(ghost);
+    ghost = createTaskDragStack(group, {left:r.left,width:r.width,top:r.top-stackTop}, step - height);
     group.forEach((x) => x.classList.add("drag-source"));
     rows.forEach((x) => x.classList.add("drag-shift"));
     // 贴着列表上下边缘时自动滚动
@@ -1663,9 +1866,7 @@ $("task-list").addEventListener("pointerdown", (e) => {
     if (!moved) return;
     clearInterval(scrollTimer);
     // 松手后浏览器可能补一个 click，别让它把选择改掉。也可能不补，所以很快撤掉，不能吃下一次点击
-    const eat = (ce) => { ce.stopPropagation(); ce.preventDefault(); };
-    addEventListener("click", eat, { capture: true, once: true });
-    setTimeout(() => removeEventListener("click", eat, { capture: true }), 50);
+    suppressDragClick();
     // 落进空位，动画结束再真正换顺序，不会闪
     const dest = commit ? target : rows.indexOf(group[0]);
     const offset = scroller.scrollTop - scroll0;
@@ -1840,11 +2041,23 @@ function updateRow(row, t) {
   }
   const subtitles = row.querySelector(".task-subtitles");
   if (subtitles) {
-    const markup = renderSubtitleControls(t);
+    const markup = renderSubtitleControls(t, false);
     if (subtitles.innerHTML !== markup) {
       const focus = subtitles.contains(document.activeElement) ? document.activeElement.dataset.subtitleAction : null;
       subtitles.innerHTML = markup;
       if (focus) subtitles.querySelector(`[data-subtitle-action="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+    }
+  }
+  const subtitleActions = row.querySelector(".task-subtitle-acts");
+  if (subtitleActions) {
+    const markup = renderCompletedSubtitleActions(t);
+    if (subtitleActions._subtitleActions !== markup) {
+      subtitleActions._subtitleActions = markup;
+      if (subtitleActions.innerHTML !== markup) {
+        const focus = subtitleActions.contains(document.activeElement) && document.activeElement.dataset.subtitleAction;
+        subtitleActions.innerHTML = markup;
+        if (focus) (subtitleActions.querySelector(`[data-subtitle-action="${CSS.escape(focus)}"]`) || row).focus({preventScroll:true});
+      }
     }
   }
   const sz = row.querySelector(".task-meta .sz");
@@ -1863,8 +2076,11 @@ function updateRow(row, t) {
       missing.textContent = t.collectionMissing + " 项缺失";
     }
   }
-  row.querySelector(".task-right")?.classList.toggle("spinning", v.mainSpin);
-  updateTaskStatus(row.querySelector(".main-val"), v.mainSpin ? "" : v.mainVal, v.mainSpin);
+  const right = row.querySelector(".task-right");
+  right?.classList.toggle("spinning", v.mainSpin && !v.mainVal);
+  right?.toggleAttribute("data-transfer-pending", v.transferPending);
+  right?.toggleAttribute("data-subtitle-failed", !!v.subtitleFailed);
+  updateTaskStatus(row.querySelector(".main-val"), v.mainVal, v.mainSpin);
   const sub = row.querySelector(".sub-val");
   if (sub) {
     updateTaskStatus(sub, v.subVal, v.subSpin);
@@ -1873,13 +2089,20 @@ function updateRow(row, t) {
   }
   const errEl = row.querySelector(".err-text");
   if (errEl) {
-    const text = errSummary(t.shandianError);
+    const browserHelp = xpcMetadataRefused(t);
+    const text = browserHelp ? xpcErrorTitle() : errSummary(t.shandianError);
     if (errEl.textContent !== text) errEl.textContent = text;
+    const action = row.querySelector(".err-more");
+    if (action) {
+      const label = browserHelp ? "查看解决办法" : "详情";
+      if (action.textContent !== label) action.textContent = label;
+      action.classList.toggle("browser-help", browserHelp);
+    }
   }
 }
 
 function syncSpeedVisibility(hasRunning) {
-  const hidden=!$("hero").hidden || !hasRunning;
+  const hidden=state.view === "local-subtitle" || !$("hero").hidden || !hasRunning;
   $("top-speed").hidden=hidden;
   $("top-speed-group").hidden=hidden;
 }
@@ -1913,6 +2136,7 @@ function renderSpeed() {
 
 function renderAll() {
   renderSidebar();
+  if (state.view === "local-subtitle") return;
   renderTasks();
   renderSpeed();
   ensureSparkLoop();
@@ -1927,6 +2151,43 @@ async function loadThunder() {
   thunderInfo = await invoke("thunder_status").catch(() => thunderInfo);
   const el = $("thunder-state");
   if (el) el.textContent = thunderInfo.installed ? "已检测到迅雷" : "未检测到迅雷";
+}
+
+const PORTABLE_GUIDE_KEY = "sd.portableGuideShown";
+let portableToolsReady = false;
+let portableGuideShown = false;
+
+function showPortableGuide() {
+  if (!portableToolsReady || portableGuideShown || document.hidden || !document.hasFocus()) return;
+  portableGuideShown = true;
+  // 只在便携主窗口真正获得焦点时记一次，不按版本号或解压路径重复提示。
+  try {
+    if (localStorage.getItem(PORTABLE_GUIDE_KEY) === "1") return;
+    localStorage.setItem(PORTABLE_GUIDE_KEY, "1");
+  } catch (_) {
+    return; // 无法记住已提示时保留设置入口，避免每次启动打扰。
+  }
+  toast("正在使用便携版。需要桌面和开始菜单入口？", {
+    action:{label:"创建快捷方式", run:() => openPortableTool("shortcuts")},
+    dismissLabel:"暂不创建",
+  });
+}
+
+async function openPortableTool(action) {
+  if (!portableToolsReady || !invoke) return;
+  try { await invoke("open_portable_tool", {action}); }
+  catch (error) { toast(String(error)); }
+}
+
+async function initPortableTools() {
+  if (!invoke || !$("portable-tools-card")) return;
+  portableToolsReady = await invoke("portable_tools_available").catch(() => false);
+  if (!portableToolsReady) return;
+  $("portable-tools-card").hidden = false;
+  $("btn-portable-shortcuts").onclick = () => openPortableTool("shortcuts");
+  $("btn-portable-uninstall").onclick = () => openPortableTool("uninstall");
+  window.addEventListener("focus", showPortableGuide);
+  showPortableGuide();
 }
 
 function renderSettings() {
@@ -1957,24 +2218,138 @@ function renderSettings() {
   setSwitch("sw-confirm", state.settings.settings.confirmNew);
   setSwitch("sw-polish", !!state.settings.settings.subtitlePolish);
   loadSubtitleAiSettings();
-  // 没检测到 Ollama 就不显示这一行
-  invoke("ollama_models").then((models) => {
-    $("polish-row").hidden = false;
-    $("polish-model-row").hidden = !models.length || $("subtitle-ai-provider").value !== "ollama";
-    $("polish-mode-row").hidden = false;
-    $("set-polish-mode").value = state.settings.settings.polishMode === "translate" ? "translate" : "polish";
-    const sel = $("set-polish-model");
-    sel.innerHTML = "";
-    for (const m of models) sel.add(new Option(m, m));
-    sel.value = models.includes(state.settings.settings.polishModel) ? state.settings.settings.polishModel : models[0] || "";
-    syncCustomSelects();
-  }).catch(() => {});
+  $("set-polish-mode").value = state.settings.settings.polishMode === "translate" ? "translate" : "polish";
+  void refreshSubtitleService();
+  void refreshWhisperTools();
   renderCookies();
 }
 
+function renderWhisperStatus(message, progress = null) {
+  const status = $("whisper-state");
+  if (status.textContent !== message) status.textContent = message;
+  const bar = $("whisper-progress");
+  const label = $("whisper-percent");
+  const percent = progress?.total > 0
+    ? Math.min(100, Math.floor(progress.received * 100 / progress.total))
+    : null;
+  bar.hidden = !progress;
+  bar.classList.toggle("indet", !!progress && percent === null);
+  bar.firstElementChild.style.width = percent === null ? "" : percent + "%";
+  if (percent === null) bar.removeAttribute("aria-valuenow");
+  else bar.setAttribute("aria-valuenow", percent);
+  label.hidden = percent === null;
+  label.textContent = percent === null ? "" : " " + percent + "%";
+}
+
+async function refreshWhisperTools() {
+  const button = $("whisper-install");
+  if (!invoke || !button || button.dataset.installing) return;
+  try {
+    const ready = await invoke("whisper_ready");
+    if (button.dataset.installing) return;
+    renderWhisperStatus(ready ? "本地模型可用" : "无文本字幕时可用本机音轨转写");
+    button.hidden = ready;
+  } catch (error) {
+    if (!button.dataset.installing) renderWhisperStatus(String(error));
+  }
+}
+
+$("whisper-install")?.addEventListener("click", async () => {
+  const button = $("whisper-install");
+  button.disabled = true;
+  button.dataset.installing = "1";
+  renderWhisperStatus("正在准备安装…", {});
+  try {
+    await invoke("install_whisper");
+    renderWhisperStatus("本地模型可用");
+    button.hidden = true;
+  } catch (error) {
+    renderWhisperStatus(String(error));
+    button.textContent = "重试安装";
+  } finally {
+    delete button.dataset.installing;
+    button.disabled = false;
+  }
+});
+
 let subtitleAiSettings = null;
 let subtitleModelsRevision = 0;
+let subtitleServiceStatus = null;
+let subtitleStatusRequest = null;
+let subtitleStatusRevision = 0;
+
+function renderSubtitleServiceStatus() {
+  const status = subtitleServiceStatus;
+  const id = $("subtitle-ai-provider").value;
+  if (id && (!status || status.id === id)) {
+    const text = status?.message || "正在检测字幕服务…";
+    setSubtitleAiConnection(status ? (status.available ? "ready" : "error") : "pending", text);
+    const select = $("set-polish-model");
+    if (status?.id === "ollama") {
+      select.replaceChildren(...(status.models || []).map(model => new Option(model, model)));
+      select.value = status.model || "";
+    }
+    $("polish-model-row").hidden = !isLocalSubtitleProvider(id);
+    // A pending check is not a service failure. Keep the rows in place until it resolves.
+    if (status) {
+      $("polish-row").hidden = !status.available;
+      $("polish-mode-row").hidden = !status.available;
+    }
+    syncCustomSelects();
+  }
+  if (!DIALOG) {
+    if (filesPanelId) drawFilesRows();
+    if (state.view !== "settings") renderTasks();
+  }
+}
+
+function refreshSubtitleService(force = false) {
+  if (!invoke) return Promise.resolve(null);
+  if (subtitleStatusRequest && !force) return subtitleStatusRequest;
+  const revision = ++subtitleStatusRevision;
+  if (force) {
+    subtitleServiceStatus = null;
+    renderSubtitleServiceStatus();
+  }
+  subtitleStatusRequest = invoke("subtitle_ai_status", { force }).catch(() => ({
+    available: false, id: $("subtitle-ai-provider").value, message: "暂时无法检测字幕服务",
+  })).then(status => {
+    if (revision !== subtitleStatusRevision) return null;
+    subtitleServiceStatus = status;
+    renderSubtitleServiceStatus();
+    return status;
+  }).finally(() => {
+    if (revision === subtitleStatusRevision) subtitleStatusRequest = null;
+  });
+  return subtitleStatusRequest;
+}
+
+function subtitleConfigChanged() {
+  ++subtitleStatusRevision;
+  subtitleStatusRequest = null;
+  subtitleServiceStatus = null;
+  if (cf?.video && !$("confirm").hidden) {
+    cf.hasSubtitleAi = false;
+    cf.subtitleAiStatus = "pending";
+    void checkCfPolish(cf);
+  } else {
+    renderSubtitleServiceStatus();
+    if (!$("subtitle-ai-test").disabled) void refreshSubtitleService();
+  }
+}
+window.__TAURI__?.event?.listen("subtitle-ai-changed", subtitleConfigChanged);
+
 const MANUAL_SUBTITLE_MODEL = "__manual_model__";
+const isLocalSubtitleProvider = id => id === "ollama" || id === "llamacpp";
+
+function subtitleModelSelect() {
+  return $($("subtitle-ai-provider").value === "llamacpp" ? "set-polish-model" : "subtitle-ai-model-choice");
+}
+
+function showLocalSubtitleConfig(open) {
+  $("subtitle-ai-local-config").hidden = !open;
+  $("subtitle-ai-local-config-toggle").setAttribute("aria-expanded", String(open));
+}
 
 function setSubtitleAiConnection(state = "", message = "") {
   const status = $("subtitle-ai-connection");
@@ -1983,74 +2358,97 @@ function setSubtitleAiConnection(state = "", message = "") {
   icon.className = state === "pending" ? "spin" : "cloud-status-dot " + state;
   status.hidden = !state;
   $("subtitle-ai-note").hidden = !!state;
-  $("subtitle-ai-connection-text").textContent = message;
+  $("subtitle-ai-connection-text").textContent = message.replace(/^连接成功，[ ]*(.+?)[ ]*已返回文本。?$/, "连接成功 · $1");
+  if (message) {
+    status.dataset.tip = message;
+    status.setAttribute("aria-label", message);
+  } else {
+    delete status.dataset.tip;
+    status.removeAttribute("aria-label");
+  }
 }
 
-function renderSubtitleModelOptions(provider, model, available = null) {
-  const select = $("subtitle-ai-model-choice");
+function setSubtitleAiNote(message) {
+  const note = $("subtitle-ai-note");
+  note.textContent = message;
+  if (message) note.dataset.tip = message;
+  else delete note.dataset.tip;
+}
+
+function renderSubtitleModelOptions(provider, model, available = null, keepManual = false) {
+  const select = subtitleModelSelect();
   const ids = available === null ? provider.models : [
     ...provider.models.filter(id => available.includes(id)),
     ...available.filter(id => !provider.models.includes(id)),
   ];
   const hasDefault = !!provider.suggested && ids.includes(provider.suggested);
+  const autoLocal = provider.id === "llamacpp";
   const choices = hasDefault
     ? [new Option("默认 · " + provider.suggested, model === provider.suggested ? model : "")]
-    : [];
+    : autoLocal ? [new Option("自动选择", "")] : [];
   for (const id of new Set(ids)) {
     if (id !== provider.suggested && id !== MANUAL_SUBTITLE_MODEL) choices.push(new Option(id, id));
   }
   if (model && !ids.includes(model)) choices.push(new Option("当前配置 · " + model, model));
   choices.push(new Option("手动填写模型 ID", MANUAL_SUBTITLE_MODEL));
   select.replaceChildren(...choices);
-  select.value = model || (hasDefault ? "" : MANUAL_SUBTITLE_MODEL);
+  select.value = keepManual ? MANUAL_SUBTITLE_MODEL : model || (hasDefault || autoLocal ? "" : MANUAL_SUBTITLE_MODEL);
   $("subtitle-ai-model").value = select.value === MANUAL_SUBTITLE_MODEL ? model : "";
   $("subtitle-ai-model-manual-row").hidden = select.value !== MANUAL_SUBTITLE_MODEL;
+  select.dataset.provider = provider.id;
   select._customSelect?.close();
   initCustomSelect(select, { keyboard: true });
 }
 
 function subtitleModelDraft() {
-  const selected = $("subtitle-ai-model-choice").value;
+  const selected = subtitleModelSelect().value;
   return selected === MANUAL_SUBTITLE_MODEL ? $("subtitle-ai-model").value.trim() : selected;
 }
 
 function applySubtitleAccountModels(provider, models, model) {
-  const note = $("subtitle-ai-note");
   const missingDefault = !model && provider.suggested && !models.includes(provider.suggested);
-  renderSubtitleModelOptions(provider, model, models);
-  note.textContent = missingDefault
+  // Refresh the choices without changing the user's current input mode.
+  const keepManual = subtitleModelSelect().value === MANUAL_SUBTITLE_MODEL;
+  renderSubtitleModelOptions(provider, model, models, keepManual);
+  setSubtitleAiNote(missingDefault
     ? "当前账号未返回默认模型，请选择一个可用模型。"
-    : "已加载当前账号的模型。";
+    : provider.id === "llamacpp" ? "已读取 llama.cpp 模型。" : "已加载当前账号的模型。");
 }
 
 async function refreshSubtitleModels() {
   const id = $("subtitle-ai-provider").value;
   const provider = subtitleAiSettings?.providers.find(item => item.id === id);
-  if (!provider || id === "ollama") return;
+  if (!provider) return;
+  if (id === "ollama") {
+    const button = $("subtitle-ai-refresh-models");
+    button.disabled = true;
+    try { await refreshSubtitleService(true); }
+    finally { button.disabled = false; }
+    return;
+  }
   setSubtitleAiConnection();
   const endpoint = $("subtitle-ai-endpoint").value;
   const key = $("subtitle-ai-key").value;
-  if (id !== "custom" && !key.trim() && !subtitleAiSettings.accounts[id]?.hasKey) {
-    $("subtitle-ai-note").textContent = "填写 API Key 后可刷新账号模型。";
+  if (id !== "custom" && id !== "llamacpp" && !key.trim() && !subtitleAiSettings.accounts[id]?.hasKey) {
+    setSubtitleAiNote("填写 API Key 后可刷新账号模型。");
     return;
   }
   const revision = ++subtitleModelsRevision;
   const button = $("subtitle-ai-refresh-models");
-  const note = $("subtitle-ai-note");
   button.disabled = true;
-  note.textContent = "正在获取模型列表…";
+  setSubtitleAiNote("正在获取模型列表…");
   const isCurrent = () => revision === subtitleModelsRevision && $("subtitle-ai-provider").value === id
     && $("subtitle-ai-endpoint").value === endpoint && $("subtitle-ai-key").value === key;
   try {
     const models = await invoke("subtitle_ai_models", {providerId:id, endpoint, key:key || null});
     if (!isCurrent()) return;
     if (!models.length) {
-      note.textContent = "服务未返回模型，可从官方预设选择或手动填写。";
+      setSubtitleAiNote(id === "llamacpp" ? "llama.cpp 未返回文本模型，请确认已加载模型后重试。" : "服务未返回模型，可从官方预设选择或手动填写。");
       return;
     }
     applySubtitleAccountModels(provider, models, subtitleModelDraft());
   } catch (error) {
-    if (isCurrent()) note.textContent = String(error) + "。可从官方预设选择或手动填写。";
+    if (isCurrent()) setSubtitleAiNote(String(error) + (id === "llamacpp" ? "。确认 llama-server 已启动后重试。" : "。可从官方预设选择或手动填写。"));
   } finally {
     if (revision === subtitleModelsRevision) button.disabled = false;
   }
@@ -2068,6 +2466,8 @@ async function loadSubtitleAiSettings() {
   renderSubtitleAiSettings();
   initCustomSelect(select);
   syncCustomSelects();
+  renderSubtitleServiceStatus();
+  void refreshSubtitleService();
 }
 
 function renderSubtitleAiSettings(fetchModels = true) {
@@ -2078,43 +2478,69 @@ function renderSubtitleAiSettings(fetchModels = true) {
   const provider = subtitleAiSettings?.providers.find(item => item.id === id);
   if (!provider) return;
   const account = subtitleAiSettings.accounts[id] || {};
-  const local = id === "ollama";
+  const local = isLocalSubtitleProvider(id);
+  const llamacpp = id === "llamacpp";
+  const localSelect = $("set-polish-model");
+  const endpointRow = $("subtitle-ai-endpoint-row");
+  const keyRow = $("subtitle-ai-key-row");
+  const manualRow = $("subtitle-ai-model-manual-row");
+  const refresh = $("subtitle-ai-refresh-models");
+  const advanced = $("subtitle-ai-local-config-toggle");
   $("subtitle-ai-api").hidden = local;
   $("subtitle-ai-remote-footer").hidden = local;
-  $("polish-model-row").hidden = !local || !$("set-polish-model").options.length;
+  $("polish-model-row").hidden = !local;
   const actions = $(local ? "subtitle-ai-local-actions" : "subtitle-ai-remote-actions");
   actions.append($("subtitle-ai-test"), $("subtitle-ai-save"));
-  $(local ? "subtitle-ai-local-note" : "subtitle-ai-remote-note").append($("subtitle-ai-note"));
-  $("subtitle-ai-endpoint-row").hidden = id !== "custom";
-  $("subtitle-ai-endpoint").value = account.endpoint || "";
-  renderSubtitleModelOptions(provider, account.model || "");
+  $(local ? "subtitle-ai-local-note" : "subtitle-ai-remote-note").append($("subtitle-ai-note"), $("subtitle-ai-connection"));
+  if (local) $("subtitle-ai-local-model-actions").prepend(refresh);
+  else $("subtitle-ai-api-model-row").append(refresh);
+  advanced.hidden = !llamacpp;
+  if (llamacpp) {
+    $("subtitle-ai-local-config").append(endpointRow, keyRow, manualRow);
+  } else {
+    $("subtitle-ai-api").prepend(endpointRow);
+    $("subtitle-ai-api").append(manualRow, keyRow);
+    showLocalSubtitleConfig(false);
+  }
+  endpointRow.hidden = id !== "custom" && !llamacpp;
+  $("subtitle-ai-endpoint").placeholder = llamacpp ? provider.url : "https://example.com/v1";
+  const savedEndpoint = account.endpoint || (llamacpp ? provider.url : "");
+  const previousEndpoint = $("subtitle-ai-endpoint").value;
+  $("subtitle-ai-endpoint").value = savedEndpoint;
+  if (id === "ollama") {
+    if (localSelect.dataset.provider !== id) localSelect.replaceChildren();
+    localSelect.dataset.provider = id;
+  } else if (!llamacpp || localSelect.dataset.provider !== id || previousEndpoint !== savedEndpoint) {
+    if (llamacpp && localSelect.dataset.provider !== id) showLocalSubtitleConfig(false);
+    renderSubtitleModelOptions(provider, account.model || "");
+  }
   $("subtitle-ai-key").value = "";
-  $("subtitle-ai-key").placeholder = account.hasKey ? "已保存" : "输入 API Key";
+  $("subtitle-ai-key").placeholder = account.hasKey ? "已保存" : llamacpp ? "服务设了密钥时填写" : "输入 API Key";
   $("subtitle-ai-forget").hidden = !account.hasKey;
-  $("subtitle-ai-note").textContent = local ? "" : "使用 API 时会发送字幕文字给所选服务，可能按用量计费。";
-  if (fetchModels && id !== "ollama" && account.hasKey) void refreshSubtitleModels();
+  setSubtitleAiNote(llamacpp ? "请先启动 llama-server 并加载文本模型。"
+    : local ? "" : "使用 API 时会发送字幕文字给所选服务，可能按用量计费。");
+  if (fetchModels && id !== "ollama" && (account.hasKey || llamacpp)) void refreshSubtitleModels();
 }
 
 async function saveSubtitleAi(action) {
   const buttons = ["subtitle-ai-save", "subtitle-ai-test", "subtitle-ai-forget"].map($);
   if (buttons.some(button => button.disabled)) return;
   const provider = $("subtitle-ai-provider");
-  const note = $("subtitle-ai-note");
   const remoteTest = action === "test" && provider.value !== "ollama";
   const model = subtitleModelDraft();
   setSubtitleAiConnection();
-  if (action !== "forget" && provider.value !== "ollama" && !model && $("subtitle-ai-model-choice").value === MANUAL_SUBTITLE_MODEL) {
+  if (action !== "forget" && provider.value !== "ollama" && !model && subtitleModelSelect().value === MANUAL_SUBTITLE_MODEL) {
     if (remoteTest) setSubtitleAiConnection("error", "请选择模型或填写模型 ID。");
-    else note.textContent = "请选择模型或填写模型 ID。";
+    else setSubtitleAiNote("请选择模型或填写模型 ID。");
     return;
   }
   ++subtitleModelsRevision;
-  const controls = [...buttons, provider, ...["subtitle-ai-model-choice", "subtitle-ai-model", "subtitle-ai-endpoint", "subtitle-ai-key"].map($)];
+  const controls = [...buttons, provider, ...["subtitle-ai-model-choice", "set-polish-model", "subtitle-ai-model", "subtitle-ai-endpoint", "subtitle-ai-key"].map($)];
   controls.forEach(control => control.disabled = true);
   $("subtitle-ai-refresh-models").disabled = true;
   syncCustomSelects();
   if (remoteTest) setSubtitleAiConnection("pending", "正在测试连接…");
-  else note.textContent = action === "test" ? "正在测试连接…" : "正在保存…";
+  else setSubtitleAiNote(action === "test" ? "正在测试连接…" : "正在保存…");
   try {
     subtitleAiSettings = await invoke("save_subtitle_ai", {
       providerId: provider.value,
@@ -2125,17 +2551,11 @@ async function saveSubtitleAi(action) {
     });
     renderSubtitleAiSettings(false);
     $("subtitle-ai-refresh-models").disabled = true;
-    if (action === "test") {
-      if (!remoteTest) note.textContent = "正在测试连接…";
-      const message = await invoke("test_subtitle_ai");
-      if (remoteTest) setSubtitleAiConnection("ready", message);
-      else note.textContent = message;
-    } else {
-      note.textContent = action === "forget" ? "已清除密钥。" : "已保存。";
-    }
+    if (action !== "test") setSubtitleAiNote(action === "forget" ? "已清除密钥。" : "已保存。");
+    await refreshSubtitleService(action === "test");
   } catch (error) {
     if (remoteTest) setSubtitleAiConnection("error", "连接失败。 " + String(error));
-    else note.textContent = String(error);
+    else setSubtitleAiNote(String(error));
   } finally {
     controls.forEach(control => control.disabled = false);
     $("subtitle-ai-refresh-models").disabled = false;
@@ -2151,9 +2571,42 @@ $("subtitle-ai-model-choice").addEventListener("change", () => {
   const manual = $("subtitle-ai-model-choice").value === MANUAL_SUBTITLE_MODEL;
   $("subtitle-ai-model-manual-row").hidden = !manual;
   if (manual) $("subtitle-ai-model").focus();
+  else void rememberSubtitleSelection(subtitleModelDraft());
+});
+$("subtitle-ai-model").addEventListener("change", () => {
+  const model = subtitleModelDraft();
+  if (model) void rememberSubtitleSelection(model);
 });
 $("subtitle-ai-refresh-models").addEventListener("click", refreshSubtitleModels);
-$("subtitle-ai-provider").addEventListener("change", () => renderSubtitleAiSettings());
+$("subtitle-ai-local-config-toggle").addEventListener("click", () => {
+  showLocalSubtitleConfig($("subtitle-ai-local-config").hidden);
+});
+async function rememberSubtitleSelection(model = null) {
+  const provider = $("subtitle-ai-provider");
+  const settings = subtitleAiSettings;
+  if (!settings || provider.disabled) return;
+  const id = provider.value;
+  const modelChoice = subtitleModelSelect();
+  provider.disabled = modelChoice.disabled = true;
+  syncCustomSelects();
+  try {
+    subtitleAiSettings = await invoke("select_subtitle_ai", { providerId: id, model });
+    if (model === null) renderSubtitleAiSettings();
+    await refreshSubtitleService();
+  } catch (error) {
+    provider.value = settings.selected;
+    renderSubtitleAiSettings(false);
+    setSubtitleAiConnection("error", String(error));
+  } finally {
+    provider.disabled = modelChoice.disabled = false;
+    syncCustomSelects();
+  }
+}
+$("subtitle-ai-provider").addEventListener("change", () => {
+  renderSubtitleAiSettings(false);
+  setSubtitleAiConnection("pending", "正在检测字幕服务…");
+  void rememberSubtitleSelection();
+});
 $("subtitle-ai-save").addEventListener("click", () => saveSubtitleAi("save"));
 $("subtitle-ai-test").addEventListener("click", () => saveSubtitleAi("test"));
 $("subtitle-ai-forget").addEventListener("click", () => saveSubtitleAi("forget"));
@@ -2272,8 +2725,9 @@ async function installTool(key) {
 // 视频号与其他来源共用主窗口里的重复提示，只在用户确认后打开下载确认框。
 async function handleWeChatReady({url, opts}) {
   let handedOff = false;
+  let attemptedDialog = false;
   try {
-    const choice = await askDuplicate(url, opts.dir);
+    const choice = await askDuplicate(url, opts.dir, { foreground: true });
     if (!choice) return;
     opts.wechatDuplicateChecked = true;
     opts.wechatForce = !!choice.force;
@@ -2283,22 +2737,34 @@ async function handleWeChatReady({url, opts}) {
       await refreshTasks();
       revealTask(id);
     } else {
+      attemptedDialog = true;
       handedOff = !!(await openDialog("confirm", {url, opts}));
     }
   } catch (e) { toast(String(e)); }
   finally {
     if (!handedOff) await invoke("wechat_cancel", {ticket:opts.wechatTicket}).catch(() => {});
+    if (!attemptedDialog) void nextPending();
   }
 }
 
 if (!DIALOG && window.__TAURI__?.event?.listen) {
-  window.__TAURI__.event.listen("cloud-refresh-status",({payload})=>toast(payload.message));
+  window.__TAURI__.event.listen("cloud-refresh-status",({payload})=>{
+    if (payload.terminal && cloudRefresh?.id === payload.id) cloudRefresh = null;
+    toast(payload.message);
+  });
   window.__TAURI__.event.listen("cloud-resume-started", () => { toast("已收到百度网盘地址，正在核对原文件"); refreshTasks(); });
+  window.__TAURI__.event.listen("alipan-renewing", ({ payload: id }) => {
+    if (state.transferActions.get(id)?.label === "正在准备续传") setTransferAction(id, "正在获取新地址");
+  });
   window.__TAURI__.event.listen("cloud-refreshed",({payload})=>{if(cloudRefresh?.id===payload.id)cloudRefresh=null;toast("新地址已自动更新到原任务，继续下载");refreshTasks();});
   window.__TAURI__.event.listen("wechat-ready", ({payload}) => handleWeChatReady(payload));
   window.__TAURI__.event.listen("reveal-history",({payload})=>revealHistoryRecord(payload.id));
   window.__TAURI__.event.listen("tool-progress", (ev) => {
     const p = ev.payload || {};
+    if (p.key === "whisper") {
+      if ($("whisper-install")?.dataset.installing) renderWhisperStatus(p.message, p);
+      return;
+    }
     const el = $("tool-" + p.key);
     if (!el) return;
     if (p.stage === "start") {
@@ -2329,13 +2795,26 @@ function filterSettings(q) {
   const key = String(q || "").trim().toLowerCase();
   const pane = $("pane-settings");
   const text = (el) => [el.textContent, ...[...el.querySelectorAll("[data-tip]"), el].map((x) => x.dataset?.tip || ""), ...[...el.querySelectorAll("input")].map((x) => x.placeholder || "")].join(" ").toLowerCase();
+  const guide = $("extension-install-guide");
+  if (guide) {
+    if (key && text(guide.querySelector(".extension-steps")).includes(key)) {
+      if (!("beforeSearch" in guide.dataset)) guide.dataset.beforeSearch = String(guide.open);
+      guide.open = true;
+    } else if ("beforeSearch" in guide.dataset) {
+      guide.open = guide.dataset.beforeSearch === "true";
+      delete guide.dataset.beforeSearch;
+    }
+  }
   let any = false;
   pane.querySelectorAll(".set-card").forEach((card) => {
     const head = card.querySelector("h2");
     const headHit = !!key && !!head && text(head).includes(key);
+    const groups = key && !headHit
+      ? [...card.querySelectorAll("[data-search-together]")].filter(group => text(group).includes(key))
+      : [];
     let hit = false;
     card.querySelectorAll(".set-row").forEach((row) => {
-      const show = !key || headHit || text(row).includes(key);
+      const show = !key || headHit || text(row).includes(key) || groups.some(group => group.contains(row));
       row.classList.toggle("search-miss", !show);
       if (show && !row.hidden) hit = true;
     });
@@ -2354,15 +2833,17 @@ function filterSettings(q) {
   }
   empty.hidden = any || !key;
   // 设置页按命中的设置行计数
-  setSearchCount(key ? [...pane.querySelectorAll(".set-card:not(.search-miss) .set-row:not(.search-miss)")].filter((r) => !r.hidden).length : null);
+  setSearchCount(key ? [...pane.querySelectorAll(".set-card:not(.search-miss) .set-row:not(.search-miss)")].filter((r) => !r.hidden && !r.closest("details:not([open])")).length : null);
   empty.textContent = key ? `没有找到「${q.trim()}」相关的设置` : "";
   if (key) pane.querySelector(".scroll").scrollTop = 0;
 }
 
 async function switchView(view) {
+  const wasLocalSubtitle = state.view === "local-subtitle";
   if (state.view !== view) {
     if (filesPanelId) closeFilesPanel();
     if (ctxOpen()) closeCtx();
+    $("filter-pop").hidden = true;
   }
   if(state.view==="settings" && view!=="settings")suspendCloudSettings();
   state.view = view;
@@ -2370,17 +2851,28 @@ async function switchView(view) {
     x.classList.toggle("active", x.dataset.view === view);
   });
   const isSettings = view === "settings";
-  // 顶栏搜索框在设置页搜设置项；进出设置页时清空，两边的关键词不混用
-  if (isSettings !== settingsSearching) {
-    settingsSearching = isSettings;
-    $("search").value = "";
-    $("search-clear").hidden = true;
+  const isLocalSubtitle = view === "local-subtitle";
+  const search = $("search");
+  if (isLocalSubtitle) {
+    search.value = localSubtitleQuery;
+  } else if (isSettings !== settingsSearching) {
+    search.value = "";
     state.query = "";
     filterSettings("");
+  } else if (wasLocalSubtitle) {
+    search.value = state.query;
   }
-  $("search").placeholder = isSettings ? "搜索设置" : "搜索";
-  $("pane-downloads").hidden = isSettings;
+  settingsSearching = isSettings;
+  $("search-clear").hidden = !search.value;
+  search.placeholder = isSettings ? "搜索设置" : isLocalSubtitle ? "搜索字幕任务" : "搜索";
+  $("pane-downloads").hidden = isSettings || isLocalSubtitle;
   $("pane-settings").hidden = !isSettings;
+  $("pane-local-subtitle").hidden = !isLocalSubtitle;
+  $("top-actions").toggleAttribute("data-subtitle-tools", isLocalSubtitle);
+  $("new-btn-label").textContent = isLocalSubtitle ? "选择音视频" : "新建下载";
+  $("new-btn").dataset.tip = isLocalSubtitle ? "选择本地音视频，生成原声字幕或用 AI 翻译（Ctrl+N）" : "新建下载（Ctrl+N）";
+  $("new-btn").disabled = isLocalSubtitle && localSubtitlePicking;
+  if (isSettings) setTaskSelectionCount(0);
   $("view-title").textContent = TITLE[view] || "下载中";
   renderSpeed();
   // 「清理全部失效记录」只在已完成页有意义
@@ -2390,6 +2882,8 @@ async function switchView(view) {
   // 排序只放在看记录的页面；正在下载页的顺序靠拖动
   const sortBtn = $("sort-btn");
   if (sortBtn) sortBtn.hidden = view === "all" || view === "settings";
+  syncFilterBtn();
+  syncSortIcon();
   // 「清空历史」只在下载历史页出现，而且要真有记录才给按钮
   syncTrashClear();
   // 下载历史要先拉一遍记录再画
@@ -2401,6 +2895,13 @@ async function switchView(view) {
     loadTools();
     loadRpcInfo(); // 引擎可能刚起来，密钥这时才有值
     refreshCloudSettings();
+    refreshExt();
+    refreshExtensionFolder();
+  }
+  else if (isLocalSubtitle) {
+    refreshLocalSubtitleSources();
+    renderLocalSubtitleTasks();
+    void refreshSubtitleService();
   }
   else renderAll();
 }
@@ -2438,6 +2939,7 @@ async function refreshTasks() {
       watchStall();
       playDoneSound();
       notifyCollections();
+      notifyXpcParseFailures(state.tasks);
       // 封面补拉跟着任务刷新走：不管当前看哪个页面（哪怕列表是空的），补拉规则都得每秒过一遍
       fillThumbs();
       checkCollisions();
@@ -2622,7 +3124,7 @@ function notifyCollections() {
       invoke("notify_collection", { id: task.id, title: task.name }).catch(() => {});
     }
     if (previous?.polishing && !polishing && task.status === "done" && task.collectionFiles.every(file => file.taskId)) {
-      const heading = task.collectionPolishFailed ? `字幕润色结束，${task.collectionPolishFailed} 项失败` : "合集字幕已润色";
+      const heading = task.collectionPolishFailed ? `字幕处理结束，${task.collectionPolishFailed} 集失败` : "字幕处理完成";
       invoke("notify_collection", { id: task.id, title: task.name, heading }).catch(() => {});
     }
     observedCollections.set(task.id, { downloading: downloading || (!!previous?.downloading && task.status === "pause"), polishing });
@@ -2845,9 +3347,10 @@ if (!DIALOG && window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen("dialog-submit", ({ payload: { label, result } }) => {
     openDialogs.delete(label);
     browserHandoffDialogs.delete(label);
-    if ("feishuId" in result) {
+    if ("feishuId" in result || "cloudShareId" in result) {
       switchView("all");
-      refreshTasks().then(() => { if (result.feishuId) revealTask(result.feishuId); });
+      const id = result.cloudShareId || result.feishuId;
+      refreshTasks().then(() => { if (id) revealTask(id); });
       nextPending();
       return;
     }
@@ -2867,10 +3370,26 @@ if (!DIALOG && window.__TAURI__?.event?.listen) {
       switchView("all");
       refreshTasks();
       revealTask(result.wechatId);
+      nextPending();
       return;
     }
     if (result.substyle) {
       const { ok, fail, err } = result.substyle;
+      const local = result.substyle.local;
+      if (result.substyle.localBatch) return void applyLocalSubtitleBatchStyle(result.substyle.localBatch);
+      if (local) {
+        const job = localSubtitleTasks.find(task => task.id === local.id && task.output === local.previous);
+        if (job) {
+          if (local.configureOnly) job.nextLook = local.look;
+          else {
+            job.output = local.output;
+            job.look = local.look;
+            job.nextLook = local.look;
+          }
+          saveLocalSubtitleTasks();
+        }
+      }
+      if (local?.configureOnly) return toast("这条任务将使用所选字幕样式");
       toast(fail ? `已更新 ${ok} 个视频的字幕样式，${fail} 个没改成：${err}` : ok > 1 ? `已更新 ${ok} 个视频的字幕样式` : "字幕样式已更新");
       return;
     }
@@ -2885,6 +3404,9 @@ if (!DIALOG && window.__TAURI__?.event?.listen) {
     cancelBrowserHandoff(browserHandoffDialogs.get(label));
     browserHandoffDialogs.delete(label);
     const kind = openDialogs.get(label);
+    for (const [key, request] of localSubtitleStyleRequests) {
+      if (request.label === label) localSubtitleStyleRequests.delete(key);
+    }
     if (!openDialogs.delete(label)) return;
     if (kind === "substyle") return;
     if (kind === "new") pendingLinks = [];
@@ -2908,14 +3430,79 @@ const cloudKind = t => String(t.kind || "").replace(/^NAS · /, "");
 const canBaiduWebResume = t => String(t.id).startsWith("bd:") && t.meta?.req?.labels?.baiduWebResume === "true";
 const canCloudRefresh = t => canBaiduWebResume(t) || !String(t.id).startsWith("bd:") && !/^(?:nas:)?cloud:/.test(String(t.id)) && !String(t.id).startsWith("nas:") && (/^(https?:|shandian-multi:)/.test(String(t.meta?.req?.url || ""))) && !!cloudHomes[cloudKind(t)];
 const isLocalBaiduHttp = t => !String(t.id).includes(":") && cloudKind(t) === "百度网盘" && /^https?:/.test(t.meta?.req?.url || "");
+const isLocalAliMulti = t => !String(t.id).includes(":") && cloudKind(t) === "阿里云盘" && String(t.meta?.req?.url || "").startsWith("shandian-multi:");
+const isLocalQuarkBound = t => !String(t.id).includes(":") && cloudKind(t) === "夸克网盘" && !!t.meta?.req?.labels?.["shandian.quarkResume"];
 const pendingBaiduRenewals = new Set();
-const needsCloudRefresh = t => (t.status === "pause" && isLocalBaiduHttp(t)) || t.status === "error" && canCloudRefresh(t)
+let alipanResumeAssociation = null;
+const needsCloudRefresh = t => (t.status === "pause" && isLocalBaiduHttp(t)) || (t.status === "error" && (isLocalAliMulti(t) || isLocalQuarkBound(t))) || t.status === "error" && canCloudRefresh(t)
   && /(?:\b(?:http(?:\s+status)?(?:\s+code)?|status|code)[=: ]+)(?:401|403|404|410)\b|(?:链接|下载地址|签名)(?:已)?(?:过期|失效)/i.test(t.shandianError || "");
 const cloudResumeLinkProviders = new Set(["夸克网盘","UC 网盘","移动云盘","123 云盘"]);
 const refreshName = name => String(name || "").replace(/\\/g,"/");
+function setTransferAction(id, label, loading = true) {
+  if (label) state.transferActions.set(id, { label, loading });
+  else state.transferActions.delete(id);
+  if (state.view !== "settings") renderTasks();
+}
+
+async function controlTaskWithFeedback(id, action) {
+  if (state.transferActions.has(id)) return false;
+  setTransferAction(id, action === "pause" ? "正在暂停" : "正在继续");
+  try {
+    await invoke(`${action}_task`, { id });
+    await refreshTasks();
+    return true;
+  } finally {
+    setTransferAction(id, null);
+  }
+}
+
 async function beginCloudRefresh(t, fromContinue = false) {
   const home = cloudHomes[String(t.kind || "").replace(/^NAS · /,"")];
   if (!home || String(t.id).startsWith("nas:")) return toast("此来源暂不支持换链续传");
+  let aliBrowserConfirmed = false;
+  if (isLocalQuarkBound(t)) {
+    if (state.transferActions.has(t.id)) return false;
+    setTransferAction(t.id, "正在获取夸克新地址");
+    try {
+      await invoke("resume_quark_multi", {id:t.id, refresh:!fromContinue});
+      await refreshTasks();
+      return true;
+    } finally {
+      setTransferAction(t.id, null);
+    }
+  }
+  if (isLocalAliMulti(t)) {
+    if (state.transferActions.has(t.id)) return false;
+    setTransferAction(t.id, "正在准备续传");
+    try {
+      const request = { id: t.id, refresh: !fromContinue };
+      let result = await invoke("resume_alipan_multi", request);
+      if (result?.state === "needsLogin") {
+        setTransferAction(t.id, "等待关联", false);
+        if (alipanResumeAssociation) {
+          toast("请先完成正在进行的阿里云盘关联");
+          return false;
+        }
+        alipanResumeAssociation = reconnectAlipanForResume(t.id, result).finally(() => { alipanResumeAssociation = null; });
+        if (!await alipanResumeAssociation) return false;
+        setTransferAction(t.id, "正在获取新地址");
+        result = await invoke("resume_alipan_multi", request);
+        if (result?.state === "needsLogin") throw new Error(result.message);
+      }
+      await refreshTasks();
+      return true;
+    } catch (error) {
+      const reason = String(error);
+      if (!reason.includes("打开原文件所在的网盘文件夹")) throw error;
+      const open = await askChoice({title:"继续阿里云盘下载",desc:reason,buttons:[
+        {label:"取消",value:false},{label:"打开网盘",value:true,primary:true}
+      ]});
+      if (!open) return;
+      aliBrowserConfirmed = true;
+    } finally {
+      setTransferAction(t.id, null);
+    }
+  }
   const baiduResume = canBaiduWebResume(t);
   if (baiduResume && fromContinue && t.meta?.req?.labels?.baiduCachedResume === "true") {
     toast("正在从原进度继续下载…");
@@ -2925,7 +3512,7 @@ async function beginCloudRefresh(t, fromContinue = false) {
   const contextual=fromContinue && (baiduResume || needsCloudRefresh(t));
   const backgroundBaidu = isLocalBaiduHttp(t);
   const noRecordedProgress = !baiduResume && t.status === "error" && Number(t.progress?.downloaded) === 0;
-  if (!contextual || noRecordedProgress) {
+  if (!aliBrowserConfirmed && (!contextual || noRecordedProgress)) {
     const desc = noRecordedProgress ? "内核记录的已下载字节为 0。获取新地址后可能从头下载。" : "打开网盘后，闪电会尝试接着原进度下载。需要时请在网页登录。";
     const v=await askChoice({title:"继续原下载",desc:backgroundBaidu && !noRecordedProgress ? "将从百度网盘获取新地址并继续原任务。" : desc,buttons:[{label:"取消",value:false},{label:backgroundBaidu?"获取新地址":"打开网盘",value:true,primary:true}]});
     if(!v)return;
@@ -2972,6 +3559,62 @@ async function beginCloudRefresh(t, fromContinue = false) {
   try { await invoke("open_url",{url:url.href}); }
   catch(e) { cloudRefresh=null;throw e; }
   toast("正在自动获取新地址；未找到时请进入网盘原文件夹");
+}
+
+async function reconnectAlipanForResume(id, result) {
+  const method = await askChoice({
+    title: "重新关联阿里云盘",
+    desc: "使用浏览器账号时，闪电会验证当前登录的账号。匹配原任务后自动继续下载。",
+    buttons: [
+      { label: "取消", value: null },
+      { label: "使用浏览器账号重新关联", value: "browser" },
+      { label: "客户端扫码", value: "client", primary: true },
+    ],
+  });
+  if (!method) return false;
+  const dismiss = toast(method === "browser" ? "正在打开阿里云盘网页…" : "正在打开扫码窗口…");
+  try {
+    const login = await invoke("cloud_account_link", { provider: "ali", origin: "", method,
+      changeAccount: !!result.changeAccount, ...(method === "browser" ? { resumeTaskId: id } : {}) });
+    if (method === "browser" && login?.ticket && ["pending", "linking"].includes(login.state)) {
+      return await waitForAlipanResumeBrowser(login.ticket);
+    }
+    if (login?.state === "ready") return true;
+    if (login?.state === "cancelled") return false;
+    throw new Error(login?.message || "阿里云盘关联未完成，已保留下载进度。");
+  } finally {
+    dismiss();
+  }
+}
+
+async function waitForAlipanResumeBrowser(ticket) {
+  const controller = new AbortController();
+  let result;
+  const receive = value => {
+    if (["ready", "error", "cancelled"].includes(value?.state)) {
+      result = value;
+      controller.abort();
+    }
+  };
+  const action = name => invoke("cloud_account_browser_action", { ticket, action: name });
+  const unlisten = await window.__TAURI__.event.listen("cloud-account-linked", ({ payload }) => {
+    if (payload?.ticket === ticket && payload.provider === "ali" && payload.target === "local") receive(payload);
+  });
+  const timeout = setTimeout(() => receive({ state: "error", message: "浏览器关联已超时，已保留下载进度。" }), 600_000);
+  try {
+    receive(await action("open"));
+    if (!controller.signal.aborted) {
+      await askChoice({ title: "等待浏览器关联", signal: controller.signal,
+        desc: "正在确认浏览器登录的账号。需要时请在阿里云盘网页登录或切换到原账号，匹配后会自动继续下载。",
+        buttons: [{ label: "取消", value: null }] });
+    }
+    if (result?.state === "error") throw new Error(result.message);
+    return result?.state === "ready";
+  } finally {
+    clearTimeout(timeout);
+    unlisten();
+    if (result?.state !== "ready") await action("cancel").catch(() => {});
+  }
 }
 async function acceptCloudRefresh(items) {
   const job=cloudRefresh;
@@ -3026,11 +3669,11 @@ async function flushExtBuffer() {
 async function nextPending() {
   if (!pendingLinks.length) return;
   const head = pendingLinks.shift();
-  if (BAIDU_SHARE.test(head.url) || isFeishuDocument(head.url)) return submitLink(head.url, head.opts || {});
+  if (BAIDU_SHARE.test(head.url) || isFeishuDocument(head.url) || wechatShareUrl(head.url)) return submitLink(head.url, head.opts || {});
   const plain = (x) => !x.opts || !Object.keys(x.opts).length;
   // 带文件名、鉴权头的（扩展投来的）要单独走，合并了这些信息就丢了
   if (!plain(head) || !pendingLinks.some(plain)) return submitLink(head.url, head.opts || {});
-  const rest = pendingLinks.filter((item) => plain(item) && !BAIDU_SHARE.test(item.url) && !isFeishuDocument(item.url));
+  const rest = pendingLinks.filter((item) => plain(item) && !BAIDU_SHARE.test(item.url) && !isFeishuDocument(item.url) && !wechatShareUrl(item.url));
   if (!rest.length) return submitLink(head.url, head.opts || {});
   const infos = await Promise.all(
     [head, ...rest].map((x) => invoke("target_info", { link: x.url }).catch(() => null))
@@ -3078,7 +3721,7 @@ async function submitBatch(urls, kinds, forceConfirm, metadata = {}) {
   // 文件丢了的旧条目，新的投成功后拿掉（和单条一样）
   // 确认框是独立窗口，看不到这边的 extInfo：名字要跟着带过去，不然只能显示链接里的乱码
   items = items.map((x) => ({ url: x.url, name: extInfo.get(x.url)?.name || grabNames.get(x.url) || "", size: extInfo.get(x.url)?.size, sizeLabel: extInfo.get(x.url)?.sizeLabel, replaceId: x.dup?.missing && x.dup.id ? x.dup.id : null }));
-  if (items.length === 1 && !isHuggingFaceFilePage(metadata.sourceUrl)) return submitLink(items[0].url, { force: true, replaceId: items[0].replaceId, name: extInfo.get(items[0].url)?.name || "", headers: extInfo.get(items[0].url)?.headers || null, size: items[0].size, sizeLabel: items[0].sizeLabel });
+  if (items.length === 1 && !isFileTreeSource(metadata.sourceUrl)) return submitLink(items[0].url, { force: true, replaceId: items[0].replaceId, name: extInfo.get(items[0].url)?.name || "", headers: extInfo.get(items[0].url)?.headers || null, size: items[0].size, sizeLabel: items[0].sizeLabel });
   if (forceConfirm || state.settings?.settings.confirmNew) return askConfirm(items[0].url, { ...metadata, batch: items, kinds });
   await runBatch(items, "", null);
   nextPending();
@@ -3216,7 +3859,7 @@ async function redownloadCollectionEpisode(group, oldId, record) {
 
 function scheduleCollection(group) {
   if (group.paused || group.collection.closed || collectionSubmissions.has(group.id)) return;
-  const waiting = group.collection.items.filter(item => !item.id && !item.error);
+  const waiting = sortEpisodeSlots(group.collection.items.filter(item => !item.id && !item.error), item => item.name);
   if (!waiting.length) return;
   const submission = Promise.resolve().then(async () => {
     let cleanupFailures = 0;
@@ -3313,8 +3956,8 @@ function collectionTask(group, members) {
     collectionFiles: files,
     collectionSubtitlePending: files.filter(file => file.status === "running" && file.mediaReady).length,
     collectionPolishBusy: members.filter(isPolishing).length,
-    collectionPolishFailed: members.filter(task => /润色失败/.test(task.polish || "")).length,
-    collectionPolished: members.filter(task => task.polished).length,
+    collectionPolishFailed: members.filter(task => /^(润色|翻译字幕|生成字幕)失败/.test(task.polish || "")).length,
+    collectionPolished: members.filter(isSubtitleProcessed).length,
     collectionProgress: fraction,
     collectionMissing,
     missing: status === "done" && files.every(file => file.missing),
@@ -3715,7 +4358,7 @@ function setDrawerSelection(on) {
 function closeFilesPanel() {
   drawerAudio.close();
   drawerAudioPlayed.clear();
-  if ($("ctx-menu")?.dataset.owner === "drawer-files") closeCtx();
+  if ($("ctx-menu")?.dataset.owner === "drawer-files" || $("ctx-menu")?.dataset.subtitleDrawer) closeCtx();
   if (String(filesPanelId).startsWith("xl:")) invoke("thunder_panel_close").catch(() => {});
   filesPanelId = null;
   clearTimeout(filesTimer);
@@ -3787,14 +4430,28 @@ function drawFilesRows() {
   const members = collection ? new Map(groupMembers(filesPanelId).map(task => [task.id, task])) : null;
   const batch = $("files-fill-subtitles");
   const subtitleAction = members && collectionSubtitleAction([...members.values()]);
-  batch.hidden = !subtitleAction;
-  if (subtitleAction) {
-    batch.setAttribute("aria-disabled", String(!subtitleAction.targets.length));
-    batch.textContent = subtitleAction.label;
+  const pickedFiles = collection && drawerFileSelection.size > 1 ? drawerFilesFor() : [];
+  const pickedTasks = pickedFiles.length ? drawerSubtitleTasks(pickedFiles.filter(file => file.selected && file.status === "done"
+    && !file.missing && file.fileState !== "offline"), [...members.values()]) : [];
+  const subtitleBatch = pickedTasks.some(task => canBatchStyleDownloadedSubtitle(task) || canGenerateCompletedSubtitle(task, true)
+    || task.subtitleExportLocal === true && canExportSubtitledVideo(task));
+  batch.hidden = !subtitleBatch && !subtitleAction;
+  batch.dataset.mode = subtitleBatch ? "batch" : "fetch";
+  batch.setAttribute("aria-disabled", String(!subtitleBatch && !subtitleAction?.targets.length));
+  if (subtitleBatch) {
+    batch.textContent = "批量字幕";
+    batch.setAttribute("aria-haspopup", "menu");
+    batch.dataset.tip = "处理已选分集的字幕";
+  } else {
+    batch.textContent = subtitleAction?.label || "补齐字幕";
+    batch.removeAttribute("aria-haspopup");
+    delete batch.dataset.tip;
   }
   const focused = box.contains(document.activeElement) ? document.activeElement.dataset : null;
   const panel = $("files-panel");
   panel.classList.toggle("collection-files", collection);
+  panel.classList.toggle("collection-subtitle-actions", !!members && [...members.values()]
+    .some(task => task.subtitleGenerateLocal === true || task.subtitleExportLocal === true));
   panel.classList.toggle("baidu-video-files", filesList.some(file => baiduDrawerCover(filesPanelId, file)));
   const mediaFiles = !collection && filesList.some(file => canPlayDrawerAudio(file) ||
     (file.status === "done" && file.selected && typeOfName(file.name) === "video"));
@@ -3813,7 +4470,8 @@ function drawFilesRows() {
     const open = canOpen ? ` data-open-file="${Number(f.index)}" tabindex="0"` : "";
     const tip = canOpen ? `${f.name} · 双击打开` : unavailable ? f.name + " · " + unavailable : f.name;
     const task = members?.get(f.taskId);
-    const subtitleControls = collection && task?.status === "done" ? renderSubtitleControls(task) : "";
+    const subtitleActions = collection && canOpen && task ? renderCompletedSubtitleActions(task, true) : "";
+    const subtitleControls = collection && task?.status === "done" ? renderSubtitleControls(task, true, !!subtitleActions) : "";
     const subtitleStatus = subtitleControls ? `<span class="fd-file-note task-meta subtitle-controls">${subtitleControls}</span>` : "";
     const selected = drawerFileSelection.has(drawerFileKey(f));
     const checked = locked ? selected : f.selected;
@@ -3823,7 +4481,7 @@ function drawFilesRows() {
     const playLabel = playAudio ? "播放音频" : "播放视频";
     const play = playAudio || playVideo
       ? `<button type="button" class="circle sm fd-play-control" data-file-${playAudio ? "audio" : "video"}="${f.index}" aria-label="${playLabel}"><svg class="ic"><use href="#i-media-play"/></svg></button>` : "";
-    const actions = collection || mediaFiles ? `<span class="fd-file-actions">${play}</span>` : "";
+    const actions = collection || mediaFiles ? `<span class="fd-file-actions">${subtitleActions}${play}</span>` : "";
     const coverId = collection ? f.taskId : baiduDrawerCover(filesPanelId, f);
     return `<div class="fd-row${f.selected ? "" : " off"}${selected ? " fd-selected" : ""}"${open}><${collection ? "div" : "label"} class="fd-file-entry" data-tip="${escapeHtml(tip)}"><input type="checkbox" aria-label="${escapeHtml(f.name)}" data-i="${f.index}"${checked ? " checked" : ""}>${coverId ? episodeCoverHtml(coverId) : ""}<span class="fd-file-info"><span class="n">${escapeHtml(f.name)}</span>${subtitleStatus}</span></${collection ? "div" : "label"}>${actions}<span class="p ${f.status}${f.missing ? " file-missing" : ""}"${f.missing ? ' data-tip="原路径未找到文件，可能已移动、重命名或删除。"' : (f.error || f.lastError || f.tries) ? ` data-tip="${escapeHtml(fileRetryTip(f))}"` : ""}>${escapeHtml(pct)}</span><span class="s">${f.size ? bytes(f.size) : "—"}</span></div>`;
   });
@@ -3871,7 +4529,7 @@ async function drawFilesPanel() {
   if (!id) return;
   const task = state.tasks.find(item => item.id === id);
   if (task?.collectionFiles) {
-    filesList = task.collectionFiles;
+    filesList = sortEpisodeSlots(task.collectionFiles, file => file.name);
     drawerListStatus("");
     drawFilesRows();
     return;
@@ -3927,7 +4585,7 @@ function openFilesPanel(id) {
   clearTimeout(filesTimer);
   $("files-title").textContent = t?.name || "文件";
   $("files-fill-subtitles").hidden = true;
-  if ($("ctx-menu")?.dataset.owner === "drawer-files") closeCtx();
+  if ($("ctx-menu")?.dataset.owner === "drawer-files" || $("ctx-menu")?.dataset.subtitleDrawer) closeCtx();
   drawerAudio.close();
   drawerAudioPlayed.clear();
   const list = $("files-list");
@@ -3951,8 +4609,15 @@ function openFilesPanel(id) {
   if (t?.collectionFiles) fillThumbs();
 }
 $("files-x").addEventListener("click", closeFilesPanel);
-$("files-fill-subtitles").addEventListener("click", () => {
+$("files-fill-subtitles").addEventListener("click", event => {
   if (!filesPanelId) return;
+  const control = event.currentTarget;
+  if (control.dataset.mode === "batch") {
+    event.stopPropagation();
+    const selected = drawerFilesFor();
+    if (selected.length > 1) openDrawerFileMenu(selected, control.getBoundingClientRect());
+    return;
+  }
   const action = collectionSubtitleAction(groupMembers(filesPanelId));
   if (action?.targets.length) fetchSubtitlesBatch(action.targets, action.mode);
 });
@@ -4050,10 +4715,10 @@ drawerFiles.addEventListener("contextmenu", (event) => {
 function openDrawerFileMenu(files, anchor, clickedFile = null) {
   if (!files.length) return;
   const tasks = drawerSubtitleTasks(files);
-  const styled = tasks.filter(task => canSubStyle(task) && !isFetchingTaskSubtitles(task));
+  const styled = tasks.filter(canBatchStyleDownloadedSubtitle);
   const action = selectedSubtitleAction(tasks);
-  const polishable = tasks.filter(canPolishTask);
-  const restorable = polishable.filter(task => task.polished);
+  const subtitleGroups = subtitleActionGroups(tasks);
+  const restorable = tasks.filter(canRestoreSubtitle);
   const available = files.filter(file => file.status === "done" && file.selected && !file.missing && file.fileState !== "offline");
   const canReveal = files.length === 1 && available.includes(clickedFile);
   const links = files.map(file => file.url || tasks.find(task => task.id === file.taskId)?.meta?.req?.url).filter(Boolean);
@@ -4088,13 +4753,38 @@ function openDrawerFileMenu(files, anchor, clickedFile = null) {
       else fetchSubtitlesBatch(action.targets, action.mode);
     }, !action.targets.length);
   }
-  if (polishable.length) {
-    const count = files.length > 1 ? `（${polishable.length}）` : "";
-    add((polishable.every(task => task.polished) ? "重新润色字幕" : "润色字幕") + count, "i-doc", () => polishCollection(polishable));
+  const single = files.length === 1 && tasks.length === 1 && available.length === 1 ? tasks[0] : null;
+  const unified = canGenerateCompletedSubtitle(single, true) || canGenerateCompletedSubtitle(single);
+  const selectedIds = new Set(available.map(file => file.taskId).filter(Boolean));
+  const batch = files.length > 1 ? tasks.filter(task => selectedIds.has(task.id) && canGenerateCompletedSubtitle(task, true)) : [];
+  const unifiedIds = new Set(unified ? [single.id] : batch.map(task => task.id));
+  if (unified) add("生成字幕…", "i-subtitle-service", () => {
+    const control = completedSubtitleAnchor(single.id, drawerId);
+    if (control) openCompletedSubtitleMenu(control, single, drawerId);
+  });
+  if (batch.length) {
+    const verb = batch.every(hasExistingDownloadedSubtitle) ? "批量重新生成字幕" : "批量生成字幕";
+    add(verb + "…（" + batch.length + " 集）", "i-subtitle-service",
+      () => openDrawerBatchSubtitleMenu(anchor, drawerId, batch.map(task => task.id)));
+  }
+  for (const [mode, targets] of subtitleGroups) {
+    const remaining = Object.hasOwn(LOCAL_SUBTITLE_PAIRS, mode) ? targets.filter(task => !unifiedIds.has(task.id)) : targets;
+    if (!remaining.length) continue;
+    const count = files.length > 1 ? `（${remaining.length} 集）` : "";
+    add(SUBTITLE_ACTIONS[mode].label + count, "i-doc", () => processSubtitleTasks(remaining, mode));
   }
   if (restorable.length) {
     const count = files.length > 1 ? `（${restorable.length}）` : "";
-    add("恢复原字幕" + count, "i-history", () => polishCollection(restorable, true));
+    add("恢复原字幕" + count, "i-history", () => processSubtitleTasks(restorable, "restore"));
+  }
+  if (files.length === 1 && single && canExportSubtitledVideo(single)) {
+    add("导出带字幕视频…", "i-film", () => exportSubtitledVideo(single));
+  } else if (files.length > 1) {
+    const exportable = tasks.filter(task => selectedIds.has(task.id) && task.subtitleExportLocal === true && canExportSubtitledVideo(task));
+    if (exportable.length) add(`批量导出带字幕视频…（${exportable.length} 集）`, "i-film", () => {
+      const current = selectedDrawerSubtitleTasks(drawerId, exportable.map(task => task.id));
+      return exportSelectedSubtitledVideos(current);
+    });
   }
   if (canReveal) {
     const id = filesPanelId;
@@ -4231,8 +4921,16 @@ function isHuggingFaceFilePage(value) {
   return /^https:\/\/huggingface\.co\/[^/]+\/[^/]+\/tree\//i.test(value || "");
 }
 
+function isCloudShareSource(value) {
+  return /^https:\/\/(?:pan\.quark\.cn|drive\.uc\.cn|(?:www\.)?(?:alipan|aliyundrive)\.com)\/s\//i.test(value || "");
+}
+
+function isFileTreeSource(value) {
+  return isHuggingFaceFilePage(value) || isCloudShareSource(value) || /^https:\/\/www\.(?:alipan|aliyundrive)\.com\/drive\/file\//i.test(value || "");
+}
+
 async function runBatch(items, dir, video, selections, folder, extra) {
-  const keepTree = isHuggingFaceFilePage(extra?.sourceUrl);
+  const keepTree = isFileTreeSource(extra?.sourceUrl) && (!isCloudShareSource(extra?.sourceUrl) || items.length > 1 || items.some(item => (item.name || "").includes("/")));
   // 推送来的一批是一条多文件任务。NAS 内核还没有这个能力，存到 NAS 时仍走下面的合并显示
   if ((items.length > 1 || keepTree) && items.every((x) => extInfo.has(x.url)) && !String(dir || "").startsWith("/")) {
     const files = items.filter((x) => selections?.get(x.url)?.length !== 0).map((x) => ({ url: x.url, name: extInfo.get(x.url)?.name || nameFromLink(x.url), headers: extInfo.get(x.url)?.headers || [] }));
@@ -4268,28 +4966,51 @@ async function runBatch(items, dir, video, selections, folder, extra) {
 /// 投一条链接的公共流程：粘贴框回车和浏览器扩展（ext-add）都走这里。
 /// opts.name 是扩展解析出的文件名，opts.headers 是网盘直链的鉴权头（[ [k,v], ... ]），
 /// 要一路带进 add_task，不然网盘直链下了个 403 回来
-const WECHAT_SHARE = /^https?:\/\/weixin\.qq\.com\/sph\/[^/?#]+/i;
+function wechatShareUrl(raw) {
+  try {
+    const parsed = new URL(raw);
+    if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password || parsed.port) return null;
+    const id = parsed.hostname === "weixin.qq.com" ? parsed.pathname.match(/^\/sph\/([A-Za-z0-9_-]{1,128})\/?$/)?.[1]
+      : parsed.hostname === "channels.weixin.qq.com" && parsed.pathname.replace(/\/$/, "") === "/finder-preview/pages/sph"
+        ? parsed.searchParams.get("id") : null;
+    return id && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? "https://weixin.qq.com/sph/" + id : null;
+  } catch { return null; }
+}
 // Default browser first, then other supported browsers; only prompt after all probes fail.
 const wechatGuidePending = new Map();
-async function wechatGuide(url) {
+async function wechatGuide(url, needsLogin = false) {
+  url = wechatShareUrl(url);
+  if (!url) return;
   if (wechatGuidePending.has(url)) return wechatGuidePending.get(url);
   const pending = Promise.resolve().then(async () => {
-    const finishNotice = toast("正在连接浏览器扩展…");
+    const finishNotice = toast("正在解析视频号…");
     try {
-      const result = await invoke("wechat_open_preview", { share: url });
+      let result = needsLogin ? "needslogin" : await invoke("wechat_open_preview", { share: url });
       finishNotice();
-      if (result === "ready") return;
+      if (result === "needslogin") {
+        const mode = await askChoice({
+          title: "解析视频号需要登录腾讯元宝",
+          desc: "通常只需在这台电脑登录一次，之后会自动复用。元宝账号退出或登录失效后才需要重新登录。\n\n" +
+            "继续后会打开腾讯元宝官方登录页，请用微信扫码。扫码认证由腾讯处理，登录状态保存在本机。闪电会把当前视频号链接交给元宝解析，不会读取微信聊天记录或通讯录。\n\n" +
+            "扫码成功后会自动继续。如果浏览器里已登录元宝，也可以用浏览器扩展继续。",
+          dismissOnBackdrop: false,
+          foreground: true,
+          buttons: [{ label: "取消", value: null }, { label: "用浏览器扩展", value: "browser" }, { label: "打开元宝登录页", value: "login", primary: true }],
+        });
+        if (!mode) return;
+        result = await invoke("wechat_open_preview", { share: url, mode });
+      }
+      if (result === "pending") return true;
+      if (result === "ready" || result === "cancelled") return;
       const choice = await askChoice({
+        foreground: true,
         title: result === "missing" ? "未找到已启用的视频号解析扩展" : "浏览器扩展暂未响应",
         desc: result === "missing"
           ? "已检查 Chrome 和 Edge，请在其中一个浏览器安装并启用闪电扩展；解析时还需要登录腾讯元宝。"
           : "请在扩展管理页重新加载闪电扩展后重试，并确认浏览器没有被系统阻止启动。",
         buttons: [{ label: "取消", value: null }, { label: "配置浏览器扩展", value: "setup", primary: true }],
       });
-      if (choice === "setup") {
-        await switchView("settings");
-        $("btn-ext-folder")?.closest(".set-card")?.scrollIntoView({ block: "center" });
-      }
+      if (choice === "setup") await showBrowserExtensionSettings();
     } catch (e) { finishNotice(); toast(String(e)); }
   });
   wechatGuidePending.set(url, pending);
@@ -4311,9 +5032,20 @@ function baiduShareWithCode(link, code) {
 function linksWithBaiduCode(text) {
   text = text.replace(/\[[^\r\n\]]*\]\((https?:\/\/(?:pan|yun)\.baidu\.com\/[^\s)]+)\)/ig, " $1 ");
   text = text.replace(/([:：])(?=https?:\/\/(?:pan|yun)\.baidu\.com\/)/ig, "$1 ");
+  text = text.replace(/([:：])(?=https:\/\/(?:pan\.quark\.cn|(?:www\.)?(?:alipan|aliyundrive)\.com)\/s\/)/ig, "$1 ");
   const matches = [...text.matchAll(/(?:^|[\s（(「])((?:magnet:\?|ed2k:\/\/|https?:\/\/)\S+)/gi)];
   return matches.map((match, i) => {
     const link = match[1];
+    if (/^https:\/\/(?:pan\.quark\.cn|(?:www\.)?(?:alipan|aliyundrive)\.com)\/s\//i.test(link)) {
+      const start = match.index + match[0].length;
+      const tail = text.slice(start, matches[i + 1]?.index);
+      const code = tail.match(/^[\s，,。；;]*(?:提取码|提取密码|访问码|密码)\s*[:：=]?\s*([a-z0-9]{4,12})(?![a-z0-9])/i)?.[1];
+      try {
+        const url = new URL(link.replace(/[，,。；;、）)】\]」』]+$/, ""));
+        if (code && !url.searchParams.has("pwd") && !url.searchParams.has("password")) url.searchParams.set("pwd", code);
+        return url.href;
+      } catch (_) { return link; }
+    }
     if (!BAIDU_SHARE.test(link)) return link;
     const start = match.index + match[0].length;
     let tail = text.slice(start, matches[i + 1]?.index);
@@ -4330,7 +5062,14 @@ function linksWithBaiduCode(text) {
   });
 }
 
-async function panGuide(url) {
+async function panGuide(url, opts = {}) {
+  if (/^https:\/\/(?:pan\.quark\.cn|(?:www\.)?(?:alipan|aliyundrive)\.com)\/s\//i.test(url)) {
+    const source = new URL(url);
+    const shareProvider = source.hostname === "pan.quark.cn" ? "quark" : "ali";
+    source.search = "";
+    source.hash = "";
+    return askConfirm(url, { ...opts, shareProvider, sourceUrl: source.href });
+  }
   const go = await askChoice({
     title: "这是网盘分享页，不能直接下载",
     desc: "在浏览器打开分享页，选择文件后点击「闪电下载」获取实际下载地址。若网盘要求先保存到自己的网盘，请按页面提示处理。",
@@ -4346,7 +5085,14 @@ async function submitLink(url, opts = {}) {
     toast("请在 GitHub 的恢复码页面点击 Download，让浏览器保存恢复码。");
     return nextPending();
   }
-  if (WECHAT_SHARE.test(url)) return wechatGuide(url);
+  if (wechatShareUrl(url)) {
+    if (!await wechatGuide(url)) return nextPending();
+    return;
+  }
+  if (/^https?:\/\/channels\.weixin\.qq\.com\/finder-preview\/pages\/sph\/?(?:[?#]|$)/i.test(url)) {
+    toast("请在视频号右上角点分享，再选择复制链接。");
+    return nextPending();
+  }
   if (isFeishuDocument(url)) return askConfirm(url, opts);
   if (BAIDU_SHARE.test(url) || /baidu\.com\//i.test(url)) {
     const share = linksWithBaiduCode(url).find((link) => BAIDU_SHARE.test(link));
@@ -4363,7 +5109,7 @@ async function submitLink(url, opts = {}) {
       return nextPending();
     }
   }
-  if (PAN_SHARE.test(url)) return panGuide(url);
+  if (PAN_SHARE.test(url)) return panGuide(url, opts);
   if (!state.engineRunning) {
     pendingLinks = []; // 内核没起，排队的几条也投不进去，别把队列留成暗雷
     toast("内核还没起来，稍等一下再试（或用侧栏的「启动」）");
@@ -4478,6 +5224,7 @@ async function doAdd(url, name, dir, video, headers, extra = {}) {
 
 function chooseDuplicate(dup, {
   allowCopy = true,
+  foreground = false,
   copyHint = "如果想要另一种清晰度或字幕，可以再下一份，文件名会自动加 (1)、(2)。",
 } = {}) {
   const where = dup.missing
@@ -4488,6 +5235,7 @@ function chooseDuplicate(dup, {
     : "已经在下载列表里";
   return askChoice({
     title: "这个链接已经下载过",
+    foreground,
     desc: dup.missing
       ? `「${dup.name}」${where}。`
       : `「${dup.name}」${where}。${allowCopy ? "\n" + copyHint : ""}`,
@@ -4508,10 +5256,10 @@ async function viewDuplicateTask(id) {
 
 /// 这个链接下过的话问用户怎么办：可能就是要换分辨率、补字幕，我们判断不了。
 /// 没下过返回 {}；要再下返回 { force, replaceId }；不下了返回 null
-async function askDuplicate(url, dir) {
+async function askDuplicate(url, dir, options) {
   const dup = await invoke("find_duplicate", { url, dir: dir || null }).catch(() => null);
   if (!dup) return {};
-  const c = await chooseDuplicate(dup);
+  const c = await chooseDuplicate(dup, options);
   if (c === "show") await viewDuplicateTask(dup.id);
   if (c === "history") {
     if(DIALOG)await window.__TAURI__.event.emitTo("main","reveal-history",{id:dup.historyId});
@@ -4581,7 +5329,7 @@ async function openGrab(links, metadata = {}) {
   links.forEach((l) => { if (l.name) grabNames.set(l.url, l.name); extInfo.set(l.url,{url:l.url,name:l.name||"",headers:l.headers||null, size: Number.isSafeInteger(l.sizeBytes) && l.sizeBytes >= 0 ? l.sizeBytes : undefined}); });
   const sourceUrl = typeof metadata.sourceUrl === "string" ? metadata.sourceUrl : "";
   const folderName = typeof metadata.folderName === "string" && metadata.folderName ? collectionFolderName(metadata.folderName) : "";
-  if (links.length === 1 && !isHuggingFaceFilePage(sourceUrl)) {
+  if (links.length === 1 && !isFileTreeSource(sourceUrl)) {
     const { url, name, headers, size } = extInfo.get(links[0].url);
     return submitLink(url, { confirm: true, name, headers, size, sourceUrl });
   }
@@ -4602,11 +5350,18 @@ let closeChoice = null;
 
 /// buttons: [{ label, value, primary }]。关掉（Esc、点遮罩）返回 null
 /// checks: [{ label, checked, foot }] 显示成勾选框，关掉时把勾选结果写回 checked；foot 的放在按钮行左边（「不再询问」）
-function askChoice({ title, desc, buttons, checks }) {
-  const run = () =>
-    new Promise((resolve) => {
+function askChoice({ title, desc, buttons, checks, scrollContent, dismissOnBackdrop = true, foreground = false, signal }) {
+  const run = async () => {
+    if (signal?.aborted) return null;
+    const answer = new Promise((resolve) => {
       $("choice-title").textContent = title;
-      $("choice-desc").textContent = desc || "";
+      $("choice").classList.toggle("choice-keep-on-backdrop", !dismissOnBackdrop);
+      const body = $("choice-desc").parentElement;
+      $("choice").classList.toggle("choice-scroll-body", !!scrollContent);
+      if (scrollContent) body.tabIndex = 0;
+      else body.removeAttribute("tabindex");
+      $("choice-desc").replaceChildren(scrollContent || desc || "");
+      body.scrollTop = 0;
       let box = $("choice-checks");
       if (!box) {
         box = document.createElement("div");
@@ -4631,11 +5386,14 @@ function askChoice({ title, desc, buttons, checks }) {
       };
       const foot = $("choice-foot");
       foot.innerHTML = "";
+      const abort = () => closeChoice?.(null);
       closeChoice = (v) => {
+        signal?.removeEventListener("abort", abort);
         closeChoice = null;
         $("choice").hidden = true;
         resolve(v);
       };
+      signal?.addEventListener("abort", abort, { once: true });
       let main = null;
       for (const b of buttons) {
         const el = document.createElement("button");
@@ -4649,6 +5407,14 @@ function askChoice({ title, desc, buttons, checks }) {
       $("choice").hidden = false;
       main?.focus();
     });
+    if (!foreground || !invoke) return answer;
+    try {
+      await invoke("wechat_prompt_on_top", { onTop: true }).catch(() => {});
+      return await answer;
+    } finally {
+      await invoke("wechat_prompt_on_top", { onTop: false }).catch(() => {});
+    }
+  };
   const p = choiceTail.then(run);
   choiceTail = p.catch(() => {});
   return p;
@@ -4668,7 +5434,7 @@ async function askYes(title, desc, okLabel = "确定") {
 }
 
 $("choice")?.addEventListener("click", (e) => {
-  if (e.target.id === "choice") closeChoice?.(null);
+  if (e.target.id === "choice" && !e.target.classList.contains("choice-keep-on-backdrop")) closeChoice?.(null);
   if (e.target.closest?.("#choice-x")) closeChoice?.(null);
 });
 
@@ -4817,7 +5583,7 @@ function renderCfVideo() {
 }
 
 async function askConfirm(url, opts = {}, info) {
-  if (info === undefined) info = await invoke("target_info", { link: url, prepare: true, headers: opts.headers || null }).catch(() => null);
+  if (info === undefined) info = await invoke("target_info", { link: url, prepare: !opts.shareProvider, headers: opts.headers || null }).catch(() => null);
   if (!info) {
     toast("这个链接不认识。支持磁力、种子文件、ed2k、直链");
     nextPending(); // 这条认不出来也算过了一条，别把排队的堵死
@@ -4857,14 +5623,14 @@ async function askConfirm(url, opts = {}, info) {
     headers: opts.headers || null,
     extra: { ...opts, collection },
   };
-  $("cf-kind").textContent = opts.wechatTicket ? "微信视频号（已解析）" : batch ? opts.kinds.join("、") : info.kind;
+  $("cf-kind").textContent = opts.shareProvider ? cloudShareName(opts.shareProvider) : opts.wechatTicket ? "微信视频号（已解析）" : batch ? opts.kinds.join("、") : info.kind;
   // 目录现在是可编辑输入框：用户能直接粘贴路径，也能从「最近」里挑
   $("cf-dir").value = cf.dir;
   $("cf-dir").readOnly = !!opts.baiduRetryId;
   $("cf-pick").disabled = !!opts.baiduRetryId;
   $("cf-url").textContent = opts.sourceUrl || (batch ? `${batch.length} 个：${url} 等` : url);
-  $("cf-url").dataset.tip = opts.sourceUrl ? (isHuggingFaceFilePage(opts.sourceUrl) ? "点击复制模型文件页链接" : "点击复制文档链接") : opts.wechatTicket ? "来源分享链接；视频播放地址已在后台解析，点击复制来源" : "点击复制链接";
-  $("cf-url").closest(".set-row").querySelector(".set-label").textContent = opts.sourceUrl ? (isHuggingFaceFilePage(opts.sourceUrl) ? "来源链接" : "文档链接") : opts.wechatTicket ? "来源链接" : collection ? "合集链接" : "链接";
+  $("cf-url").dataset.tip = opts.sourceUrl ? (isHuggingFaceFilePage(opts.sourceUrl) ? "点击复制模型文件页链接" : isCloudShareSource(opts.sourceUrl) ? "点击复制原分享链接" : "点击复制文档链接") : opts.wechatTicket ? "来源分享链接；视频播放地址已在后台解析，点击复制来源" : "点击复制链接";
+  $("cf-url").closest(".set-row").querySelector(".set-label").textContent = opts.sourceUrl ? (isFileTreeSource(opts.sourceUrl) ? "来源链接" : "文档链接") : opts.wechatTicket ? "来源链接" : collection ? "合集链接" : "链接";
   // 扩展送来的名字先填上，用户可以改；粘贴进来的留空走链接里的名字
   $("cf-name").value = cf.name;
   delete $("cf-name").dataset.userEdited;
@@ -4872,10 +5638,15 @@ async function askConfirm(url, opts = {}, info) {
     cf.video && !batch ? "正在获取名称…" : "留空就用链接里的名字");
   cfFolderRow(batch);
   if (feishu) $("cf-name").closest(".set-row").hidden = true;
-  $("cf-baidu-code-row").hidden = !baiduShare;
+  $("cf-baidu-code-row").hidden = !baiduShare && !opts.shareProvider;
   $("cf-baidu-destination-tip").hidden = !baiduShare;
-  $("cf-baidu-cleanup-row").hidden = !baiduShare;
-  setSwitch("cf-baidu-cleanup", opts.cleanupRemote !== false);
+  $("cf-baidu-cleanup-row").hidden = !baiduShare && !opts.shareProvider;
+  $("cf-baidu-cleanup-desc").textContent = opts.shareProvider
+    ? "下载完成且大小一致后，把本次转存的副本移到网盘回收站"
+    : "本地文件校验通过后，删除本次转存目录";
+  setSwitch("cf-baidu-cleanup", opts.shareProvider
+    ? localStorage.getItem(`sd.${opts.shareProvider}Cleanup`) !== "0"
+    : opts.cleanupRemote !== false);
   $("cf-baidu-cleanup").disabled = !!opts.baiduRetryId;
   $("cf-baidu-setup").hidden = true;
   $("cf-baidu-method-row").hidden = true;
@@ -4891,7 +5662,7 @@ async function askConfirm(url, opts = {}, info) {
       `先转存到百度网盘的 ${path}，再将${scope}下载到所选位置。`
       + (opts.force ? "重新下载会保留原文件。" : "");
   }
-  $("cf-baidu-code").value = baiduShare ? new URL(url).searchParams.get("pwd") || opts.baiduSavedCode || "" : "";
+  $("cf-baidu-code").value = baiduShare || opts.shareProvider ? (new URL(url).searchParams.get("pwd") || new URL(url).searchParams.get("passcode") || new URL(url).searchParams.get("code") || opts.baiduSavedCode || "") : "";
   $("cf-baidu-code").placeholder = opts.baiduCodeRequired ? "输入 4 位提取码" : "无需提取码可留空";
   $("cf-name").readOnly = !!opts.baiduRetryId;
   if (baiduShare) {
@@ -4906,16 +5677,17 @@ async function askConfirm(url, opts = {}, info) {
   // 重新下载：默认用原来的文件夹名
   if (opts.folderName) $("cf-name").value = opts.folderName;
   $("cf-remember").checked = false;
-  $("cf-remember").closest("label").hidden = collection || baiduShare || feishu;
+  $("cf-remember").closest("label").hidden = collection || baiduShare || feishu || opts.shareProvider;
   $("cf-subs-state").hidden = true;
   $("cf-subsettings-toggle").setAttribute("aria-expanded", "false");
   renderCfVideo();
   $("confirm").hidden = false;
   const checking=!!opts.checkDuplicate && !opts.force && !batch && !opts.wechatDuplicateChecked;
-  $("cf-ok").disabled=collection||feishu||checking;
+  $("cf-ok").disabled=collection||feishu||checking||opts.shareProvider;
   $("cf-check-state").hidden=collection||!checking;
   $("cf-collection-state").hidden=true;
-  if (feishu) setProbeState($("cf-collection-state"), "正在读取飞书原始音视频…", true);
+  if (opts.shareProvider) setProbeState($("cf-collection-state"), "正在读取网盘分享…", true);
+  else if (feishu) setProbeState($("cf-collection-state"), "正在读取飞书原始音视频…", true);
   else if(collection)showCollectionLoading();
   else if(checking)setProbeState($("cf-check-state"),"正在检查已有下载记录…",true);
   if (opts.baiduCodeRequired) $("cf-baidu-code").focus();
@@ -4950,7 +5722,7 @@ $("cf-name")?.addEventListener("input", () => { $("cf-name").dataset.userEdited 
 /// 确认框开着时又推来新链接：单条变批量，加进同一个框
 if (DIALOG) {
   window.__TAURI__?.event?.listen("dialog-append", ({ payload: { items } }) => {
-    if (cf.extra?.collection || cf.extra?.baiduShare || cf.extra?.feishu) return;
+    if (cf.extra?.collection || cf.extra?.baiduShare || cf.extra?.feishu || cf.extra?.shareProvider) return;
     const old = cf.extra?.batch || [{ url: cf.url, name: $("cf-name").value.trim() || cf.name, size: cf.extra.size, sizeLabel: cf.extra.sizeLabel }];
     const previous = new Map((cfFiles || []).map((g) => [g.url, g]));
     const batch = [...old];
@@ -4987,10 +5759,10 @@ function loadCfFiles(items, previous) {
     if (torrent && old?.state === "ok") return old;
     return { url: x.url, name: x.name || nameFromLink(x.url) || x.url, size: x.size, sizeLabel: x.sizeLabel,
       path: confirm.extra?.collection ? "" : x.name || "", icon: confirm.extra?.collection ? "#i-play" : null,
-      on: old?.on ?? true, state: torrent ? "loading" : "ok", files: [] };
+      on: old?.on ?? !(isCloudShareSource(confirm.extra?.sourceUrl) && /(?:扫码下载|关注公众号|推广二维码|广告图片)[^/]*\.(?:jpe?g|png|webp|gif)$/i.test(x.name || "")), state: torrent ? "loading" : "ok", files: [] };
   });
   const box = $("cf-files");
-  box.hidden = !confirm.extra?.collection && !confirm.extra?.feishu && !isHuggingFaceFilePage(confirm.extra?.sourceUrl) && cfFiles.length < 2 && !btLink(cfFiles[0]?.url || "");
+  box.hidden = !confirm.extra?.collection && !confirm.extra?.feishu && !isFileTreeSource(confirm.extra?.sourceUrl) && cfFiles.length < 2 && !btLink(cfFiles[0]?.url || "");
   $("confirm").querySelector(".modal").classList.toggle("wide", !box.hidden);
   renderCfFiles();
   if (box.hidden) return;
@@ -5066,7 +5838,7 @@ function renderCfFiles() {
   const scrollTop = box.querySelector(".cf-files-list")?.scrollTop || 0;
   const all = files.flatMap((g) => g.files);
   const on = files.filter((g) => g.on).flatMap((g) => g.files.filter((f) => f.on));
-  const model = isHuggingFaceFilePage(cf.extra?.sourceUrl);
+  const model = isFileTreeSource(cf.extra?.sourceUrl);
   const selectedFiles = files.filter((file) => file.on);
   const size = (preview || model ? selectedFiles : on).reduce((n, f) => n + (f.size || 0), 0);
   const showTotal = model ? selectedFiles.length && selectedFiles.every((file) => file.size != null) : size;
@@ -5079,7 +5851,10 @@ function renderCfFiles() {
   const plainAll = files.filter((g) => !g.directory && !btLink(g.url)).length;
   const collection = cf.extra?.collection;
   const selectable = collection || cf.extra?.feishu || baiduSelectable || model;
-  if (selectable && !preview) $("cf-ok").disabled = plainOn === 0;
+  if (selectable && !preview) {
+    const cloudUnavailable = cf.extra?.shareProvider && (!cf.shareTicket || cf.shareBusy || cf.shareLinking);
+    $("cf-ok").disabled = plainOn === 0 || !!cloudUnavailable;
+  }
   if (cf.extra?.feishu) $("cf-name").closest(".set-row").hidden = plainOn <= 1;
   const active = document.activeElement;
   const activeKey = box.contains(active) ? active.dataset.focus : null;
@@ -5106,8 +5881,9 @@ function renderCfFiles() {
       ${expanded ? node.children.map((child) => row(child, depth + 1)).join("") : ""}`;
   }
   box.innerHTML = `<div class="cf-files-head">
+      ${selectable ? `<label><input type="checkbox" data-cat="all" data-focus="all" ${plainAll && plainOn === plainAll ? "checked" : ""}> 全选</label>` : ""}
       <span class="sum">已选 ${preview && !baiduSelectable ? plainAll : `${on.length + plainOn}/${all.length + plainAll}`} 个${collection ? "视频" : "文件"}${showTotal ? `，共 ${bytes(size)}` : ""}${wait ? `，还有 ${wait} 个在获取文件列表，不等也能下载` : ""}${collection && cf.extra.unavailable ? `，${cf.extra.unavailable} 个视频不可用` : ""}</span>
-      ${selectable ? `<label><input type="checkbox" data-cat="all" data-focus="all" ${plainAll && plainOn === plainAll ? "checked" : ""}> 全选</label>` : all.length ? `<label><input type="checkbox" data-cat="v" ${checked(vids)}> 视频</label>
+      ${!selectable && all.length ? `<label><input type="checkbox" data-cat="v" ${checked(vids)}> 视频</label>
       <label><input type="checkbox" data-cat="o" ${checked(others)}> 其他</label>` : ""}
     </div>
     <div class="cf-files-list">${cfFileTree(files).map((node) => row(node, 0)).join("")}</div>`;
@@ -5156,7 +5932,7 @@ function isSelectAllShortcut(e) {
 document.addEventListener("keydown", (e) => {
   if (!isSelectAllShortcut(e)) return;
   const baidu = canPickBaiduFiles(cf) && !cf.baiduAuth && !cf.baiduPreparing && !cf.baiduSubmitting;
-  if ((!baidu && !(cf.extra?.collection || cf.extra?.feishu || isHuggingFaceFilePage(cf.extra?.sourceUrl))) || $("confirm").hidden || $("cf-files").hidden) return;
+  if ((!baidu && !(cf.extra?.collection || cf.extra?.feishu || isFileTreeSource(cf.extra?.sourceUrl))) || $("confirm").hidden || $("cf-files").hidden) return;
   if (!$("choice").hidden || !$("rm-confirm").hidden) return;
   const items = baidu ? cf.baiduFiles : cfFiles;
   if (!items?.length) return;
@@ -5195,6 +5971,7 @@ function setQualityButtons(heights) {
 /// 查询中的能力不能当作查询结果：字幕控件只在确认有字幕后显示。
 async function beginConfirmLookups() {
   const cur=cf;if(cur.lookupsStarted)return;cur.lookupsStarted=true;
+  if (cur.extra?.shareProvider) return readCloudShare(cur);
   if (cur.extra?.baiduShare) return probeBaiduFileList(cur);
   if (cur.extra?.feishu) return probeCfFeishu(cur);
   if (cur.extra?.collection) return probeCfCollection(cur);
@@ -5208,6 +5985,248 @@ async function beginConfirmLookups() {
     cur.extra={...cur.extra,...answer,duplicateChecked:true,duplicateUrl:cur.url,duplicateDir:cur.dir};$("cf-check-state").hidden=true;$("cf-ok").disabled=false;
   }
 }
+
+function cloudShareName(provider) {
+  return provider === "ali" ? "阿里云盘" : "夸克网盘";
+}
+
+function cloudShareDraftActive(draft) {
+  return cf === draft && !$("confirm").hidden;
+}
+
+function showCloudShareIssue(draft, message, actionLabel, action) {
+  if (!cloudShareDraftActive(draft)) return;
+  const feedback = $("cf-collection-state");
+  setProbeState(feedback, message, false);
+  if (!actionLabel) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ghost";
+  button.textContent = actionLabel;
+  button.onclick = action;
+  feedback.append(button);
+  fitConfirmDialog();
+}
+
+function chooseCloudAssociation(anchor, run) {
+  closeCtx();
+  const menu = ctxEl();
+  menu.replaceChildren();
+  menu.dataset.owner = "cloud-association-method";
+  for (const [method, label] of [["browser", "用浏览器关联"], ["client", "客户端内登录"]]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ctx-item";
+    button.textContent = label;
+    button.onclick = () => { closeCtx(); run(method); };
+    menu.append(button);
+  }
+  showDrawerMenu(menu, anchor.getBoundingClientRect(), false);
+}
+
+function showCloudShareLoginChoices(draft, message, directCount = 0) {
+  if (!cloudShareDraftActive(draft)) return;
+  const feedback = $("cf-collection-state");
+  setProbeState(feedback, message, false);
+  const actions = document.createElement("span");
+  actions.className = "cf-share-actions";
+  actions.append(
+    cloudButton("用浏览器关联", () => associateCloudShare(draft, false, "browser")),
+    cloudButton("客户端内登录", () => associateCloudShare(draft, false, "client")),
+  );
+  if (directCount > 0) actions.append(cloudButton(`仅下载可直下的 ${directCount} 项`, () => {
+    draft.resumeShareAfterLogin = false;
+    return retryCloudShare(draft, true);
+  }));
+  feedback.append(actions);
+  fitConfirmDialog();
+}
+
+async function finishCloudShareLogin(draft) {
+  const restart = draft.resumeShareAfterLogin;
+  const loaded = await readCloudShare(draft);
+  if (!loaded || !cloudShareDraftActive(draft) || !restart) return;
+  draft.resumeShareAfterLogin = false;
+  $("cf-ok").click();
+}
+
+function showCloudShareRecovery(draft, message, { retry = false, directCount = 0, retryLabel = "重试下载" } = {}) {
+  if (!cloudShareDraftActive(draft)) return;
+  const feedback = $("cf-collection-state");
+  setProbeState(feedback, message, false);
+  const actions = document.createElement("span");
+  actions.className = "cf-share-actions";
+  const add = (label, fn) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ghost";
+    button.textContent = label;
+    button.onclick = fn;
+    actions.append(button);
+  };
+  const provider = draft.extra.shareProvider;
+  const home = provider === "ali" ? "https://www.alipan.com/drive/file/all" : "https://pan.quark.cn/";
+  add("打开" + cloudShareName(provider), () => invoke("open_url", { url: home }).catch(error => toast(String(error))));
+  add("切换账号", event => chooseCloudAssociation(event.currentTarget, method => associateCloudShare(draft, true, method)));
+  if (retry) add(retryLabel, () => retryCloudShare(draft, false));
+  if (directCount > 0) add(`仅下载可直下的 ${directCount} 项`, () => retryCloudShare(draft, true));
+  feedback.append(actions);
+  fitConfirmDialog();
+}
+
+function cloudShareQuotaMessage(draft, result) {
+  const needed = Number.isSafeInteger(result.transferBytes) ? `转存需 ${bytes(result.transferBytes)}` : "所选文件有一部分需要转存";
+  const available = Number.isSafeInteger(result.availableBytes) && result.availableBytes < (result.transferBytes ?? Infinity)
+    ? `，当前账号可用 ${bytes(result.availableBytes)}` : "";
+  return `${cloudShareName(draft.extra.shareProvider)}空间不足。${needed}${available}。可清理当前账号空间后重试，或切换账号。`;
+}
+
+async function retryCloudShare(draft, directOnly) {
+  if (!draft.shareTicket && !await readCloudShare(draft)) return;
+  if (!cloudShareDraftActive(draft)) return;
+  draft.directOnly = directOnly;
+  $("cf-ok").click();
+  draft.directOnly = false;
+}
+
+function showCloudBrowserLink(draft, message) {
+  if (!cloudShareDraftActive(draft) || !draft.browserAssociation) return;
+  const feedback = $("cf-collection-state");
+  setProbeState(feedback, message, false);
+  const actions = document.createElement("span");
+  actions.className = "cf-share-actions";
+  actions.append(
+    cloudButton("打开网盘网页", () => updateCloudBrowserLink(draft, "open")),
+    cloudButton("检查关联", () => updateCloudBrowserLink(draft, "status")),
+    cloudButton("取消关联", () => updateCloudBrowserLink(draft, "cancel")),
+  );
+  feedback.append(actions);
+  fitConfirmDialog();
+}
+
+async function updateCloudBrowserLink(draft, action) {
+  const request = draft.browserAssociation;
+  if (!request || !cloudShareDraftActive(draft)) return;
+  try {
+    const result = await invoke("cloud_account_browser_action", { ticket: request.ticket, action });
+    if (draft.browserAssociation !== request || !cloudShareDraftActive(draft)) return;
+    if (result.state === "ready" || result.state === "cancelled") {
+      draft.browserAssociation = null;
+      draft.shareLinking = false;
+      return result.state === "ready" ? finishCloudShareLogin(draft) : readCloudShare(draft);
+    }
+    if (result.state === "error") {
+      draft.browserAssociation = null;
+      draft.shareLinking = false;
+      if (request.changeAccount) showCloudShareRecovery(draft, result.message || "关联未完成，仍可使用当前账号", { retry: true });
+      else showCloudShareLoginChoices(draft, result.message || "关联未完成，请选择方式重试");
+      if (draft.shareTicket) renderCfFiles();
+      return;
+    }
+    showCloudBrowserLink(draft, result.state === "linking" ? "正在验证浏览器里的账号…" :
+      "在已登录正确账号的官方网盘网页打开闪电扩展，点击「关联到本机」。");
+  } catch (error) {
+    if (draft.browserAssociation !== request || !cloudShareDraftActive(draft)) return;
+    const message = error.message || String(error);
+    if (message.includes("正在验证浏览器账号")) {
+      showCloudBrowserLink(draft, message);
+      return;
+    }
+    if (action === "open") {
+      showCloudBrowserLink(draft, message);
+      return;
+    }
+    draft.browserAssociation = null;
+    draft.shareLinking = false;
+    if (request.changeAccount) showCloudShareRecovery(draft, message, { retry: true });
+    else showCloudShareLoginChoices(draft, message);
+    if (draft.shareTicket) renderCfFiles();
+  }
+}
+
+async function associateCloudShare(draft, changeAccount = false, method = "client") {
+  if (!cloudShareDraftActive(draft) || draft.shareLinking || draft.shareBusy) return;
+  const provider = draft.extra.shareProvider;
+  const name = cloudShareName(provider);
+  draft.shareLinking = true;
+  $("cf-ok").disabled = true;
+  const opening = method === "browser" ? "正在准备浏览器关联…" : changeAccount
+    ? `请在登录窗口扫码或登录另一个${name}账号…` : `正在打开客户端内的${name}登录窗口…`;
+  setProbeState($("cf-collection-state"), opening, true);
+  try {
+    const login = await invoke("cloud_account_link", { provider, origin: "", changeAccount, method });
+    if (!cloudShareDraftActive(draft)) return;
+    if (login?.state === "ready") {
+      draft.shareLinking = false;
+      return finishCloudShareLogin(draft);
+    }
+    if (method === "browser" && login?.ticket && ["pending", "linking"].includes(login.state)) {
+      draft.browserAssociation = { ticket: login.ticket, changeAccount };
+      showCloudBrowserLink(draft, "在已登录正确账号的官方网盘网页打开闪电扩展，点击「关联到本机」。");
+      await updateCloudBrowserLink(draft, "status");
+    } else if (changeAccount) {
+      showCloudShareRecovery(draft, login?.message || "已取消切换，仍可使用当前账号", { retry: true });
+    } else {
+      showCloudShareLoginChoices(draft, login?.message || "关联未完成，请选择方式重试");
+    }
+  } catch (error) {
+    if (changeAccount) showCloudShareRecovery(draft, error.message || String(error), { retry: true });
+    else showCloudShareLoginChoices(draft, error.message || String(error));
+  } finally {
+    if (!draft.browserAssociation) draft.shareLinking = false;
+    if (cloudShareDraftActive(draft) && draft.shareTicket) renderCfFiles();
+  }
+}
+
+async function readCloudShare(draft) {
+  if (!cloudShareDraftActive(draft) || draft.shareBusy || draft.shareLinking) return false;
+  const code = $("cf-baidu-code").value.trim();
+  const previous = new Map((cfFiles || []).map(file => [file.name, file.on]));
+  const provider = draft.extra.shareProvider;
+  const name = cloudShareName(provider);
+  const revision = draft.shareRevision = (draft.shareRevision || 0) + 1;
+  draft.shareTicket = null;
+  $("cf-files").hidden = true;
+  $("cf-ok").disabled = true;
+  setProbeState($("cf-collection-state"), "正在读取网盘分享…", true);
+  try {
+    const result = await invoke("preview_cloud_share", { link: draft.url, passcode: code, browserSelection: draft.extra.browserSelection || null });
+    if (!cloudShareDraftActive(draft) || draft.shareRevision !== revision) return;
+    if (result.state === "needsLogin") {
+      showCloudShareLoginChoices(draft, `${name}要求登录后才能读取这份分享的文件列表。`);
+      return;
+    }
+    if (result.state === "needsCode") {
+      showCloudShareIssue(draft, result.message);
+      return;
+    }
+    draft.shareTicket = result.ticket;
+    draft.shareTitle = result.title;
+    setCfDefaultName(result.title);
+    $("cf-name-label").textContent = "文件夹";
+    const note = "取不到直链时，仅转存勾选的文件。";
+    showCloudShareRecovery(draft, note);
+    const rows = result.items.map(file => ({ ...file, url: `cloud-share-preview:${file.selection}` }));
+    const selection = new Map(rows.filter(file => previous.has(file.name) || typeof file.selected === "boolean")
+      .map(file => [file.url, { on: previous.has(file.name) ? previous.get(file.name) : file.selected }]));
+    loadCfFiles(rows, selection);
+    return true;
+  } catch (error) {
+    if (draft.shareRevision === revision) {
+      showCloudShareIssue(draft, error.message || String(error), "重试", () => readCloudShare(draft));
+    }
+  }
+}
+
+window.__TAURI__?.event?.listen("cloud-account-linked", ({ payload }) => {
+  const draft = cf;
+  if (!draft?.extra?.shareProvider || !cloudShareDraftActive(draft) || payload.provider !== draft.extra.shareProvider || payload.target !== "local") return;
+  if (draft.browserAssociation) {
+    if (payload.ticket === draft.browserAssociation.ticket) void updateCloudBrowserLink(draft, "status");
+  } else if (payload.state === "ready") {
+    void readCloudShare(draft);
+  }
+});
 
 function showCollectionLoading() {
   const feedback = $("cf-collection-state");
@@ -5402,7 +6421,9 @@ function renderCfSubtitleLanguageNote(draft) {
           ? draft.polish
             ? "缺少中文字幕，会将字幕文字发给所选服务翻译，可能按用量计费。"
             : "中文需要 AI 翻译。勾选「AI 翻译」后使用已配置的 API，可能按用量计费。"
-          : "有英文字幕，缺少中文。下载后会尝试用本机 Ollama 翻译。";
+          : subtitleAi?.id === "llamacpp" && !draft.polish
+            ? "有英文字幕，缺少中文。勾选「AI 翻译」后由本机 llama.cpp 翻译。"
+            : "有英文字幕，缺少中文。下载后会使用" + (subtitleAi?.name || "本机字幕模型") + "翻译。";
       } else if (subtitleAiStatus === "checking" || subtitleAiStatus === "pending") {
         message = "有英文字幕，中文需 AI 翻译，正在检测字幕服务…";
       } else {
@@ -5410,8 +6431,8 @@ function renderCfSubtitleLanguageNote(draft) {
           ? "中文需要 AI 翻译。暂时无法检测字幕服务，当前会保留英文。"
           : "中文需要 AI 翻译。没有可用的字幕服务，当前会保留英文。";
         message += subtitleAi?.local === false
-          ? "请在「设置 → 视频网站工具」完成 API 配置，再重新检测。"
-          : "可启动 Ollama 并安装模型，或到「设置 → 视频网站工具」配置第三方 API。";
+          ? (" " + (subtitleAi.message || "") + " 可在「设置 → 视频工具与字幕」测试当前服务。")
+          : subtitleAi?.id === "llamacpp" ? " 请确认 llama-server 已启动，并在设置中测试当前模型。" : " 可启动 Ollama 并安装模型，或到「设置 → 视频工具与字幕」检查字幕服务。";
         canRetry = true;
       }
     } else if ((selected === "en" || selected === "zh+en") && !en) {
@@ -5425,12 +6446,13 @@ function renderCfSubtitleLanguageNote(draft) {
   note.hidden = !message;
 }
 
-async function checkCfPolish(cur) {
+async function checkCfPolish(cur, force = false) {
   if (!cur.video || cur.subtitleAiStatus === "checking") return;
   cur.subtitleAiStatus = "checking";
+  const revision = cur.subtitleAiRevision = (cur.subtitleAiRevision || 0) + 1;
   renderCfVideo();
-  const status = await invoke("subtitle_ai_status").catch(() => null);
-  if (cf !== cur || $("confirm").hidden) return;
+  const status = await refreshSubtitleService(force);
+  if (cf !== cur || $("confirm").hidden || cur.subtitleAiRevision !== revision) return;
   cur.subtitleAi = status;
   cur.hasSubtitleAi = status?.available === true;
   cur.subtitleAiStatus = cur.hasSubtitleAi ? "available" : status ? "unavailable" : "failed";
@@ -5447,13 +6469,24 @@ async function probeCfSubs() {
   if(!cur.video || cur.extra?.batch)return;
   setProbeState(quality,"正在查询画质…",true);$("cf-quality").setAttribute("aria-busy","true");
   if(cur.supportsSubs)setProbeState(note,"正在查询字幕…",true);
+  let finished = false;
+  if (cur.supportsSubs && /^(?:https?:\/\/)(?:(?:[a-z0-9-]+\.)*youtube\.com|youtu\.be)(?:\/|$)/i.test(cur.url)) {
+    invoke("probe_youtube_subtitles", {url: cur.url}).then(result => {
+      if (finished || cf !== cur || $("confirm").hidden || !result?.subs) return;
+      cur.subtitleAvailability = "available";
+      cur.subtitleLanguages = { zh: result.sub_zh, en: result.sub_en };
+      note.hidden = true;
+      renderCfVideo();
+    }).catch(() => {});
+  }
   const video = { maxHeight: cur.video.maxHeight || 0, audioOnly: !!cur.video.audioOnly };
   const r=await invoke("probe_video",{url:cur.url,video}).catch(()=>null);
+  finished = true;
   if(cf!==cur)return;
   $("cf-quality").setAttribute("aria-busy","false");quality.hidden=true;note.hidden=true;
   cur.nameLoading=false;
   if (!cur.extra?.batch) setCfDefaultName(cur.extra?.folderName || r?.title || cur.name,"留空就用视频标题");
-  if(!r){cur.subtitleAvailability=cur.supportsSubs ? "failed" : "unsupported";setProbeState(quality,"画质查询未完成，保留默认选项",false);if(cur.supportsSubs)setProbeState(note,"字幕查询失败，暂不提供字幕选项",false);renderCfVideo();return;}
+  if(!r){if(cur.subtitleAvailability!=="available"){cur.subtitleAvailability=cur.supportsSubs ? "failed" : "unsupported";if(cur.supportsSubs)setProbeState(note,"字幕查询失败，暂不提供字幕选项",false);}setProbeState(quality,"画质查询未完成，保留默认选项",false);renderCfVideo();return;}
   if (Number.isSafeInteger(r.size) && r.size > 0) cur.probedSize = { ...video, size: r.size };
   if(r.heights?.length)setQualityButtons(r.heights);
   if(cur.supportsSubs){
@@ -5467,12 +6500,17 @@ async function probeCfSubs() {
   renderCfVideo();
 }
 
-$("cf-sub-model-retry").addEventListener("click", () => checkCfPolish(cf));
+$("cf-sub-model-retry").addEventListener("click", () => checkCfPolish(cf, true));
 
 /// 关掉确认框。drain=false 用在 #cf-ok：确认那条路要等 doAdd 做完再接排队的下一条，
 /// 在这儿接会抢跑；取消（按钮/遮罩/Esc）才顺手在这儿接
 function closeConfirm(drain = true) {
   if (drain) cancelBrowserHandoff(cf?.extra?.browserHandoffId);
+  if (cf?.browserAssociation) {
+    const { ticket } = cf.browserAssociation;
+    cf.browserAssociation = null;
+    invoke?.("cloud_account_browser_action", { ticket, action: "cancel" }).catch(() => {});
+  }
   $("cf-dir-menu").hidden = true;
   if (cf?.extra?.baiduShare) {
     cf.baiduCancelled = true;
@@ -5652,72 +6690,409 @@ const SUB_DEFAULT_KEY = "sd.subPresetDefault"; // 默认预设的名字
 const SUB_SIZES = [["小", 0.8], ["标准", 1], ["大", 1.25]];
 const SUB_FILE_TAG = "shandian-subtitle-styles";
 
-const pendingPolish = new Set();
+const SUBTITLE_ACTIONS = {
+  original: { label: "生成原文字幕", pending: "正在准备原文字幕…", done: "已生成原文字幕", hint: "保留视频里的语言，不使用 AI 翻译" },
+  chinese: { label: "生成中文字幕", pending: "正在准备中文字幕…", done: "已生成中文字幕", hint: "用 AI 生成仅中文的字幕" },
+  english: { label: "生成英文字幕", pending: "正在准备英文字幕…", done: "已生成英文字幕", hint: "用 AI 生成仅英文的字幕" },
+  generate: { label: "中文＋原文", pending: "正在准备双语字幕…", done: "已生成双语字幕", hint: "主字幕是中文译文，副字幕保留视频原文" },
+  englishoriginal: { label: "英文＋原文", pending: "正在准备双语字幕…", done: "已生成双语字幕", hint: "主字幕是英文译文，副字幕保留视频原文" },
+  chineseenglish: { label: "中文＋英文", pending: "正在准备双语字幕…", done: "已生成双语字幕", hint: "主字幕为中文，副字幕为英文" },
+  originalchinese: { label: "原文＋中文", pending: "正在准备双语字幕…", done: "已生成双语字幕" },
+  originalenglish: { label: "原文＋英文", pending: "正在准备双语字幕…", done: "已生成双语字幕" },
+  englishchinese: { label: "英文＋中文", pending: "正在准备双语字幕…", done: "已生成双语字幕" },
+  translate: { label: "翻译字幕", pending: "正在准备翻译字幕…", hint: "用已连接的 AI 字幕服务翻译已有外语字幕" },
+  polish: { label: "润色字幕", pending: "正在准备润色字幕…", hint: "润色已有字幕并保留原字幕备份" },
+  repolish: { label: "重新润色字幕", pending: "正在准备重新润色字幕…", hint: "重新处理已润色的字幕" },
+  restore: { label: "恢复原字幕", pending: "正在恢复原字幕…" },
+};
+const pendingPolish = new Map();
+const subtitleProgress = new Map();
+const subtitleResults = new Map();
+const GENERATION_MODES = ["original", "chinese", "english", "generate", "englishoriginal", "chineseenglish"];
+
+function subtitleTaskResult(task) {
+  const current = subtitleResults.get(task.id);
+  if (current) return current;
+  const label = task.polish || "";
+  if (/^已生成(原文|中文|英文|双语)字幕$/.test(label)) return { label };
+  const error = /^(生成字幕失败)[:：]\s*(.+)/.exec(label);
+  return error ? { label: error[1], error: error[2] } : null;
+}
+
+function subtitleTaskProgress(task) {
+  const mode = pendingPolish.get(task.id);
+  const report = subtitleProgress.get(task.id);
+  if (report) return { label: "生成字幕中", detail: report };
+  const phase = /^(生成字幕中|翻译字幕中|润色字幕中)(?:[ ·…]+(.*))?$/.exec(task.polish || "");
+  if (phase) return { label: phase[1], detail: phase[2] || "" };
+  if (mode) {
+    const labels = { translate: "翻译字幕中", polish: "润色字幕中", repolish: "润色字幕中", restore: "恢复字幕中" };
+    return { label: Object.hasOwn(LOCAL_SUBTITLE_PAIRS, mode) ? "生成字幕中" : labels[mode], detail: mode === "restore" ? "" : "正在准备…" };
+  }
+  if (task.polish === "等待润色") return { label: "等待润色", detail: "" };
+  if (isFetchingTaskSubtitles(task)) return { label: "获取字幕中", detail: "" };
+  return null;
+}
+
+window.__TAURI__?.event?.listen("subtitle-processing-progress", ({ payload }) => {
+  if (!pendingPolish.has(payload.id) || subtitleProgress.get(payload.id) === payload.message) return;
+  subtitleProgress.set(payload.id, payload.message);
+  const task = findSubtitleTask(payload.id);
+  const row = $("task-list").querySelector(`.task[data-id="${CSS.escape(payload.id)}"]`);
+  if (task && row) updateRow(row, task);
+  if (filesPanelId) drawFilesRows();
+});
+
 function isPolishing(task) {
-  return !!task && (pendingPolish.has(task.id) || /润色字幕中/.test(task.polish || ""));
+  return !!task && (pendingPolish.has(task.id) || /^(润色|翻译|生成)字幕中/.test(task.polish || ""));
+}
+
+function isSubtitleProcessed(task) {
+  return !!task.polished || /^(字幕已(润色|整理|翻译)|已生成双语字幕)/.test(task.polish || "");
+}
+
+function canProcessSubtitle(task) {
+  return canSubStyle(task) && !task.collectionFiles && !isPolishing(task) && !isFetchingTaskSubtitles(task);
 }
 
 function canPolishTask(task) {
-  return canSubStyle(task) && !task.collectionFiles && !isPolishing(task)
-    && !isFetchingTaskSubtitles(task) && (!String(task.id).startsWith("nas:") || window.__nasOllama);
+  return canProcessSubtitle(task) && task.subs !== "双语字幕" && (String(task.id).startsWith("nas:")
+    ? !!window.__nasOllama : subtitleServiceStatus?.available === true);
 }
 
-async function polishCollection(tasks, restore = false) {
-  const targets = tasks.filter(task => canPolishTask(task) && (!restore || task.polished));
+function isCompletedLocalSubtitleVideo(task) {
+  const id = String(task?.id || "");
+  return !!task && task.status === "done" && !task.collectionFiles && !task.missing && task.fileState !== "offline"
+    && task.meta?.req?.labels?.audioOnly !== "true"
+    && (task.subtitleGenerateLocal === true || id.startsWith("v:")
+      || (!/^(nas:|bd:|pp:|xl:|cloud:|grp:)/.test(id) && typeOfName(task.name || task.meta?.res?.name) === "video"));
+}
+
+function canGenerateSubtitle(task, original = false) {
+  return isCompletedLocalSubtitleVideo(task)
+    && (original ? !task.subs && task.subtitleState !== "available" : !["中英字幕", "双语字幕"].includes(task.subs))
+    && !isSubtitleProcessed(task) && !pendingSubtitleExports.has(task.id)
+    && !isPolishing(task) && !isFetchingTaskSubtitles(task) && (original || subtitleServiceStatus?.available === true);
+}
+
+function canRestoreSubtitle(task) {
+  return canProcessSubtitle(task) && !!task.polished;
+}
+
+function subtitleAiAction(task) {
+  if (canGenerateSubtitle(task)) return "generate";
+  if (!canPolishTask(task)) return "";
+  if (isSubtitleProcessed(task)) return "repolish";
+  return ["英文字幕", "外语字幕"].includes(task.subs) ? "translate" : "polish";
+}
+
+function subtitleActionGroups(tasks) {
+  const groups = new Map();
+  for (const task of tasks) {
+    const current = subtitleAiAction(task);
+    const modes = current === "generate" ? GENERATION_MODES.slice(1) : current ? [current] : [];
+    if (canGenerateSubtitle(task, true)) modes.unshift("original");
+    for (const mode of modes) {
+      if (!groups.has(mode)) groups.set(mode, []);
+      groups.get(mode).push(task);
+    }
+  }
+  return groups;
+}
+
+const pendingSubtitleExports = new Map();
+
+function updateCompletedSubtitleExport(id, message) {
+  if (!pendingSubtitleExports.has(id) || pendingSubtitleExports.get(id) === message) return;
+  pendingSubtitleExports.set(id, message || "");
+  const task = findSubtitleTask(id);
+  if (task) updateRow($("task-list").querySelector(`.task[data-id="${cssEscape(id)}"]`), task);
+  if (filesPanelId && filesList.some(file => file.taskId === id)) drawFilesRows();
+}
+window.__TAURI__?.event?.listen("task-subtitle-export-progress", ({payload}) => {
+  if (payload?.id) updateCompletedSubtitleExport(payload.id, payload.message);
+});
+
+function canGenerateCompletedSubtitle(task, original = false) {
+  return task?.subtitleGenerateLocal === true && isCompletedLocalSubtitleVideo(task)
+    && !isPolishing(task) && !isFetchingTaskSubtitles(task) && !pendingSubtitleExports.has(task.id)
+    && (original || subtitleServiceStatus?.available === true);
+}
+
+function canExportSubtitledVideo(task) {
+  const local = task?.subtitleExportLocal === true && !isPolishing(task) && !isFetchingTaskSubtitles(task);
+  return (local || canProcessSubtitle(task)) && !task.stage && !pendingSubtitleExports.has(task.id);
+}
+
+function renderCompletedSubtitleActions(task, drawer = false) {
+  if ((!drawer && state.view !== "done") || task?.collectionFiles || task?.status !== "done") return "";
+  const action = (key, icon, label, menu = false) => `<button class="circle sm${drawer ? " fd-play-control" : ""}" type="button"
+    data-task-id="${escapeHtml(task.id)}" data-subtitle-action="${key}" data-tip="${label}" aria-label="${label}"${menu ? ' aria-haspopup="menu"' : ""}><svg class="ic" aria-hidden="true"><use href="#${icon}"/></svg></button>`;
+  const generate = canGenerateCompletedSubtitle(task, true) || canGenerateCompletedSubtitle(task);
+  const exportVideo = task.subtitleExportLocal === true && canExportSubtitledVideo(task);
+  return (generate ? action("choose-generate", "i-subtitle-service", "生成字幕…", true) : "")
+    + (exportVideo ? action("export", "i-film", "导出带字幕视频") : "");
+}
+
+// Limit the number of native calls in flight; FFmpeg/Whisper share the native
+// CPU/RAM gate, which can reduce actual concurrency as memory gets tight.
+const subtitleExportAttempts = [];
+let subtitleExportCapacity = 1;
+let subtitleExportCapacityRequested = false;
+let activeSubtitleExportAttempts = 0;
+
+function pumpSubtitleExportAttempts() {
+  while (activeSubtitleExportAttempts < subtitleExportCapacity && subtitleExportAttempts.length) {
+    const { dispatch, signal, resolve, reject } = subtitleExportAttempts.shift();
+    if (signal?.aborted) { resolve({kind:"cancel"}); continue; }
+    activeSubtitleExportAttempts++;
+    void Promise.resolve().then(() => signal?.aborted ? {kind:"cancel"} : dispatch())
+      .then(resolve, reject).finally(() => {
+        activeSubtitleExportAttempts--;
+        pumpSubtitleExportAttempts();
+      });
+  }
+}
+
+function scheduleSubtitleExportAttempt(dispatch, signal) {
+  if (!subtitleExportCapacityRequested) {
+    subtitleExportCapacityRequested = true;
+    void invoke("local_subtitle_capacity").then(capacity => {
+      // Generation reserves one additional slot for jobs waiting for online AI.
+      if (Number.isSafeInteger(capacity)) subtitleExportCapacity = Math.max(1, Math.min(8, capacity - 1));
+      pumpSubtitleExportAttempts();
+    }).catch(() => {});
+  }
+  return new Promise((resolve, reject) => {
+    subtitleExportAttempts.push({dispatch, signal, resolve, reject});
+    pumpSubtitleExportAttempts();
+  });
+}
+
+async function runSubtitleExport(command, args, update, batch, valid) {
+  let choice = null;
+  for (;;) {
+    const result = await scheduleSubtitleExportAttempt(() => {
+      if (!valid()) return {kind:"skip"};
+      update("正在准备导出…");
+      return invoke(command, {...args, choice});
+    }, batch?.signal);
+    if (result?.kind !== "conflict") {
+      if (result?.kind === "done" && result.path || ["skip","cancel"].includes(result?.kind)) return result;
+      if (typeof result === "string" && result) return {kind:"done",path:result};
+      if (result === null && !batch && command === "export_subtitled_video") return {kind:"queued"};
+      throw Error("无法确认导出文件");
+    }
+    if (batch?.signal.aborted) return {kind:"cancel"};
+    const {path, revision} = result;
+    const filename = path.split(/[\\/]/).pop();
+    const desc = revision
+      ? "「" + filename + "」已存在。覆盖只替换这份导出文件，另存会加编号。原视频不变。"
+      : "「" + filename + "」已存在且不能覆盖，可以另存一份。";
+    update("等待选择导出方式…");
+    const unit = batch?.unit || "集";
+    const kind = await askChoice({
+      title: batch ? "已有同名导出文件（" + batch.number + "/" + batch.total + " " + unit + "）" : "已有同名导出文件",
+      desc: batch ? desc + "「取消剩余」会停止排队和等待选择的项目，已开始的压制会继续。" : desc,
+      signal: batch?.signal,
+      buttons: [
+        batch ? {label:"取消剩余",value:"cancel-batch"} : {label:"取消",value:null},
+        {label:batch ? "跳过本" + unit : "跳过",value:"skip"},
+        ...(revision ? [{label:"覆盖",value:"overwrite"}] : []),
+        {label:"另存一份",value:"copy",primary:true},
+      ],
+    });
+    if (kind === "cancel-batch") { batch.cancel(); return {kind:"cancel"}; }
+    if (!kind) return {kind:batch?.signal.aborted || !batch ? "cancel" : "skip"};
+    if (kind === "skip") return {kind};
+    choice = kind === "overwrite" ? {kind,path,revision} : {kind};
+    update("等待导出…");
+  }
+}
+
+function renderSubtitleExportState(task) {
+  updateRow($("task-list").querySelector(`.task[data-id="${cssEscape(task.id)}"]`), task);
+  if (filesPanelId && filesList.some(file => file.taskId === task.id)) drawFilesRows();
+}
+
+// Manual and automatic exports both reserve the task ID before waiting for a slot.
+async function startSubtitleVideoExport(task, {local = false, batch = null, generated = null} = {}) {
+  const active = local ? localSubtitleExports : pendingSubtitleExports;
+  if (!task || active.has(task.id)) return {kind:"skip"};
+  const {id} = task;
+  const args = local ? localSubtitleExportArgs(task) : {
+    id, ...(generated ? {generatedCaption:generated.path, sourceLanguage:generated.sourceLanguage || null} : {}),
+  };
+  const valid = local ? () => localSubtitleTasks.includes(task) && task.status === "done"
+      && task.video === args.media && task.output === args.subtitle && !localSubtitleSourceIssue(task)
+    : () => {
+      const latest = findSubtitleTask(id);
+      return (generated || batch) ? isCompletedLocalSubtitleVideo(latest)
+        && (generated || latest.subtitleExportLocal === true) : !!latest;
+    };
+  const render = () => {
+    if (local) {
+      renderLocalSubtitleBadge();
+      if (state.view === "local-subtitle") renderLocalSubtitleTasks();
+    } else renderSubtitleExportState(findSubtitleTask(id) || task);
+  };
+  const update = message => {
+    if (local) updateLocalSubtitleExport(id, message);
+    else updateCompletedSubtitleExport(id, message);
+  };
+  active.set(id, "等待导出…");
+  render();
+  try {
+    return await runSubtitleExport(local ? "export_local_subtitled_video" : "export_subtitled_video", args, update, batch, valid);
+  } catch (error) {
+    return {kind:"failed",error:error?.message || String(error)};
+  } finally {
+    active.delete(id);
+    render();
+  }
+}
+
+function showSubtitleVideoExportResult(result, automatic = false) {
+  if (result.kind === "done") toast("带字幕视频已导出", {action:{
+    label:"查看文件",run:() => invoke("reveal_path", {path:result.path}).catch(error => toast(String(error))),
+  }});
+  else if (result.kind === "queued") toast("已加入 NAS 导出队列");
+  else if (result.kind === "failed") toast((automatic ? "字幕已生成，视频导出失败：" : "视频导出失败：") + result.error);
+  else if (result.kind === "skip" && automatic) toast("字幕已生成，已跳过视频导出");
+}
+
+async function exportSubtitledVideo(task) {
+  if (!canExportSubtitledVideo(task)) return;
+  const running = startSubtitleVideoExport(task);
+  const close = toast("已加入视频导出队列");
+  const result = await running;
+  close();
+  showSubtitleVideoExportResult(result);
+  refreshTasks();
+}
+
+window.__TAURI__?.event?.listen("task-subtitle-auto-export", async ({payload}) => {
+  const task = payload?.id && findSubtitleTask(payload.id);
+  if (!isCompletedLocalSubtitleVideo(task) || typeof payload.path !== "string" || !payload.path) return;
+  showSubtitleVideoExportResult(await startSubtitleVideoExport(task, {generated:payload}), true);
+  refreshTasks();
+});
+
+async function exportSelectedSubtitledVideos(tasks, {local = false, unit = "集"} = {}) {
+  const ids = [...new Set(tasks.map(task => task?.id).filter(Boolean))];
+  if (!ids.length) return;
+  const cancel = new AbortController();
+  let lastPath = "";
+  const close = toast("已加入导出队列：" + ids.length + " " + unit);
+  const results = await Promise.all(ids.map(async (id, index) => {
+    const task = local ? localSubtitleTasks.find(job => job.id === id) : findSubtitleTask(id);
+    if (local ? !canExportLocalSubtitle(task)
+        : task?.subtitleExportLocal !== true || !isCompletedLocalSubtitleVideo(task) || !canExportSubtitledVideo(task)) {
+      return {kind:"skip"};
+    }
+    const batch = {number:index + 1,total:ids.length,unit,signal:cancel.signal,cancel:() => cancel.abort()};
+    const result = await startSubtitleVideoExport(task, {local,batch});
+    if (result.kind === "done") lastPath = result.path;
+    if (result.kind === "failed") result.error = (local ? localSubtitleDisplayName(task) : task.name || id) + "：" + result.error;
+    return result;
+  }));
+  close();
+  if (!local) refreshTasks();
+  const exported = results.filter(result => result.kind === "done").length;
+  const failures = results.filter(result => result.kind === "failed");
+  const skipped = ids.length - exported - failures.length;
+  const summary = (cancel.signal.aborted ? "已取消剩余导出" : "批量导出结束")
+    + "：已导出 " + exported + " " + unit + "，跳过 " + skipped + " " + unit + "，失败 " + failures.length + " " + unit
+    + (failures.length ? "。首个失败：" + failures[0].error.slice(0, 160) : "");
+  toast(summary, lastPath ? {action:{
+    label:exported > 1 ? "查看最后一个" : "查看文件",
+    run:() => invoke("reveal_path", {path:lastPath}).catch(error => toast(String(error))),
+  }} : {});
+}
+
+async function processSubtitleTasks(tasks, mode, generationOptions = null) {
+  const restore = mode === "restore";
+  const generating = Object.hasOwn(LOCAL_SUBTITLE_PAIRS, mode);
+  const canGenerate = generationOptions ? canGenerateCompletedSubtitle : canGenerateSubtitle;
+  const targets = tasks.filter(task => restore ? canRestoreSubtitle(task)
+    : generating ? canGenerate(task, mode === "original") : subtitleAiAction(task) === mode);
   if (!targets.length) return;
   const cmd = restore ? "polish_restore" : "polish_task";
-  targets.forEach(task => pendingPolish.add(task.id));
+  targets.forEach(task => {
+    subtitleResults.delete(task.id);
+    pendingPolish.set(task.id, mode);
+  });
   if (filesPanelId) drawFilesRows();
-  toast(restore ? "正在恢复原字幕…" : `已开始处理 ${targets.length} 项字幕`);
-  const results = [];
+  else renderTasks();
+  const action = SUBTITLE_ACTIONS[mode];
+  const prepare = generationOptions?.prepare;
+  toast(prepare ? `正在为 ${targets.length} 集准备字幕…` : targets.length === 1 ? action.pending : `${action.label}（${targets.length} 集）`);
+  const errors = [];
+  let submitted = 0, skipped = 0;
   try {
     for (const task of targets) {
       try {
-        await invoke(cmd, { id: task.id });
-        results.push(true);
-      } catch {
-        results.push(false);
+        const request = prepare ? await prepare(task) : generationOptions;
+        if (prepare && !request) { skipped++; continue; }
+        const {mode:taskMode = mode, ...options} = request || {};
+        await invoke(cmd, restore ? { id: task.id } : { id: task.id, action: taskMode, look: generating ? defaultSubLook() : null,
+          ...(generating ? options : {}) });
+        submitted++;
+        if (generating && !String(task.id).startsWith("v:")) subtitleResults.set(task.id, { label: SUBTITLE_ACTIONS[taskMode].done });
+      } catch (error) {
+        const message = error?.message || String(error);
+        if (generating) subtitleResults.set(task.id, { label: "生成字幕失败", error: message });
+        errors.push(message);
       }
     }
   } finally {
-    targets.forEach(task => pendingPolish.delete(task.id));
+    targets.forEach(task => {
+      pendingPolish.delete(task.id);
+      subtitleProgress.delete(task.id);
+    });
     refreshTasks();
   }
-  const failed = results.filter(result => !result).length;
-  if (failed) toast(`${failed} 项字幕操作未开始，请查看单项状态`);
-  if (restore && failed < targets.length) toast(`已恢复 ${targets.length - failed} 项原字幕`);
+  if (prepare) toast([
+    `已提交 ${submitted} 集字幕任务`, skipped ? `跳过 ${skipped} 集` : "",
+    errors.length ? `${errors.length} 集未提交：${errors[0]}` : "",
+  ].filter(Boolean).join("，"));
+  else if (errors.length) toast(targets.length === 1 ? errors[0] : `${errors.length} 集未完成：${errors[0]}`);
+  else if (restore) toast("已恢复原字幕");
+  else if (generating && targets.length === 1 && !String(targets[0].id).startsWith("v:")) toast(action.done);
 }
 
-function renderSubtitleControls(task) {
+function renderSubtitleControls(task, showActivity = true, hideGenerate = false) {
   if (!task) return "";
   const info = subtitleState(task);
   const finishedVideo = task.protocol === "video" && task.status === "done";
-  if (!finishedVideo && !task.collectionFiles && !task.subs && !task.subsFetchable && !info.label) return "";
+  const canOriginal = canGenerateSubtitle(task, true);
+  if (!finishedVideo && !canOriginal && !canGenerateSubtitle(task) && !isPolishing(task) && !task.collectionFiles && !task.subs && !task.subsFetchable && !info.label) return "";
   const fetching = isFetchingTaskSubtitles(task);
   const working = isPolishing(task);
   const accessible = task.status === "done" && !task.missing && task.fileState !== "offline";
-  const english = task.subs === "英文字幕";
   const waiting = task.polish === "等待润色";
   const button = (label, action, hint) =>
     `<button type="button" class="subs clickable" data-subtitle-action="${action}" data-task-id="${escapeHtml(task.id)}" data-tip="${escapeHtml(hint)}">${escapeHtml(label)}</button>`;
   const members = task.collectionFiles && accessible ? groupMembers(task.id) : [];
   const missing = missingSubtitleTasks(members);
   const count = task.collectionSubtitleCount;
-  let label = task.subs || info.label || "未获取字幕";
+  const missingProcessed = !task.subs && isSubtitleProcessed(task);
+  let label = task.subs || info.label || (missingProcessed ? "未找到字幕文件" : "未获取字幕");
   if (task.collectionFiles) {
     if (!accessible && !task.subs) return "";
     if (count && count < task.collectionFiles.length) label = `字幕 ${count}/${task.collectionFiles.length}`;
   }
-  if (!task.subs && fetching) label = "获取字幕中";
+  if (!task.subs && fetching) label = showActivity ? "获取字幕中" : "未获取字幕";
   const status = task.subs && canSubStyle(task) ? button(label, "style", subStyleHint(task))
     : `<span class="subs" data-tip="${escapeHtml(info.tip || label)}">${escapeHtml(label)}</span>`;
   let detail = "";
-  if (fetching) detail = task.subs ? "正在获取…" : "";
+  if (pendingSubtitleExports.has(task.id)) detail = pendingSubtitleExports.get(task.id);
+  else if (fetching) detail = showActivity && task.subs ? "正在获取…" : "";
   else if (working || waiting) {
-    const phase = pendingPolish.has(task.id) ? "润色字幕中…" : task.polish || "润色字幕中…";
-    detail = english ? phase.replace("等待润色", "等待翻译").replace("润色字幕中", "翻译中") : phase;
-  } else if (task.polish) {
-    detail = /失败/.test(task.polish) ? (english ? "翻译失败" : "润色失败") : task.polish;
+    const activity = showActivity && subtitleTaskProgress(task);
+    detail = activity ? activity.detail || activity.label : "";
+  } else if (task.polish && (!missingProcessed || /失败/.test(task.polish))) {
+    detail = !showActivity && subtitleTaskResult(task) ? "" : task.polish.split("：", 1)[0];
   }
   const detailTip = task.polish?.trim();
   const tooltip = detailTip && detailTip !== detail.trim() ? ` data-tip="${escapeHtml(detailTip)}"` : "";
@@ -5726,44 +7101,37 @@ function renderSubtitleControls(task) {
   if (accessible && !fetching && !working) {
     if (task.collectionFiles) {
       if (missing.some(candidate => candidate.subs !== "英文字幕")) action = button("补字幕", "fill", "补齐合集里缺少的字幕");
-      if (members.some(candidate => candidate.subs === "英文字幕" && !isPolishing(candidate))) {
-        action += button("翻译", "translate", "用本机 Ollama 翻译合集内只有英文字幕的项目");
+      if (members.some(candidate => subtitleAiAction(candidate) === "translate")) {
+        action += button("翻译字幕", "translate", "翻译合集内只有外语且尚未处理的字幕");
       }
-    } else if (english) action = button("翻译", "translate", "用配置的 AI 字幕服务将英文翻译成中文");
-    else if (canFetchTaskSubtitles(task) && (!task.subs || info.label === "字幕未完整")) {
-      action = button(task.subs ? "补字幕" : info.checked ? "重查" : "获取", "fetch", "从网站获取字幕");
+    } else {
+      const mode = subtitleAiAction(task);
+      const canGet = canFetchTaskSubtitles(task) && (!task.subs || info.label === "字幕未完整");
+      if (canGet && !task.subs && !info.checked) {
+        action = button("获取字幕", "fetch", "从网站获取字幕");
+      } else if (mode === "generate" || canOriginal) {
+        if (!hideGenerate && (showActivity || state.view !== "done" || task.subtitleGenerateLocal !== true))
+          action = button("生成字幕…", "choose-generate", "选择要生成的字幕语言");
+      } else if (mode && mode !== "repolish") {
+        const { label, hint } = SUBTITLE_ACTIONS[mode];
+        action = button(label, mode, hint);
+      } else if (canGet) {
+        action = button(task.subs ? "补字幕" : "重查字幕", "fetch", "从网站获取字幕");
+      }
     }
   }
   return status + action + progress;
 }
 
-async function translateTaskSubtitles(task) {
-  if (task.collectionFiles) {
-    const members = groupMembers(task.id).filter(candidate => candidate.subs === "英文字幕" && !isPolishing(candidate) && !isFetchingTaskSubtitles(candidate));
-    if (!members.length) return;
-    if (members.some(candidate => String(candidate.id).startsWith("nas:")) && !window.__nasOllama) {
-      toast("翻译中文字幕需要先启动本机 Ollama 并选择模型");
-      return;
-    }
-    return polishCollection(members);
-  }
-  if (isPolishing(task) || isFetchingTaskSubtitles(task)) return;
-  pendingPolish.add(task.id);
-  if (filesPanelId) drawFilesRows();
-  try {
-    await invoke("polish_task", { id: task.id });
-    toast("已开始翻译中文字幕");
-  } catch (error) {
-    toast(error?.message || String(error));
-  } finally {
-    pendingPolish.delete(task.id);
-    refreshTasks();
-  }
+function hasExistingDownloadedSubtitle(task) {
+  return !!task?.subs || task?.subtitleExportLocal === true;
 }
 
 function canSubStyle(t) {
   if (t?.collectionFiles) return t.status === "done" && t.collectionSubtitleCount > 0;
-  return !!t && t.status === "done" && !t.missing && t.fileState !== "offline" && !!t.subs && /^(v|nas):/.test(String(t.id));
+  if (!t || t.status !== "done" || t.missing || t.fileState === "offline") return false;
+  if (/^(v|nas):/.test(String(t.id))) return !!t.subs;
+  return t.subtitleExportLocal === true && isCompletedLocalSubtitleVideo(t);
 }
 
 function subStyleHint(task) {
@@ -5881,9 +7249,13 @@ function withSubDefault(v) {
 }
 
 /// 主窗口：开字幕样式窗口。ids 是要改的任务（多选时多个）
+function canBatchStyleDownloadedSubtitle(task) {
+  return canSubStyle(task) && !isPolishing(task) && !isFetchingTaskSubtitles(task) && !pendingSubtitleExports.has(task.id);
+}
+
 function openSubStyle(ids) {
   const members = (Array.isArray(ids) ? ids : [ids]).flatMap(id => isGroup(id) ? groupMembers(id) : [findSubtitleTask(id)]);
-  const tasks = [...new Map(members.filter(canSubStyle).map(task => [task.id, task])).values()];
+  const tasks = [...new Map(members.filter(canBatchStyleDownloadedSubtitle).map(task => [task.id, task])).values()];
   if (!tasks.length) return toast("选中的任务里没有可以改样式的字幕");
   const list = tasks.map(task => task.id);
   const names = tasks.map((t) => t?.name || t?.meta?.res?.name || "");
@@ -5909,14 +7281,14 @@ function dialogProgress(title, message, subtitle = false) {
   return loading;
 }
 
-async function showSubStyleDialog(me, { ids, names, ratio, cover }) {
+async function showSubStyleDialog(me, { ids, names, ratio, cover, localSubtitle }) {
   document.body.classList.add("substyle-window");
   const loading = dialogProgress("字幕样式", "正在读取字幕样式…", true);
   const status = loading.querySelector("[role=status]");
   await me.show();
   me.setFocus?.().catch(() => {});
   try {
-    await buildSubStyle(ids, names, ratio, cover, loading);
+    await buildSubStyle(ids, names, ratio, cover, loading, localSubtitle);
   } catch (error) {
     const message = "打开字幕样式失败：" + (error?.message || String(error));
     if (loading.isConnected) setProbeState(status, message, false);
@@ -5924,14 +7296,14 @@ async function showSubStyleDialog(me, { ids, names, ratio, cover }) {
   }
 }
 
-async function buildSubStyle(ids, names, ratio = 0, cover = "", loading) {
+async function buildSubStyle(ids, names, ratio = 0, cover = "", loading, localSubtitle) {
   const readCoverRatio = !ratio && !!cover;
   ratio ||= 16 / 9;
-  const one = ids.length === 1;
+  const one = localSubtitle?.batchKey ? ids.length === 1 : !!localSubtitle || ids.length === 1;
   const isNas = (id) => String(id).startsWith("nas:");
   // 先读单个本机视频现有的设置，封面比例和字体清单独立加载。
-  let look = null;
-  if (one && !isNas(ids[0])) {
+  let look = localSubtitle?.look || (localSubtitle ? defaultSubLook() : null);
+  if (!localSubtitle && one && String(ids[0]).startsWith("v:")) {
     let timer;
     try {
       look = await Promise.race([
@@ -5950,6 +7322,7 @@ async function buildSubStyle(ids, names, ratio = 0, cover = "", loading) {
   box.id = "sub-style";
   const range = (key, min, max, step) => `<input type="range" class="ss-range" data-k="${key}" min="${min}" max="${max}" step="${step}"><span class="ss-val" data-v="${key}"></span>`;
   const title = one ? "字幕样式" : `字幕样式（${ids.length} 个视频）`;
+  const sample = (language, fallback) => ({zh:"风从山那边吹过来，带着雨的味道。",en:"The wind came over the hills, smelling of rain.",ja:"山の向こうから、雨の匂いを運ぶ風が吹いてきた。",ko:"산 너머에서 비 냄새를 머금은 바람이 불어왔다."})[language] || fallback;
   box.innerHTML = `<div class="modal sub-style-modal" role="dialog">
     <button class="modal-x" data-ss="close" aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
     <h3>${title}</h3>
@@ -5957,14 +7330,14 @@ async function buildSubStyle(ids, names, ratio = 0, cover = "", loading) {
     <div class="ss-presets">
       <div class="select-wrap ss-preset-wrap"><select class="select" id="ss-preset"></select></div>
       <button type="button" class="ghost sm" data-ss="save" data-tip="将当前设置存为预设">存为预设</button>
-      <button type="button" class="ghost sm" data-ss="default" data-tip="新下载的视频按当前设置生成字幕">设为默认</button>
+      <button type="button" class="ghost sm" data-ss="default" data-tip="以后生成字幕时优先用此预设">设为默认</button>
       <button type="button" class="ghost sm" data-ss="delete" data-tip="删除预设">删除</button>
       <button type="button" class="ghost sm" data-ss="export" data-tip="导出预设文件">导出</button>
       <button type="button" class="ghost sm" data-ss="import" data-tip="导入预设文件">导入</button>
     </div>
     <div class="ss-ask" id="ss-ask" hidden><input class="field" id="ss-ask-input" placeholder="预设名字，比如「电影」「教程」"><button type="button" class="primary sm" data-ss="ask-ok">确定</button><button type="button" class="ghost sm" data-ss="ask-cancel">取消</button></div>
     <div class="ss-preview" id="ss-preview"><div class="ss-frame" id="ss-frame">
-      <div class="ss-cue" id="ss-cue"><div class="ss-zh">风从山那边吹过来，带着雨的味道。</div><div class="ss-en">The wind came over the hills, smelling of rain.</div></div>
+      <div class="ss-cue" id="ss-cue"><div class="ss-zh">${sample(localSubtitle?.languages ? localSubtitle.languages[0] : "zh", "主字幕示例")}</div><div class="ss-en"${localSubtitle && !localSubtitle.bilingual ? ' hidden' : ''}>${sample(localSubtitle?.languages ? localSubtitle.languages[1] : "en", "副字幕示例")}</div></div>
     </div></div>
     <div class="ss-body">
       <div class="set-row"><span class="set-label">字体</span><div class="select-wrap ss-font-wrap"><select class="select" id="ss-font"></select></div></div>
@@ -6181,6 +7554,21 @@ async function buildSubStyle(ids, names, ratio = 0, cover = "", loading) {
     }
     if (act === "ok") {
       b.disabled = true;
+      if (localSubtitle) {
+        if (localSubtitle.batchKey) return submitDialog({substyle:{localBatch:{key:localSubtitle.batchKey,look:cur}}});
+        if (localSubtitle.configureOnly) {
+          return submitDialog({substyle:{ok:1,fail:0,local:{
+            id:localSubtitle.id,previous:localSubtitle.output,look:cur,configureOnly:true,
+          }}});
+        }
+        try {
+          const output = await invoke("style_local_subtitle", { media:localSubtitle.video, path:localSubtitle.output, look:cur });
+          return submitDialog({ substyle: {ok:1,fail:0,local:{id:localSubtitle.id,previous:localSubtitle.output,output,look:cur}} });
+        } catch (error) {
+          b.disabled = false;
+          return toast(String(error));
+        }
+      }
       let ok = 0;
       const errs = [];
       for (const id of ids) {
@@ -6221,6 +7609,2144 @@ async function buildSubStyle(ids, names, ratio = 0, cover = "", loading) {
   }).catch(() => {});
 }
 
+function subtitleLanguageName(language) {
+  const code = String(language || "");
+  if (!/^[a-z]{2,3}$/i.test(code)) return "";
+  try { return new Intl.DisplayNames(["zh-CN"], {type:"language",fallback:"none"}).of(code) || code; }
+  catch (_) { return code; }
+}
+
+const LOCAL_SUBTITLE_SHORT = {zh:"中",en:"英",ja:"日",ko:"韩",fr:"法",de:"德",ru:"俄",pt:"葡",es:"西",it:"意",ar:"阿",vi:"越",th:"泰"};
+const LOCAL_SUBTITLE_PAIRS = {
+  original: ["original"], chinese: ["zh"], english: ["en"],
+  generate: ["zh","original"], originalchinese: ["original","zh"],
+  englishoriginal: ["en","original"], originalenglish: ["original","en"],
+  chineseenglish: ["zh","en"], englishchinese: ["en","zh"],
+};
+function localSubtitleTrackName(lang, source = "") {
+  const code = lang === "original" ? source : lang;
+  if (!subtitleLanguageName(code)) return "原声";
+  return Object.hasOwn(LOCAL_SUBTITLE_SHORT, code) ? LOCAL_SUBTITLE_SHORT[code] + "文" : subtitleLanguageName(code);
+}
+function localSubtitleModeLabel(mode, language = "") {
+  const pair = Object.hasOwn(LOCAL_SUBTITLE_PAIRS, mode) ? LOCAL_SUBTITLE_PAIRS[mode] : null;
+  if (!pair) return "";
+  const names = pair.map(code => localSubtitleTrackName(code, language));
+  if (names.length === 1) return names[0] + "字幕";
+  const codes = pair.map(code => code === "original" ? language : code);
+  return codes.every(code => Object.hasOwn(LOCAL_SUBTITLE_SHORT, code))
+    ? codes.map(code => LOCAL_SUBTITLE_SHORT[code]).join("") + "字幕" : names.join("＋") + "字幕";
+}
+
+function localSubtitleLanguageModes(language = "") {
+  if (language === "zh") return ["original","english","originalenglish","englishoriginal"];
+  if (!subtitleLanguageName(language)) return ["original","chinese","english","chineseenglish"];
+  return ["chinese","original","generate","originalchinese"];
+}
+
+function subtitleAutoExportOption(input) {
+  const label = document.createElement("label");
+  label.className = "ctx-item subtitle-source-check";
+  label.dataset.tipInMenu = "";
+  label.dataset.tip = "字幕生成成功后导出带字幕视频，原视频不变";
+  label.append(input, document.createTextNode("生成后导出视频"));
+  return label;
+}
+
+function localSubtitleJobIsVideo(job) {
+  return typeOfName(localSubtitleDisplayName(job)) === "video";
+}
+
+function openSubtitleLanguageMenu(control, canOriginal, canTranslate, run, localJob, proofread = false, forceTranscribe = false, autoExport = false) {
+  closeCtx();
+  const menu = ctxEl();
+  menu.replaceChildren();
+  menu.dataset.owner = "subtitle-language";
+  menu.dataset.subtitleJob = localJob?.id || "";
+  const sourceCheck = document.createElement("input");
+  sourceCheck.type = "checkbox";
+  sourceCheck.dataset.subtitleProofread = "";
+  sourceCheck.disabled = !canTranslate;
+  sourceCheck.checked = canTranslate && proofread;
+  const audioCheck = document.createElement("input");
+  audioCheck.type = "checkbox";
+  audioCheck.dataset.subtitleForceTranscribe = "";
+  audioCheck.checked = forceTranscribe;
+  const exportCheck = document.createElement("input");
+  exportCheck.type = "checkbox";
+  exportCheck.dataset.subtitleAutoExport = "";
+  exportCheck.checked = !!localJob?.canAutoExport && autoExport;
+  const activate = mode => run(mode, sourceCheck.checked, audioCheck.checked, exportCheck.checked);
+  const divide = () => {
+    const divider = document.createElement("div");
+    divider.className = "ctx-sep";
+    divider.setAttribute("aria-hidden", "true");
+    menu.append(divider);
+  };
+  if (localJob) {
+    const language = subtitleLanguageName(localJob.language);
+    const summary = document.createElement("div");
+    summary.className = "ctx-item subtitle-menu-summary";
+    summary.textContent = localJob.drawerBatch ? (language
+      ? `${localJob.folderBatch} 集 · 原声：${language}` : `${localJob.folderBatch} 集 · 按原声逐集处理`)
+      : localJob.folderBatch ? localJob.folderBatch + " 项" + (localJob.regenerate ? " · 重新生成会保留已有字幕" : " · 待生成") + (language ? " · 原声：" + language : "")
+      : language ? `原声：${language}` : (localJob.detecting || localLanguageChecks.has(localJob.id)) ? "正在识别原声…" : "未识别到原声语言";
+    menu.append(summary);
+    divide();
+  }
+  const modes = localJob ? localSubtitleLanguageModes(localJob.language) : GENERATION_MODES;
+  if (localJob?.folderBatch && !localJob.language) modes.push("generate", "originalchinese");
+  for (const mode of modes) {
+    if (mode === "original" && !canOriginal) continue;
+    const dual = localJob ? !!LOCAL_SUBTITLE_PAIRS[mode]?.[1] : ["generate","englishoriginal","chineseenglish"].includes(mode);
+    if (localJob ? dual && !menu.querySelector("[data-dual-subtitle]") : mode === "generate") divide();
+    const option = document.createElement("button");
+    option.type = "button";
+    option.className = "ctx-item";
+    if (dual) option.dataset.dualSubtitle = "";
+    const enabled = mode === "original" || canTranslate;
+    option.disabled = !enabled;
+    if (enabled && !localJob) option.dataset.tip = SUBTITLE_ACTIONS[mode].hint;
+    const label = localJob ? localSubtitleModeLabel(mode, localJob.language) : SUBTITLE_ACTIONS[mode].label;
+    setMenuLabel(option, label + (enabled ? "" : "（需连接 AI）"), "i-subtitle-service");
+    option.onclick = () => { closeCtx(); activate(mode); };
+    menu.append(option);
+  }
+  if (localJob && !localJob.downloadTask && !localJob.folderBatch && (localJob.status !== "done" || !localJob.output)) {
+    divide();
+    const style = document.createElement("button");
+    style.type = "button";
+    style.className = "ctx-item";
+    setMenuLabel(style, "字幕样式…", "i-gear");
+    style.onclick = () => { closeCtx(); openLocalSubtitleStyle(localJob.task || localJob); };
+    menu.append(style);
+  }
+  if (localJob) {
+    if (localJob.regenerate) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "ctx-item";
+      setMenuLabel(retry, "沿用各自设置重新生成", "i-subtitle-service");
+      retry.onclick = () => { closeCtx(); localJob.regenerate(exportCheck.checked); };
+      menu.append(retry);
+    }
+    divide();
+    const review = document.createElement("label");
+    review.className = "ctx-item subtitle-source-check";
+    review.dataset.tipInMenu = "";
+    review.dataset.tip = canTranslate ? "用 AI 校对转写原文，再按所选组合生成字幕" : "先在设置中连接 AI 字幕服务";
+    review.append(sourceCheck, document.createTextNode(canTranslate ? "AI 校对原文" : "AI 校对原文（需连接 AI）"));
+    menu.append(review);
+    const audio = document.createElement("label");
+    audio.className = "ctx-item subtitle-source-check";
+    audio.dataset.tipInMenu = "";
+    audio.dataset.tip = "跳过已有字幕，用本机语音转写生成原文，再按所选组合翻译";
+    audio.append(audioCheck, document.createTextNode("从音轨重新转写"));
+    menu.append(audio);
+    if (localJob.canAutoExport) menu.append(subtitleAutoExportOption(exportCheck));
+    const customize = document.createElement("button");
+    customize.type = "button";
+    customize.className = "ctx-item";
+    setMenuLabel(customize, "自定义组合…", "i-gear");
+    customize.dataset.tipInMenu = "";
+    customize.dataset.tip = "分别选择主字幕和副字幕的语言";
+    customize.onclick = event => {
+      event.stopPropagation();
+      openLocalSubtitleCombo(control, localJob, canTranslate, activate, exportCheck);
+      if (localJob.drawerId) ctxEl().dataset.subtitleDrawer = localJob.drawerId;
+    };
+    menu.append(customize);
+  }
+  showDrawerMenu(menu, control.getBoundingClientRect(), false);
+}
+
+function openLocalSubtitleCombo(control, job, canTranslate, run, exportCheck) {
+  closeCtx();
+  const menu = ctxEl();
+  menu.replaceChildren();
+  menu.dataset.owner = "subtitle-combination";
+  const form = document.createElement("form");
+  form.className = "subtitle-combo";
+  const choices = ["original","zh","en"].filter(code => code !== job.language);
+  let main = "original", secondary = "";
+  const row = text => {
+    const heading = document.createElement("span");
+    heading.textContent = text;
+    const buttons = document.createElement("div");
+    buttons.className = "seg";
+    buttons.setAttribute("role", "group");
+    buttons.setAttribute("aria-label", text);
+    form.append(heading, buttons);
+    return buttons;
+  };
+  const mainRow = row("主字幕"), secondaryRow = row("副字幕");
+  const submit = document.createElement("button");
+  submit.type = "submit";
+  submit.className = "primary sm";
+  const selectedMode = () => Object.keys(LOCAL_SUBTITLE_PAIRS).find(mode => {
+    const [first, second = ""] = LOCAL_SUBTITLE_PAIRS[mode];
+    return first === main && second === secondary;
+  });
+  const refresh = () => {
+    for (const [group, selection] of [[mainRow, main], [secondaryRow, secondary]]) {
+      for (const button of group.children) {
+        const code = button.dataset.lang, selected = code === selection;
+        button.classList.toggle("on", selected);
+        button.setAttribute("aria-pressed", String(selected));
+        button.disabled = (!canTranslate && !!code && code !== "original") || (group === secondaryRow && code === main);
+      }
+    }
+    submit.textContent = "生成" + localSubtitleModeLabel(selectedMode(), job.language);
+  };
+  const makeChoices = (group, codes, update) => {
+    for (const code of codes) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.lang = code;
+      button.textContent = code ? localSubtitleTrackName(code, job.language) : "无";
+      button.onclick = () => { update(code); refresh(); };
+      group.append(button);
+    }
+  };
+  makeChoices(mainRow, choices, code => { main = code; if (secondary === main) secondary = ""; });
+  makeChoices(secondaryRow, ["", ...choices], code => { secondary = code; });
+  if (job.canAutoExport) form.append(subtitleAutoExportOption(exportCheck));
+  form.append(submit);
+  form.onsubmit = event => {
+    event.preventDefault();
+    const mode = selectedMode();
+    if (!mode || (!canTranslate && mode !== "original")) return;
+    closeCtx();
+    run(mode);
+  };
+  refresh();
+  menu.append(form);
+  showDrawerMenu(menu, control.getBoundingClientRect(), false);
+}
+
+function queueLocalSubtitleJobs(jobs, mode, proofread, batch = false, forceTranscribe = false, saveCopy = false, autoExport = false) {
+  for (const job of jobs) {
+    if (saveCopy && job.output) job.regeneration = {
+      output:job.output, mode:job.mode, look:job.look, proofread:job.proofread, forceTranscribe:job.forceTranscribe,
+      proofreadSkipped:localSubtitleProofreadCount(job) || undefined, proofreadDetails:job.proofreadDetails,
+      reviewSkipped:localSubtitleReviewCount(job) || undefined, reviewKey:job.reviewKey,
+    };
+    job.mode = mode || job.mode || "original";
+    job.batchMode = batch && mode ? mode : undefined;
+    job.proofread = proofread ?? job.proofread;
+    job.forceTranscribe = forceTranscribe ?? job.forceTranscribe;
+    if (autoExport && localSubtitleJobIsVideo(job)) job.autoExport = true;
+    else delete job.autoExport;
+    delete job.fileRemovalError;
+    job.status = "wait";
+    job.detail = "";
+  }
+  saveLocalSubtitleTasks();
+  void runLocalSubtitleQueue();
+}
+
+function normalizedBatchSubtitleMode(mode, language) {
+  if (language !== "zh" && language !== "en") return mode;
+  const tracks = [...new Set(LOCAL_SUBTITLE_PAIRS[mode].map(code => code === language ? "original" : code))];
+  return Object.keys(LOCAL_SUBTITLE_PAIRS).find(key => LOCAL_SUBTITLE_PAIRS[key].join("-") === tracks.join("-")) || mode;
+}
+
+function openLocalSubtitleMenu(control, job, proofread = false, forceTranscribe = false, autoExport = false) {
+  openSubtitleLanguageMenu(control, true, subtitleServiceStatus?.available === true,
+    (mode, review, audio, exportVideo) => {
+      if (!canQueueLocalSubtitle(job)) return;
+      queueLocalSubtitleJobs([job], mode, review, false, audio, !!job.output, exportVideo);
+    }, {...job, task:job, canAutoExport:localSubtitleJobIsVideo(job)}, proofread, forceTranscribe, autoExport);
+}
+
+const completedSubtitleLanguages = new Map();
+
+function completedSubtitleAnchor(id, drawerId = "") {
+  if (drawerId) {
+    if (filesPanelId !== drawerId || !filesList.some(file => file.taskId === id && file.selected
+        && file.status === "done" && !file.missing && file.fileState !== "offline")) return null;
+    return $("files-list").querySelector(`[data-subtitle-action="choose-generate"][data-task-id="${cssEscape(id)}"]`);
+  }
+  if (state.view !== "done") return null;
+  return $("task-list").querySelector(`.task[data-id="${cssEscape(id)}"] .task-subtitle-acts [data-subtitle-action="choose-generate"]`);
+}
+
+function completedSubtitleLanguageSignature(task) {
+  return JSON.stringify([task.id, task.created, task.meta?.res?.size, task.meta?.res?.name, task.name]);
+}
+
+function readCompletedSubtitleLanguage(task) {
+  const signature = completedSubtitleLanguageSignature(task);
+  let record = completedSubtitleLanguages.get(task.id);
+  if (record?.signature !== signature) {
+    record = {signature, language: null, detecting: true};
+    completedSubtitleLanguages.set(task.id, record);
+    const sameRequest = record;
+    record.result = invoke("detect_task_subtitle_language", {id:task.id}).then(language => {
+      sameRequest.language = subtitleLanguageName(language) ? language : null;
+    }).catch(() => {}).finally(() => {
+      sameRequest.detecting = false;
+      const menu = ctxEl();
+      if (completedSubtitleLanguages.get(task.id) !== sameRequest || menu.hidden || menu.dataset.owner !== "subtitle-language"
+          || menu.dataset.subtitleJob !== task.id) return;
+      const current = findSubtitleTask(task.id);
+      const ownerDrawer = menu.dataset.subtitleDrawer || "";
+      const anchor = completedSubtitleAnchor(task.id, ownerDrawer);
+      if (current && anchor)
+        populateCompletedSubtitleMenu(anchor, current, sameRequest, !!menu.querySelector("[data-subtitle-proofread]")?.checked, ownerDrawer,
+          !!menu.querySelector("[data-subtitle-force-transcribe]")?.checked,
+          !!menu.querySelector("[data-subtitle-auto-export]")?.checked);
+    });
+  }
+  return record;
+}
+
+function openCompletedSubtitleMenu(control, task, drawerId = "") {
+  if (!canGenerateCompletedSubtitle(task, true) && !canGenerateCompletedSubtitle(task)) return;
+  return populateCompletedSubtitleMenu(control, task, readCompletedSubtitleLanguage(task), false, drawerId);
+}
+
+function selectedDrawerSubtitleTasks(drawerId, ids) {
+  if (!drawerId || filesPanelId !== drawerId) return [];
+  const selected = new Set(ids);
+  const files = filesList.filter(file => selected.has(file.taskId) && file.selected
+    && file.status === "done" && !file.missing && file.fileState !== "offline");
+  return drawerSubtitleTasks(files);
+}
+
+function openDrawerBatchSubtitleMenu(anchor, drawerId, ids) {
+  return openCompletedBatchSubtitleMenu(anchor, () => selectedDrawerSubtitleTasks(drawerId, ids), drawerId);
+}
+
+function openCompletedBatchSubtitleMenu(anchor, readTasks, drawerId = "") {
+  const tasks = readTasks().filter(task => canGenerateCompletedSubtitle(task, true));
+  if (!tasks.length) return toast("所选分集没有可生成字幕的本地视频");
+  const languages = new Set(tasks.map(task => {
+    const record = completedSubtitleLanguages.get(task.id);
+    return record?.signature === completedSubtitleLanguageSignature(task) ? record.language || "" : "";
+  }));
+  const language = languages.size === 1 ? [...languages][0] : "";
+  const control = {getBoundingClientRect:() => anchor};
+  openSubtitleLanguageMenu(control, true, subtitleServiceStatus?.available === true, async (mode, proofread, forceTranscribe, autoExport) => {
+    const eligible = () => readTasks().filter(task => canGenerateCompletedSubtitle(task, mode === "original"));
+    const initial = eligible();
+    if (!initial.length) return toast("所选分集现在不可处理");
+    const existing = initial.filter(hasExistingDownloadedSubtitle).length;
+    if (existing && !(await askYes("批量生成字幕？", `${existing} 项已有字幕。遇到同名会另存，原字幕和原视频都保留。`, "生成字幕"))) return;
+    await processSubtitleTasks(eligible(), mode, {prepare:async task => {
+      // 按用户选中的任务 ID 逐集校验，关闭抽屉不撤销已经提交的批次。
+      const current = findSubtitleTask(task.id);
+      if (!current?.subtitleGenerateLocal || !isCompletedLocalSubtitleVideo(current) || isFetchingTaskSubtitles(current)) return null;
+      const record = readCompletedSubtitleLanguage(current);
+      await record.result;
+      const latest = findSubtitleTask(task.id);
+      if (!latest?.subtitleGenerateLocal || !isCompletedLocalSubtitleVideo(latest)
+          || record.signature !== completedSubtitleLanguageSignature(latest)) return null;
+      return {mode:normalizedBatchSubtitleMode(mode,record.language), proofread, sourceLanguage:record.language, forceTranscribe,
+        ...(autoExport ? {autoExport:true} : {}),
+        ...(hasExistingDownloadedSubtitle(latest) ? {saveCopy:true} : {})};
+    }});
+  }, {folderBatch:tasks.length, drawerBatch:!!drawerId, downloadTask:true, canAutoExport:true, drawerId, language});
+  if (drawerId) ctxEl().dataset.subtitleDrawer = drawerId;
+}
+
+function populateCompletedSubtitleMenu(control, task, record, proofread = false, drawerId = "", forceTranscribe = false, autoExport = false) {
+  const canOriginal = canGenerateCompletedSubtitle(task, true);
+  const canTranslate = canGenerateCompletedSubtitle(task);
+  if (!canOriginal && !canTranslate) return closeCtx();
+  openSubtitleLanguageMenu(control, canOriginal, canTranslate, async (mode, review, audio, exportVideo) => {
+    const current = findSubtitleTask(task.id);
+    if (!canGenerateCompletedSubtitle(current, mode === "original")) return;
+    if (hasExistingDownloadedSubtitle(current) && !(await askYes("重新生成字幕？", "遇到同名字幕会另存，原字幕和原视频都保留。", "重新生成"))) return;
+    const latest = findSubtitleTask(task.id);
+    if (latest && (!drawerId || filesPanelId === drawerId))
+      return processSubtitleTasks([latest], mode, {proofread:review, sourceLanguage:record.language, forceTranscribe:audio,
+        ...(exportVideo ? {autoExport:true} : {}),
+        ...(hasExistingDownloadedSubtitle(latest) ? {saveCopy:true} : {})});
+  }, {id:task.id, language:record.language, detecting:record.detecting, downloadTask:true, canAutoExport:true, drawerId},
+    proofread, forceTranscribe, autoExport);
+  if (drawerId) ctxEl().dataset.subtitleDrawer = drawerId;
+}
+
+function canQueueLocalSubtitle(job) {
+  return !!job && ["ready","error","done"].includes(job.status) && canRemoveLocalSubtitle(job) && !localSubtitleSourceIssue(job);
+}
+
+function canStyleLocalSubtitle(job) {
+  return canQueueLocalSubtitle(job) && job.status === "done" && !!job.output;
+}
+
+function canExportLocalSubtitle(job) {
+  return canStyleLocalSubtitle(job) && typeOfName(localSubtitleDisplayName(job)) !== "audio";
+}
+
+function localSubtitleExportArgs(job) {
+  return {id:job.id, media:job.video, subtitle:job.output, sourceLanguage:job.language || null};
+}
+
+function localSubtitleActionOptions(jobs, control, batch = jobs.length > 1) {
+  if (batch && control) {
+    const scopes = localSubtitleSiblingRows(jobs);
+    jobs = [...scopes.get("").values()].flatMap(job => job.folder ? [...scopes.get(job.folder).values()] : [job]);
+  }
+  const pausable = jobs.filter(canPauseLocalSubtitle);
+  const resumable = jobs.filter(canResumeLocalSubtitle);
+  const ready = jobs.filter(job => canQueueLocalSubtitle(job) && !job.output);
+  const redo = jobs.filter(job => canQueueLocalSubtitle(job) && job.output);
+  const styled = jobs.filter(canStyleLocalSubtitle);
+  const exported = jobs.filter(canExportLocalSubtitle);
+  const entry = (label, icon, list, run, short) => list.length && [
+    batch ? "批量" + label + "（" + list.length + " 项）" : (short || label), icon, run,
+  ];
+  return [
+    entry("暂停生成", "i-pause", pausable, () => pauseLocalSubtitleJobs(pausable, batch)),
+    entry("继续生成", "i-resume", resumable, () => resumeLocalSubtitleJobs(resumable, batch)),
+    entry("调整字幕样式…", "i-gear", styled, () => openLocalSubtitleBatchStyle(styled), "字幕样式…"),
+    entry("生成字幕…", "i-subtitle-service", ready, () => openLocalSubtitleSelectionGenerate(control, ready, false)),
+    entry("重新生成字幕…", "i-subtitle-service", redo, () => openLocalSubtitleSelectionGenerate(control, redo, true)),
+    entry("导出带字幕视频…", "i-film", exported, () => batch
+      ? exportSelectedSubtitledVideos(exported, {local:true,unit:"项"}) : exportLocalSubtitleVideo(exported[0])),
+  ].filter(Boolean);
+}
+
+function openLocalSubtitleActions(control, jobs) {
+  // A refresh can replace a task-row control before its submenu is opened.
+  const anchor = control.getBoundingClientRect();
+  const options = localSubtitleActionOptions(jobs, {getBoundingClientRect:() => anchor}, true);
+  if (!options.length) return toast("所选任务暂时没有可用的字幕操作");
+  closeCtx();
+  const menu = ctxEl();
+  menu.replaceChildren();
+  menu.dataset.owner = "local-subtitle-task";
+  for (const args of options) appendTaskMenuItem(menu, ...args);
+  showDrawerMenu(menu, anchor, false);
+}
+
+function openLocalSubtitleSelectionGenerate(control, selected, saveCopy) {
+  const eligible = () => selected.filter(job => localSubtitleTasks.includes(job) && canQueueLocalSubtitle(job)
+    && !!job.output === saveCopy);
+  const tasks = eligible();
+  if (!tasks.length) return toast("所选任务暂时不能生成字幕");
+  const languages = new Set(tasks.map(job => job.language || ""));
+  const canTranslate = subtitleServiceStatus?.available === true;
+  const regenerate = !saveCopy ? false : autoExport => {
+    const jobs = eligible().filter(job => canTranslate || !job.mode || job.mode === "original");
+    if (!jobs.length) return toast("原字幕组合需要先连接 AI 服务");
+    queueLocalSubtitleJobs(jobs, null, null, false, null, true, autoExport);
+    if (jobs.length < tasks.length) toast("已跳过当前无法连接 AI 服务的字幕任务");
+  };
+  openSubtitleLanguageMenu(control, true, canTranslate, (mode, proofread, forceTranscribe, autoExport) => {
+    const jobs = eligible();
+    if (jobs.length) queueLocalSubtitleJobs(jobs, mode, proofread, true, forceTranscribe, saveCopy, autoExport);
+  }, {folderBatch:tasks.length, language:languages.size === 1 ? tasks[0].language : "", regenerate,
+    canAutoExport:tasks.some(localSubtitleJobIsVideo)});
+}
+
+const localSubtitleStyleRequests = new Map();
+
+async function openLocalSubtitleBatchStyle(requested) {
+  const jobs = requested.filter(job => localSubtitleTasks.includes(job) && canStyleLocalSubtitle(job));
+  if (!jobs.length) return toast("所选任务没有可调整样式的字幕");
+  const key = String(++localSubtitleStyleRequestId);
+  const first = jobs[0];
+  const request = {targets:jobs.map(job => ({job, media:job.video, path:job.output}))};
+  localSubtitleStyleRequests.set(key, request);
+  const label = await openDialog("substyle", {
+    ids:jobs.map(job => job.id), names:jobs.map(localSubtitleDisplayName), cover:thumbs[first.id] || "",
+    localSubtitle:{batchKey:key,look:first.look,
+      bilingual:jobs.some(job => !!LOCAL_SUBTITLE_PAIRS[job.mode]?.[1]),
+      languages:LOCAL_SUBTITLE_PAIRS[first.mode]?.map(lang => lang === "original" ? first.language : lang)},
+  });
+  if (!label) localSubtitleStyleRequests.delete(key);
+  else request.label = label;
+}
+let localSubtitleStyleRequestId = 0;
+
+async function applyLocalSubtitleBatchStyle({key, look}) {
+  const request = localSubtitleStyleRequests.get(key);
+  if (!request) return;
+  localSubtitleStyleRequests.delete(key);
+  const {targets} = request;
+  const matches = ({job, media, path}) => localSubtitleTasks.includes(job) && job.video === media && job.output === path;
+  const pending = targets.filter(target => matches(target) && canStyleLocalSubtitle(target.job));
+  if (!pending.length) return toast("原任务已变更，没有更新字幕样式");
+  pending.forEach(({job}) => localSubtitleStyling.add(job.id));
+  if (state.view === "local-subtitle") renderLocalSubtitleTasks();
+  let updated = 0, failed = 0;
+  let skipped = targets.length - pending.length;
+  let firstError = "";
+  try {
+    for (const target of pending) {
+      if (!matches(target) || localSubtitleSourceIssue(target.job)) { skipped++; continue; }
+      try {
+        const output = await invoke("style_local_subtitle", {media:target.media, path:target.path, look});
+        if (!output) throw Error("未返回字幕文件");
+        if (!matches(target)) { skipped++; continue; }
+        Object.assign(target.job, {output,look,nextLook:look});
+        updated++;
+      } catch (error) {
+        failed++;
+        if (!firstError) firstError = (error?.message || String(error)).slice(0, 160);
+      }
+    }
+  } finally {
+    pending.forEach(({job}) => localSubtitleStyling.delete(job.id));
+    saveLocalSubtitleTasks();
+  }
+  toast([updated + " 项字幕样式已更新", skipped ? "跳过 " + skipped + " 项" : "",
+    failed ? failed + " 项未更新：" + firstError : ""].filter(Boolean).join("，"));
+}
+
+function openLocalSubtitleStyle(job) {
+  const name = job.video.split(/[\\/]/).pop();
+  const configureOnly = job.status !== "done" || !job.output;
+  void openDialog("substyle", {ids:[],names:[name],localSubtitle:{
+    id:job.id,video:job.video,output:job.output,
+    look:configureOnly ? job.nextLook : job.look,configureOnly,
+    bilingual:configureOnly || !!LOCAL_SUBTITLE_PAIRS[job.mode]?.[1],
+    languages: configureOnly ? null : LOCAL_SUBTITLE_PAIRS[job.mode]?.map(lang => lang === "original" ? job.language : lang),
+  }});
+}
+
+const LOCAL_SUBTITLE_TASKS_KEY = "sd.localSubtitleTasks";
+const LOCAL_SUBTITLE_FILTER_KEY = "sd.localSubtitleFilter";
+const LOCAL_SUBTITLE_SORT_KEY = "sd.localSubtitleSort";
+const LOCAL_SUBTITLE_ORDER_KEY = "sd.localSubtitleOrder";
+const LOCAL_SUBTITLE_STATES = { ready: "待生成", wait: "排队中", running: "正在生成",
+  paused: "已暂停", pausing: "正在暂停", stopping: "正在停止", done: "已完成", error: "出错" };
+const LOCAL_SUBTITLE_DEFAULT_SORT = { key: "status", dir: 1 };
+const LOCAL_SUBTITLE_STATUS_ORDER = { running: 0, pausing: 0, stopping: 0, wait: 1, paused: 2, ready: 3, error: 4, done: 5 };
+const LOCAL_SUBTITLE_SORTS = [
+  { key: "manual", label: "手动排序", dir: 1 },
+  { key: "time", label: "添加时间", dir: -1 },
+  { key: "name", label: "名称", dir: 1 },
+  { key: "status", label: "状态", dir: 1 },
+];
+const localSubtitleTasks = [];
+const localSubtitleFilters = { statuses: new Set(), modes: new Set() };
+let localSubtitleSort = LOCAL_SUBTITLE_DEFAULT_SORT;
+let localSubtitleOrder = new Map();
+let localSubtitleQuery = "";
+let localSubtitlePicking = false;
+// One shared queue, with space for one clip to use the local lane while another uses online AI.
+let localSubtitleInFlight = 2;
+let localSubtitleCapacityRequested = false;
+const activeLocalSubtitles = new Map();
+let localLanguageQueue = Promise.resolve();
+const localLanguagePending = new Map();
+const localSubtitleExpandedGroups = new Set();
+const localLanguageChecks = new Set();
+const localSubtitleSourceInfo = new Map();
+const localSubtitleSourceChecked = new Map();
+const localSubtitleArtwork = new Map();
+let localSubtitleSourceCheck = false;
+const LOCAL_SUBTITLE_ROW_SELECTOR = "[data-local-subtitle-row]";
+let localSubtitleSelection = new Set();
+let localSubtitleAnchor = null;
+let localSubtitlePointer = null;
+let restoringLocalSubtitleFocus = false;
+let localSubtitleRowDragging = false;
+let localSubtitleBoxSelecting = false;
+let localSubtitleRenderDeferred = false;
+let removingLocalSubtitleGroup = false;
+const localSubtitleCoverRequests = new Map();
+let localSubtitleCoverPending = false;
+const localSubtitleExports = new Map();
+const localSubtitleStyling = new Set();
+const localSubtitleDeleting = new Set();
+try {
+  const filters = JSON.parse(localStorage.getItem(LOCAL_SUBTITLE_FILTER_KEY) || "{}");
+  localSubtitleFilters.statuses = new Set(filters.statuses || []);
+  localSubtitleFilters.modes = new Set(filters.modes || []);
+  const sort = JSON.parse(localStorage.getItem(LOCAL_SUBTITLE_SORT_KEY) || "null");
+  if (sort && LOCAL_SUBTITLE_SORTS.some(option => option.key === sort.key) && Math.abs(sort.dir) === 1) localSubtitleSort = sort;
+} catch (_) {}
+try {
+  const order = new Map(JSON.parse(localStorage.getItem(LOCAL_SUBTITLE_ORDER_KEY) || "[]"));
+  localSubtitleOrder = new Map([...order].filter(([scope, keys]) => typeof scope === "string" &&
+    Array.isArray(keys) && keys.every(key => typeof key === "string")));
+} catch (_) {}
+try {
+  const saved = JSON.parse(localStorage.getItem(LOCAL_SUBTITLE_TASKS_KEY) || "[]");
+  if (Array.isArray(saved)) for (const job of saved) {
+    if (typeof job?.id !== "string" || typeof job.video !== "string") continue;
+    if (["pausing","stopping"].includes(job.status)) {
+      job.status = "paused";
+      job.detail = "上次处理已停止，继续时会重新处理本集。";
+    } else if (job.status === "running" || job.status === "wait") {
+      if (job.regeneration) restoreLocalSubtitleGeneration(job, "上次重新生成未完成，原字幕已保留。");
+      else {
+        job.status = "error";
+        job.detail = "上次生成未完成，可重新生成。";
+      }
+    }
+    localSubtitleTasks.push(job);
+  }
+} catch (_) {}
+
+function renderLocalSubtitleBadge() {
+  const badge = $("c-local-subtitle");
+  if (!badge) return;
+  let running = 0, waiting = 0, exporting = 0, waitingExport = 0;
+  for (const job of localSubtitleTasks) {
+    if (localSubtitleExports.has(job.id)) {
+      if (localSubtitleStageWaiting(localSubtitleExports.get(job.id))) waitingExport++;
+      else exporting++;
+    } else if (job.status === "wait") waiting++;
+    else if (job.status === "running") {
+      if (localSubtitleStageWaiting(job.detail)) waiting++;
+      else running++;
+    }
+  }
+  const total = running + waiting + exporting + waitingExport;
+  badge.hidden = !total;
+  badge.textContent = total ? String(total) : "";
+  if (total) badge.dataset.tip = [running ? "生成中 " + running + " 项" : "",
+    waiting ? "排队 " + waiting + " 项" : "",
+    exporting ? "导出中 " + exporting + " 项" : "",
+    waitingExport ? "待导出 " + waitingExport + " 项" : ""].filter(Boolean).join(" · ");
+  else delete badge.dataset.tip;
+}
+
+function saveLocalSubtitleTasks() {
+  renderLocalSubtitleBadge();
+  try { localStorage.setItem(LOCAL_SUBTITLE_TASKS_KEY, JSON.stringify(localSubtitleTasks)); } catch (_) {}
+  if (state.view === "local-subtitle") {
+    if (!$("filter-pop").hidden) renderFilterPop();
+    renderLocalSubtitleTasks();
+  }
+}
+
+function localSubtitleSearchHit(job) {
+  const query = localSubtitleQuery.trim().toLowerCase();
+  return !query || [job.video, job.output].some(path => typeof path === "string" && path.toLowerCase().includes(query));
+}
+
+function localSubtitleProofreadCount(job) {
+  return job.proofreadSkipped || Number(/(\d+) 条未完成原文校对/.exec(job.detail || "")?.[1]) || 0;
+}
+
+const localSubtitleReviewing = new Set();
+
+function localSubtitleReviewCount(job) {
+  return Number(job.reviewSkipped) || Number(/(\d+) 条未完成复审/.exec(job.detail || "")?.[1]) || 0;
+}
+
+function localSubtitleCompletedDetail(job) {
+  return (job.detail || "").replace(/(?:，\s*)?\d+ 条未完成复审，已保留初译/, "").trim();
+}
+
+function discardLocalSubtitleReview(key, output) {
+  if (key && output && invoke) void invoke("discard_local_subtitle_review",{key,output}).catch(()=>{});
+}
+
+async function showLocalSubtitleReview(job) {
+  if (!localSubtitleReviewCount(job)) return;
+  const reasons = {
+    request:"未收到可用的模型回复", replyFormat:"回复格式或条目编号无法核对",
+    duplicateNumber:"模型重复提交了同一条编号", wrongField:"缺少需要修正的译文，或回复字段不符",
+    emptyTranslation:"模型返回了空译文", subtitleFormat:"译文含字幕控制符或时间轴标记",
+    untranslated:"译文仍与外语原文相同，疑似漏译",
+    untranslatedChinese:"中文译文仍与外语原文相同，疑似漏译",
+    untranslatedEnglish:"英文译文仍与外语原文相同，疑似漏译",
+    fileChanged:"字幕位置或文字与原记录不符，未覆盖文件",
+  };
+  const content=document.createElement("div");
+  content.className="subtitle-proofread-details";
+  const status=document.createElement("p");
+  status.setAttribute("role","status");
+  const body=document.createElement("div");
+  content.append(status,body);
+  let rows=[];
+  let message="";
+  let editing=null;
+  const render=()=>{
+    body.replaceChildren();
+    const count=localSubtitleReviewCount(job);
+    const summary=document.createElement("p");
+    summary.textContent=count ? "字幕已生成，"+count+" 条仍沿用初译。" : "没有待处理的条目。";
+    body.append(summary);
+    if (!rows.length && count && !message) {
+      const note=document.createElement("p");
+      note.textContent=job.reviewKey ? "未找到本机明细。" : "这次任务没有保存逐条记录，无法定位或只重试这几句。";
+      body.append(note);
+    }
+    const addRetry=(label,number,container)=>{
+      const b=document.createElement("button");
+      b.className="ghost";
+      b.type="button";
+      b.textContent=label;
+      b.disabled=localSubtitleReviewing.has(job.id);
+      b.addEventListener("click",()=>void retry(number));
+      container.append(b);
+    };
+    const canRetry=!!job.reviewKey && !!job.output && job.status==="done" && canRemoveLocalSubtitle(job);
+    if (rows.length && canRetry && !editing) addRetry(rows.length>24?"重试前 24 条":"重试未通过的句子",null,body);
+    if (rows.length) {
+      const list=document.createElement("ul");
+      for (const cue of rows) {
+        const entry=document.createElement("li");
+        const time=document.createElement("strong");
+        time.textContent=subtitleProofreadTime(cue.startMs) + " · 第 " + cue.number + " 条";
+        entry.append(time);
+        for (const value of [
+          "原文："+cue.source,
+          ...(cue.zh?["中文初译："+cue.zh]:[]),
+          ...(cue.en?["英文初译："+cue.en]:[]),
+          "未通过原因："+(reasons[cue.reason] || "这条未通过校验"),
+        ]) {
+          const line=document.createElement("div");
+          line.textContent=value;
+          entry.append(line);
+        }
+        if (editing?.number===cue.number) {
+          const form=document.createElement("form");
+          form.className="subtitle-review-edit";
+          const busy=localSubtitleReviewing.has(job.id);
+          const field=(name,key)=>{
+            const label=document.createElement("label");
+            label.textContent=name;
+            const input=document.createElement("input");
+            input.className="field";
+            input.type="text";
+            input.required=true;
+            input.value=editing[key];
+            input.disabled=busy;
+            input.addEventListener("input",()=>{ editing[key]=input.value; });
+            label.append(input);
+            form.append(label);
+          };
+          if (editing.zh!==null) field("中文译文","zh");
+          if (editing.en!==null) field("英文译文","en");
+          const actions=document.createElement("div");
+          actions.className="subtitle-review-actions";
+          const save=document.createElement("button");
+          save.type="submit";
+          save.className="ghost";
+          save.textContent=busy?"正在保存…":"保存校正";
+          save.disabled=busy;
+          const cancel=document.createElement("button");
+          cancel.type="button";
+          cancel.className="ghost";
+          cancel.textContent="取消";
+          cancel.disabled=busy;
+          cancel.addEventListener("click",()=>{editing=null;message="";render();});
+          actions.append(save,cancel);
+          form.append(actions);
+          form.addEventListener("submit",event=>{
+            event.preventDefault();
+            event.stopPropagation();
+            void apply("edit_local_subtitle_review",{...editing},true);
+          });
+          entry.append(form);
+        } else if (canRetry && !editing && cue.reason!=="fileChanged") {
+          const actions=document.createElement("div");
+          actions.className="subtitle-review-actions";
+          addRetry("重试这句",cue.number,actions);
+          const edit=document.createElement("button");
+          edit.type="button";
+          edit.className="ghost";
+          edit.textContent="编辑这句";
+          edit.addEventListener("click",()=>{
+            editing={number:cue.number,zh:cue.zh || null,en:cue.en || null};
+            message="";
+            render();
+            body.querySelector(".subtitle-review-edit input")?.focus({preventScroll:true});
+          });
+          actions.append(edit);
+          entry.append(actions);
+        }
+        list.append(entry);
+      }
+      body.append(list);
+    }
+    status.textContent=localSubtitleReviewing.has(job.id) ? (editing?"正在保存校正…":"正在复审所选句子…") : message;
+  };
+  const retry=number=>apply("retry_local_subtitle_review",{number},false);
+  const apply=async(command,fields,manual)=>{
+    if (!job.reviewKey || !job.output || !canRemoveLocalSubtitle(job)) return;
+    const key=job.reviewKey, output=job.output;
+    localSubtitleReviewing.add(job.id);
+    message="";
+    render();
+    try {
+      const result=await invoke(command,{key,output,...fields});
+      rows=Array.isArray(result.rows)?result.rows:[];
+      job.reviewSkipped=rows.length;
+      job.reviewKey=result.key || undefined;
+      job.detail=localSubtitleCompletedDetail(job);
+      if (manual) {
+        editing=null;
+        message="已保存校正。";
+      } else message=result.passed ? "本次有 "+result.passed+" 条通过复审。" : "本次没有通过的条目，已保留初译。";
+      saveLocalSubtitleTasks();
+    } catch (error) { message=String(error?.message || error); }
+    finally {
+      localSubtitleReviewing.delete(job.id);
+      render();
+    }
+  };
+  if (job.reviewKey && job.output) {
+    try { rows=await invoke("local_subtitle_review_details",{key:job.reviewKey,output:job.output}) || []; }
+    catch (error) { message=String(error?.message || error); }
+  }
+  render();
+  await askChoice({title:"译文复审详情",scrollContent:content,buttons:[{label:"关闭",value:true,primary:true}]});
+  $("local-subtitle-tasks").querySelector('[data-subtitle-job="' + cssEscape(job.id) + '"] [data-local-subtitle="review-details"]')
+    ?.focus({preventScroll:true});
+}
+
+function subtitleProofreadTime(time) {
+  const seconds = Math.floor(time / 1000);
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(value => String(value).padStart(2, "0")).join(":") + "." + String(time % 1000).padStart(3, "0");
+}
+
+async function showLocalSubtitleProofread(job) {
+  const count = localSubtitleProofreadCount(job);
+  if (!count) return;
+  const reasons = {
+    noResponse: "未收到可用的模型回复",
+    invalidReply: "模型回复格式或条目编号不符",
+    unmatchedSource: "模型建议无法对应到唯一的原文片段",
+    rejectedEdit: "模型建议超出原文校对范围",
+  };
+  const content = document.createElement("div");
+  content.className = "subtitle-proofread-details";
+  const note = document.createElement("p");
+  note.textContent = "字幕已生成。" + count + " 条沿用了原文，未完成 AI 校对。这些条目不一定有错。";
+  content.append(note);
+  const reviewCount=localSubtitleReviewCount(job);
+  if (reviewCount) {
+    const other = document.createElement("button");
+    other.className = "ghost";
+    other.type = "button";
+    other.textContent = "复审详情";
+    other.addEventListener("click",()=>closeChoice?.("translation"));
+    content.append(other);
+  }
+  const details = Array.isArray(job.proofreadDetails) ? job.proofreadDetails : [];
+  if (details.length) {
+    const list = document.createElement("ul");
+    for (const row of details) {
+      const item = document.createElement("li");
+      const time = document.createElement("strong");
+      const cue = row.first === row.last ? "第 " + row.first + " 条" : "第 " + row.first + "–" + row.last + " 条";
+      time.textContent = subtitleProofreadTime(row.startMs) + " – " + subtitleProofreadTime(row.endMs);
+      item.append(time, document.createElement("br"), cue + " · " + (Object.hasOwn(reasons, row.reason) ? reasons[row.reason] : "未完成校对"));
+      list.append(item);
+    }
+    content.append(list);
+  } else {
+    const legacy = document.createElement("p");
+    legacy.textContent = "旧版任务只记录了条数，无法还原具体时间点或跳过原因。";
+    content.append(legacy);
+  }
+  const choice=await askChoice({ title: "原文校对详情", scrollContent: content, buttons: [{label:"关闭", value:true, primary:true}] });
+  if (choice==="translation") return showLocalSubtitleReview(job);
+  const row = $("local-subtitle-tasks").querySelector('[data-subtitle-job="' + cssEscape(job.id) + '"]');
+  row?.querySelector('[data-local-subtitle="proofread-details"]')?.focus({preventScroll:true});
+}
+
+function localSubtitleStageWaiting(message) {
+  return /^(?:等待|可用内存不足，等待)/.test(message || "");
+}
+
+function localSubtitleProgress(message) {
+  const match = /(?:^|\s)(\d{1,3})%/.exec(message || "");
+  if (match && +match[1] <= 100) return +match[1];
+  const cues = /\s(\d+)\/(\d+)\s*条/.exec(message || "");
+  return cues && +cues[2] > 0 && +cues[1] <= +cues[2] ? Math.floor(100 * +cues[1] / +cues[2]) : null;
+}
+
+function localSubtitleFilterHit(job, countGroup, countValue) {
+  return Object.entries({ statuses: job.status, modes: job.mode || "unset" }).every(([group, value]) => {
+    if (group === countGroup) return countValue === null || value === countValue;
+    const selected = localSubtitleFilters[group];
+    return !selected.size || selected.has(value);
+  });
+}
+
+function localSubtitleSourceState(job) {
+  const checked = localSubtitleSourceInfo.get(job.id);
+  return checked?.path === job.video ? checked.state : "";
+}
+
+function localSubtitleSourceIssue(job) {
+  const status = localSubtitleSourceState(job);
+  return status === "missing" ? "源文件找不到，可能已改名或移动"
+    : status === "unavailable" ? "暂时无法访问源文件，请检查磁盘或网络" : "";
+}
+
+function resetLocalSubtitleCover(id) {
+  localSubtitleCoverRequests.delete(id);
+  delete thumbs[id];
+}
+
+function refreshLocalSubtitleSources() {
+  localSubtitleSourceChecked.clear();
+  if (state.view === "local-subtitle") loadLocalSubtitleSizes();
+}
+
+window.addEventListener("focus", refreshLocalSubtitleSources);
+
+function loadLocalSubtitleSizes() {
+  if (localSubtitleSourceCheck || state.view !== "local-subtitle") return;
+  const jobs = localSubtitleTasks.filter(job => localSubtitleSourceChecked.get(job.id) !== job.video)
+    .slice(0, 32).map(job => ({job,path:job.video}));
+  if (!jobs.length) return;
+  localSubtitleSourceCheck = true;
+  for (const {job,path} of jobs) localSubtitleSourceChecked.set(job.id, path);
+  let changed = false;
+  invoke("local_subtitle_sources", {paths:jobs.map(item => item.path)}).then(results => {
+    jobs.forEach(({job,path}, index) => {
+      const result = results?.[index];
+      if (!result || !localSubtitleTasks.includes(job) || job.video !== path) return;
+      const previous = localSubtitleSourceInfo.get(job.id);
+      const status = result.state;
+      const next = {path,state:status,stamp:result.stamp};
+      if (!previous || previous.path !== next.path || previous.state !== status || previous.stamp !== next.stamp) {
+        localSubtitleSourceInfo.set(job.id, next);
+        if (previous || status !== "available") resetLocalSubtitleCover(job.id);
+        changed = true;
+      }
+      if (status === "available" && Number.isSafeInteger(result.sizeBytes) && job.sizeBytes !== result.sizeBytes) {
+        job.sizeBytes = result.sizeBytes;
+        changed = true;
+      }
+      if (status === "missing" && job.status === "wait") {
+        job.status = "ready";
+        delete job.batchMode;
+        job.detail = "";
+        changed = true;
+      }
+    });
+  }).catch(() => {
+    // A command or permission failure does not mean the files disappeared.
+  }).finally(() => {
+    localSubtitleSourceCheck = false;
+    if (changed) {
+      saveLocalSubtitleTasks();
+      runLocalSubtitleQueue();
+    }
+    loadLocalSubtitleSizes();
+  });
+}
+
+function localSubtitleMembers(folder) {
+  return localSubtitleTasks.filter(job => job.folder === folder);
+}
+
+const localSubtitleNameOrder = new Intl.Collator("zh-CN", {numeric:true, sensitivity:"base"});
+const localSubtitleGroupKey = folder => "group:" + folder;
+const localSubtitleJobKey = id => "job:" + id;
+
+function visibleLocalSubtitleRows() {
+  return [...$("local-subtitle-tasks").querySelectorAll(LOCAL_SUBTITLE_ROW_SELECTOR)];
+}
+
+function focusLocalSubtitleElement(element) {
+  if (!element) return;
+  restoringLocalSubtitleFocus = true;
+  try { element.focus({preventScroll:true}); } finally { restoringLocalSubtitleFocus = false; }
+}
+
+function syncLocalSubtitleSelection() {
+  const rows = visibleLocalSubtitleRows();
+  const visible = new Set(rows.map(row => row.dataset.localSubtitleRow));
+  localSubtitleSelection = new Set([...localSubtitleSelection].filter(key => visible.has(key)));
+  if (!visible.has(localSubtitleAnchor)) localSubtitleAnchor = [...localSubtitleSelection].at(-1) ?? null;
+  const count = localSubtitleSelection.size;
+  if (state.view === "local-subtitle") setTaskSelectionCount(count);
+  const picked = count > 1 ? localSubtitleJobsForKeys(localSubtitleSelection) : [];
+  const pausable = picked.filter(canPauseLocalSubtitle).length;
+  const resumable = picked.filter(canResumeLocalSubtitle).length;
+  const actions = [
+    ['[data-local-subtitle="remove"], [data-local-subtitle="group-remove"]', "移除所选", count],
+    ['[data-local-subtitle="pause"]', "暂停所选", pausable],
+    ['[data-local-subtitle="resume"]', "继续生成所选", resumable],
+  ];
+  for (const row of rows) {
+    const on = localSubtitleSelection.has(row.dataset.localSubtitleRow);
+    row.classList.toggle("sel", on);
+    for (const [selector, verb, affected] of actions) {
+      const button = row.querySelector(selector);
+      if (!button) continue;
+      const one = button.dataset.oneTip ??= button.dataset.tip;
+      const label = on && count > 1 && affected ? verb + "（" + affected + " 项）" : one;
+      button.dataset.tip = label;
+      button.setAttribute("aria-label", label);
+    }
+  }
+}
+
+function selectLocalSubtitleRow(row, opts = {}) {
+  const key = row?.dataset.localSubtitleRow ?? null;
+  localSubtitleSelection = key
+    ? selectIds(localSubtitleSelection, visibleLocalSubtitleRows().map(r => r.dataset.localSubtitleRow), localSubtitleAnchor, key, opts)
+    : new Set();
+  if (!key || !opts.range || !localSubtitleAnchor) localSubtitleAnchor = key;
+  syncLocalSubtitleSelection();
+  if (opts.focus) focusLocalSubtitleElement(row);
+}
+
+function selectAllVisibleLocalSubtitleRows() {
+  const rows = visibleLocalSubtitleRows();
+  if (!rows.length) return false;
+  localSubtitleSelection = new Set(rows.map(row => row.dataset.localSubtitleRow));
+  const focused = document.activeElement?.closest?.(LOCAL_SUBTITLE_ROW_SELECTOR)?.dataset.localSubtitleRow;
+  localSubtitleAnchor = localSubtitleSelection.has(focused) ? focused : rows[0].dataset.localSubtitleRow;
+  syncLocalSubtitleSelection();
+  return true;
+}
+
+const localSubtitleDisplayName = job => job.video.split(/[\\/]/).pop();
+
+function localSubtitleStatusRank(job) {
+  const status = job.status === "running" && localSubtitleStageWaiting(job.detail) ? "wait" : job.status;
+  return LOCAL_SUBTITLE_STATUS_ORDER[status] ?? 5;
+}
+
+function localSubtitleSiblingRows(jobs, pref = localSubtitleSort, manualOrder = localSubtitleOrder) {
+  const sorted = jobs.slice().sort(comparer({ time: job => job.created || Number(job.id.split("-")[2]) || 0,
+    name: localSubtitleDisplayName, status: localSubtitleStatusRank },
+    pref.key === "manual" ? { key: "time", dir: -1 } : pref));
+  const scopes = new Map([["", new Map()]]);
+  for (const job of sorted) {
+    const key = localSubtitleJobKey(job.id);
+    if (!job.folder) {
+      scopes.get("").set(key, job);
+      continue;
+    }
+    if (!scopes.has(job.folder)) {
+      scopes.set(job.folder, new Map());
+      scopes.get("").set(localSubtitleGroupKey(job.folder), job);
+    }
+    scopes.get(job.folder).set(key, job);
+  }
+  for (const [scope, rows] of scopes) {
+    // 顶层排序不改变合集内的剧集顺序；手动拖拽指定的顺序另行应用。
+    if (!scope && pref.key !== "status") continue;
+    const order = sortEpisodeSlots([...rows],
+      ([, job]) => (scope || !job.folder) ? localSubtitleDisplayName(job) : "",
+      ([, job]) => scope ? null : localSubtitleStatusRank(job));
+    scopes.set(scope, new Map(order));
+  }
+  if (pref.key === "manual") for (const [scope, rows] of scopes) {
+    const rank = new Map((manualOrder.get(scope) || []).map((key, i) => [key, i]));
+    scopes.set(scope, new Map([...rows].sort(([a], [b]) => (rank.get(a) ?? -1) - (rank.get(b) ?? -1))));
+  }
+  return scopes;
+}
+
+function reorderLocalSubtitleSiblings(full, before, after) {
+  if (before.every((key, i) => key === after[i])) return null;
+  const visible = new Set(before);
+  if (full.filter(key => visible.has(key)).length !== before.length) return null;
+  let i = 0;
+  return full.map(key => visible.has(key) ? after[i++] : key);
+}
+
+function commitLocalSubtitleOrder(scope, before, after) {
+  if (before.every((key, i) => key === after[i])) return;
+  const scopes = localSubtitleSiblingRows(localSubtitleTasks);
+  const next = reorderLocalSubtitleSiblings([...(scopes.get(scope)?.keys() || [])], before, after);
+  if (!next) return;
+  // 只记这次拖拽所在的列表，避免冻结其它合集的自动集序。
+  localSubtitleOrder.set(scope, next);
+  localSubtitleSort = {key:"manual", dir:1};
+  try {
+    localStorage.setItem(LOCAL_SUBTITLE_ORDER_KEY, JSON.stringify([...localSubtitleOrder]));
+    localStorage.setItem(LOCAL_SUBTITLE_SORT_KEY, JSON.stringify(localSubtitleSort));
+  } catch (_) {}
+  syncSortIcon();
+}
+
+// WebView2 uses pointer gestures because native file drops are owned by Tauri.
+$("local-subtitle-tasks").addEventListener("pointerdown", event => {
+  if (event.button !== 0 || event.pointerType === "touch" || event.isPrimary === false ||
+      event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || localSubtitleRowDragging ||
+      event.target.closest("button, a, input, textarea, select, [contenteditable]")) return;
+  const row = event.target.closest(LOCAL_SUBTITLE_ROW_SELECTOR);
+  if (!row) return;
+  const list = $("local-subtitle-tasks");
+  const scroller = list.closest(".scroll");
+  const childScope = row.closest(".subtitle-group-items");
+  const folder = childScope?.parentElement.dataset.subtitleGroup || "";
+  const byBlock = block => block.matches(LOCAL_SUBTITLE_ROW_SELECTOR) ? block : block.firstElementChild;
+  const rows = [...(childScope || list).children].map(byBlock).filter(r => r?.matches(LOCAL_SUBTITLE_ROW_SELECTOR));
+  const keyOf = r => r.dataset.localSubtitleRow;
+  const blockOf = r => r.parentElement.matches("[data-subtitle-group]") ? r.parentElement : r;
+  const moved = localSubtitleSelection.has(keyOf(row)) ? rows.filter(r => localSubtitleSelection.has(keyOf(r))) : [row];
+  const rest = rows.filter(r => !moved.includes(r));
+  if (!rest.length) return;
+
+  const pointer = event.pointerId, startY = event.clientY;
+  let lastX = event.clientX, lastY = startY, target = null;
+  let ghost, marker, origin, timer, userSelect;
+  const update = () => {
+    ghost.style.top = `${origin + lastY - startY}px`;
+    const pane = scroller.getBoundingClientRect();
+    const zone = childScope?.getBoundingClientRect() || pane;
+    const hit = childScope && document.elementFromPoint(lastX, lastY)?.closest(LOCAL_SUBTITLE_ROW_SELECTOR);
+    const inScope = state.view === "local-subtitle" && row.isConnected &&
+      (!hit || childScope.contains(hit)) && (lastX >= pane.left && lastX <= pane.right) && (lastY >= pane.top && lastY <= pane.bottom) &&
+      (!childScope || (lastY >= zone.top - 16 && lastY <= zone.bottom + 16));
+    target = null;
+    marker.hidden = true;
+    if (!inScope) return;
+    const bounds = rest.map(r => blockOf(r).getBoundingClientRect());
+    const to = bounds.findIndex(r => lastY < (r.top + r.bottom) / 2);
+    target = to < 0 ? rest.length : to;
+    const at = target < rest.length ? bounds[target] : bounds.at(-1);
+    const line = (target < rest.length ? at.top : at.bottom) + (target < rest.length ? -3 : 3);
+    if (line < pane.top || line > pane.bottom) return;
+    marker.hidden = false;
+    Object.assign(marker.style, {left:`${at.left}px`,top:`${line}px`,width:`${at.width}px`});
+  };
+  const move = ev => {
+    if (ev.pointerId !== pointer) return;
+    lastX = ev.clientX; lastY = ev.clientY;
+    if (!ghost && Math.abs(lastY - startY) < 5) return;
+    if (!ghost) {
+      if (!row.isConnected || state.view !== "local-subtitle") { finish(false); return; }
+      localSubtitleRowDragging = true;
+      closeCtx();
+      hideTip();
+      userSelect = document.body.style.userSelect;
+      document.body.style.userSelect = "none";
+      const {left, top, width, height} = row.getBoundingClientRect();
+      origin = top - Math.max(0, moved.slice(0, DRAG_MAX_CARDS).indexOf(row)) * (height + 4);
+      ghost = createTaskDragStack(moved, {left,top:origin,width}, 4);
+      marker = document.createElement("div");
+      marker.className = "local-subtitle-drop-marker";
+      document.body.append(marker);
+      for (const source of moved) blockOf(source).classList.add("local-subtitle-drag-source");
+      timer = setInterval(() => {
+        const pane = scroller.getBoundingClientRect();
+        if (lastY >= pane.top && lastY < pane.top + 34) scroller.scrollTop -= 8;
+        else if (lastY <= pane.bottom && lastY > pane.bottom - 34) scroller.scrollTop += 8;
+        else return;
+        update();
+      }, 16);
+    }
+    update();
+  };
+  const finish = commit => {
+    removeEventListener("pointermove", move);
+    removeEventListener("pointerup", up);
+    removeEventListener("pointercancel", cancel);
+    removeEventListener("blur", blur);
+    removeEventListener("keydown", keydown);
+    if (!ghost) return;
+    clearInterval(timer);
+    ghost.remove();
+    marker.remove();
+    for (const source of moved) blockOf(source).classList.remove("local-subtitle-drag-source");
+    document.body.style.userSelect = userSelect;
+    localSubtitleRowDragging = false;
+    if (state.view !== "local-subtitle") return;
+    if (commit && target !== null) {
+      const ordered = rest.map(keyOf);
+      ordered.splice(target, 0, ...moved.map(keyOf));
+      commitLocalSubtitleOrder(folder, rows.map(keyOf), ordered);
+    }
+    renderLocalSubtitleTasks();
+  };
+  const up = ev => {
+    if (ev.pointerId !== pointer) return;
+    if (ghost) {
+      lastX = ev.clientX; lastY = ev.clientY;
+      update();
+      suppressDragClick();
+    }
+    finish(true);
+  };
+  const cancel = ev => { if (ev.pointerId === pointer) finish(false); };
+  const blur = () => finish(false);
+  const keydown = ev => {
+    if (ev.key !== "Escape") return;
+    if (ghost) ev.preventDefault();
+    finish(false);
+  };
+  addEventListener("pointermove", move);
+  addEventListener("pointerup", up);
+  addEventListener("pointercancel", cancel);
+  addEventListener("blur", blur);
+  addEventListener("keydown", keydown);
+});
+
+function localSubtitleCoverMembers(members) {
+  return members.filter(job => typeOfName(job.video) === "video" && !localSubtitleSourceIssue(job))
+    .sort((a,b) => localSubtitleNameOrder.compare(a.video,b.video));
+}
+
+function localSubtitleGroupThumb(folder, name, members) {
+  const art = localSubtitleArtwork.get(folder)?.src;
+  if (art) return coverHtml(art);
+  const id = "local-subtitle-folder:" + folder;
+  const collectionFiles = localSubtitleCoverMembers(members).map(job => ({taskId:job.id}));
+  return taskThumbHtml({id,collectionFiles,kind:"合集"}, name);
+}
+
+function updateLocalSubtitleGroupThumb(list, folder) {
+  if (!folder || state.view !== "local-subtitle") return;
+  const thumb = list.querySelector(`[data-subtitle-group="${cssEscape(folder)}"] > article .thumb`);
+  if (!thumb) return;
+  const name = folder.split(/[\\/]/).filter(Boolean).pop() || folder;
+  thumb.outerHTML = localSubtitleGroupThumb(folder, name, localSubtitleMembers(folder));
+}
+
+function loadLocalSubtitleCover() {
+  if (localSubtitleCoverPending || state.view !== "local-subtitle") return;
+  const list = $("local-subtitle-tasks");
+  const visible = [...list.querySelectorAll("[data-subtitle-group]")].map(row => row.dataset.subtitleGroup);
+  const folderArt = visible.find(folder => !localSubtitleArtwork.has(folder));
+  if (folderArt) {
+    const entry = {src:""};
+    localSubtitleArtwork.set(folderArt, entry);
+    localSubtitleCoverPending = true;
+    invoke("local_subtitle_group_artwork", {folder:folderArt}).then(src => {
+      if (!src || localSubtitleArtwork.get(folderArt) !== entry || !localSubtitleMembers(folderArt).length) return;
+      entry.src = src;
+      updateLocalSubtitleGroupThumb(list, folderArt);
+    }).catch(() => {}).finally(() => {
+      localSubtitleCoverPending = false;
+      loadLocalSubtitleCover();
+    });
+    return;
+  }
+  const needGroupCover = new Set(visible.filter(folder => !localSubtitleArtwork.get(folder)?.src
+    && !localSubtitleCoverMembers(localSubtitleMembers(folder)).some(job => thumbs[job.id])));
+  const candidates = localSubtitleCoverMembers(localSubtitleTasks);
+  const canRequest = item => localSubtitleCoverRequests.get(item.id) !== item.video;
+  const job = candidates.find(item => canRequest(item) && needGroupCover.has(item.folder))
+    || candidates.find(item => canRequest(item) && list.querySelector(`[data-subtitle-job="${cssEscape(item.id)}"]`));
+  if (!job) return;
+  const path = job.video;
+  localSubtitleCoverRequests.set(job.id, path);
+  localSubtitleCoverPending = true;
+  invoke("local_subtitle_cover", {path}).then(src => {
+    if (!src || !localSubtitleTasks.includes(job) || job.video !== path
+        || localSubtitleCoverRequests.get(job.id) !== path || localSubtitleSourceIssue(job)) return;
+    thumbs[job.id] = src;
+    const thumb = list.querySelector(`[data-subtitle-job="${cssEscape(job.id)}"] .thumb`);
+    if (thumb) thumb.outerHTML = coverHtml(src);
+    updateLocalSubtitleGroupThumb(list, job.folder);
+  }).catch(() => {}).finally(() => {
+    localSubtitleCoverPending = false;
+    loadLocalSubtitleCover();
+  });
+}
+
+function localSubtitleGroupStats(members, exports) {
+  const done = members.filter(job => job.status === "done").length;
+  const failed = members.filter(job => job.status === "error").length;
+  const unavailable = members.filter(job => localSubtitleSourceIssue(job)).length;
+  const waiting = members.filter(job => job.status === "wait" || (job.status === "running" && localSubtitleStageWaiting(job.detail))).length;
+  const paused = members.filter(job => job.status === "paused").length;
+  const stopping = members.filter(job => ["pausing","stopping"].includes(job.status)).length;
+  const running = members.filter(job => job.status === "running" && !localSubtitleStageWaiting(job.detail));
+  const partial = running.reduce((total, job) => total + Math.min(99, localSubtitleProgress(job.detail) || 0) / 100, 0);
+  const percent = 100 * (done + partial) / members.length;
+  const exporting = exports ? members.map(job => exports.get(job.id)).filter(Boolean) : [];
+  const encoding = exporting.filter(message => !localSubtitleStageWaiting(message)).length;
+  const status = running.length ? "正在生成" : stopping ? "正在停止" : encoding ? "正在导出"
+    : exporting.length ? "等待导出" : waiting ? "排队中" : paused ? "已暂停"
+    : unavailable ? "有源文件不可用" : failed ? "有失败项" : done === members.length ? "已完成" : "待生成";
+  const summary = (!exporting.length && running.length === 1 && running[0].detail)
+    || `已完成 ${done}/${members.length}${running.length > 1 ? " · " + running.length + " 项处理中" : ""}${failed ? " · " + failed + " 项失败" : ""}`;
+  const detail = summary + (paused ? " · " + paused + " 项已暂停" : "")
+    + (unavailable ? " · " + unavailable + " 个源文件不可用" : "")
+    + (exporting.length ? " · " + exporting.length + " 项待完成导出" : "");
+  return { status, detail, percent, running: running.length + encoding, failed, unavailable };
+}
+
+function handleLocalSubtitleGroupAction(control, action) {
+  const folder = control.closest("[data-subtitle-group]")?.dataset.subtitleGroup;
+  if (!folder) return;
+  if (action === "group-action") {
+    const key = localSubtitleGroupKey(folder);
+    const keys = localSubtitleSelection.has(key) ? localSubtitleSelection : new Set([key]);
+    return openLocalSubtitleActions(control, localSubtitleJobsForKeys(keys));
+  }
+  if (action === "group-remove") { void removeLocalSubtitleGroup(folder); return; }
+  if (action === "group-resume") return resumeLocalSubtitleJobs(localSubtitleMembers(folder), true);
+  if (localSubtitleExpandedGroups.has(folder)) localSubtitleExpandedGroups.delete(folder);
+  else localSubtitleExpandedGroups.add(folder);
+  renderLocalSubtitleTasks();
+  const toggled = $("local-subtitle-tasks").querySelector(`[data-subtitle-group="${cssEscape(folder)}"] [data-local-subtitle="group-expand"]`);
+  focusLocalSubtitleElement(toggled);
+}
+
+function renderLocalSubtitleGroup(folder, visible, renderRow, button) {
+  const members = localSubtitleTasks.filter(job => job.folder === folder);
+  const name = folder.split(/[\\/]/).filter(Boolean).pop() || folder;
+  const stats = localSubtitleGroupStats(members, localSubtitleExports);
+  const expanded = localSubtitleExpandedGroups.has(folder);
+  const expandLabel = expanded ? "收起合集" : "展开合集";
+  const open = `<button class="circle sm subtitle-group-expand" type="button" data-local-subtitle="group-expand"
+      aria-expanded="${expanded}" aria-label="${expandLabel}" data-tip="${expandLabel}"><svg class="ic" aria-hidden="true"><use href="#i-chev"/></svg></button>`;
+  const actions = localSubtitleActionOptions(visible, null, true).length
+    ? button("group-action", "合集批量操作…", "i-subtitle-service", true) : "";
+  const resumable = members.filter(canResumeLocalSubtitle).length;
+  const resume = resumable ? button("group-resume", "继续合集（" + resumable + " 项）", "i-resume") : "";
+  const remove = members.some(canRemoveLocalSubtitleRecord)
+    ? button("group-remove", "移除合集任务记录", "i-x") : "";
+  const key = localSubtitleGroupKey(folder);
+  return `<section class="subtitle-group" data-subtitle-group="${escapeHtml(folder)}">
+    <article class="task${(stats.failed || stats.unavailable) && !stats.running ? " err" : ""}" tabindex="0" data-local-subtitle-row="${escapeHtml(key)}">
+      ${localSubtitleGroupThumb(folder, name, members)}
+      <div class="task-body"><div class="task-name" data-tip="${escapeHtml(folder)}">${escapeHtml(name)}</div>
+        <div class="task-meta"><span class="kind">合集</span><span class="res">${members.length} 个视频</span>${visible.length < members.length ? `<span class="res">当前显示 ${visible.length} 个</span>` : ""}</div></div>
+      <div class="task-tail"><div class="task-acts">${resume}${actions}${remove}${open}</div>
+        <div class="task-right"><div class="main-val"${stats.running ? ' data-mode="spin"' : ""}>${taskStatusHtml(stats.status, !!stats.running)}</div>
+          <div class="sub-val subtitle-group-detail" data-tip="${escapeHtml(stats.detail)}">${escapeHtml(stats.detail)}</div></div></div>
+      <div class="bar"><i style="width:${stats.percent}%"></i></div>
+    </article>
+    ${expanded ? `<div class="subtitle-group-items">${visible.map(renderRow).join("")}</div>` : ""}
+  </section>`;
+}
+
+function renderLocalSubtitleTasks() {
+  if (localSubtitleRowDragging || localSubtitleBoxSelecting) {
+    localSubtitleRenderDeferred = true;
+    return;
+  }
+  localSubtitleRenderDeferred = false;
+  loadLocalSubtitleSizes();
+  const list = $("local-subtitle-tasks");
+  const focused = document.activeElement?.closest?.("[data-local-subtitle-row]");
+  const restoreKey = focused && list.contains(focused) ? focused.dataset.localSubtitleRow : "";
+  const restoreAction = restoreKey && document.activeElement.dataset.localSubtitle;
+  const matches = localSubtitleTasks.filter(job => localSubtitleSearchHit(job) && localSubtitleFilterHit(job));
+  list.closest(".scroll").classList.toggle("scroll-empty", !matches.length);
+  setSearchCount(localSubtitleQuery.trim() ? matches.length : null);
+  $("new-btn").disabled = localSubtitlePicking;
+  if (!localSubtitleTasks.length) {
+    list.innerHTML = `<div class="empty subtitle-setup-empty"><span class="glyph subtitle-glyph" aria-hidden="true"><svg class="ic"><use href="#i-ai-subtitles"/></svg></span>
+      <button type="button" class="link subtitle-model-link" id="open-subtitle-service-settings" data-local-subtitle="settings" data-tip-side="above" data-tip="AI 校对与翻译支持本机 Ollama、llama.cpp，也可连接 DeepSeek、通义千问、OpenAI、Claude 等服务。在设置中选择模型，按需填写 API Key。">配置模型<span class="subtitle-model-chevron" aria-hidden="true"></span></button>
+      <button class="primary" type="button" data-local-subtitle="pick" data-tip="选择本地音视频，生成原声字幕或用 AI 翻译"${localSubtitlePicking ? " disabled" : ""}>
+      <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>选择音视频</button><span class="subtitle-drop-hint">也可拖入音视频，或拖入文件夹创建字幕合集</span></div>`;
+    syncLocalSubtitleSelection();
+    return;
+  }
+  if (!matches.length) {
+    list.innerHTML = `<div class="empty"><b>${localSubtitleQuery.trim() ? "没有匹配的字幕任务" : "没有符合筛选条件的字幕任务"}</b></div>`;
+    syncLocalSubtitleSelection();
+    return;
+  }
+  const button = (action, label, icon, menu = false) => `<button class="circle sm" type="button" data-local-subtitle="${action}"
+      aria-label="${label}" data-tip="${label}"${menu ? ' aria-haspopup="menu"' : ""}><svg class="ic" aria-hidden="true"><use href="#${icon}"/></svg></button>`;
+  const renderRow = job => {
+    const name = localSubtitleDisplayName(job);
+    const exporting = localSubtitleExports.has(job.id);
+    const recycling = localSubtitleDeleting.has(job.id);
+    const styling = localSubtitleStyling.has(job.id);
+    const running = job.status === "running" || exporting || recycling || styling;
+    const complete = job.status === "done";
+    const failed = job.status === "error";
+    const mode = localSubtitleModeLabel(job.mode, job.language);
+    const size = Number.isSafeInteger(job.sizeBytes) && job.sizeBytes >= 0 ? bytes(job.sizeBytes) : "";
+    const modeChip = mode ? complete && job.output && !exporting
+      ? `<span class="task-subtitles subtitle-controls"><button class="subs clickable" type="button" data-local-subtitle="style" data-tip="调整字幕样式" aria-label="${escapeHtml(mode)}：调整样式">${escapeHtml(mode)}</button></span>`
+      : `<span class="res">${escapeHtml(mode)}</span>` : "";
+    const time = fmtTime(job.created || Number(job.id.split("-")[2]));
+    const kind = typeOfName(name) === "audio" ? "本地音频" : "本地视频";
+    const language = subtitleLanguageName(job.language);
+    const sourceIssue = localSubtitleSourceIssue(job);
+    const detail = recycling ? "正在移入回收站…" : styling ? "正在应用字幕样式…" : exporting ? localSubtitleExports.get(job.id)
+      : job.fileRemovalError ? (sourceIssue ? sourceIssue + " · " : "") + job.fileRemovalError : (sourceIssue || (complete ? localSubtitleCompletedDetail(job) : job.detail));
+    const percent = localSubtitleProgress(detail);
+    const stageWaiting = running && !recycling && localSubtitleStageWaiting(detail);
+    const working = running && !stageWaiting;
+    const status = recycling ? "正在回收" : styling ? "正在改样式" : stageWaiting ? "等待中" : exporting ? "正在导出" : sourceIssue && !running ? "源文件不可用" : LOCAL_SUBTITLE_STATES[job.status] || LOCAL_SUBTITLE_STATES.ready;
+    const generate = canQueueLocalSubtitle(job) ? button("generate", complete && job.output ? "重新生成字幕…" : "生成字幕…", "i-subtitle-service", true) : "";
+    const pause = canPauseLocalSubtitle(job) ? button("pause", "暂停生成", "i-pause") : "";
+    const resume = canResumeLocalSubtitle(job) ? button("resume", "继续生成", "i-resume") : "";
+    const relink = !running && sourceIssue ? button("relink", "重新定位源文件", "i-link") : "";
+    const reveal = (complete && job.output) || job.previousOutput ? button("reveal", job.output ? "查看字幕文件" : "查看原字幕文件", "i-folder") : "";
+    const exportVideo = complete && job.output && !exporting && !sourceIssue && kind === "本地视频"
+      ? button("export", "导出带字幕视频", "i-film") : "";
+    const remove = canRemoveLocalSubtitleRecord(job)
+      ? button("remove", running ? "停止并移除任务记录" : "移除字幕任务记录", "i-x") : "";
+    const showProofread = complete && !running && !sourceIssue && !/^(?:上次)?重新生成未完成/.test(detail || "") && localSubtitleProofreadCount(job);
+    const showReview = complete && !running && !sourceIssue && localSubtitleReviewCount(job);
+    const key = localSubtitleJobKey(job.id);
+    return `<article class="task${failed || sourceIssue ? " err" : ""}" tabindex="0" data-local-subtitle-row="${escapeHtml(key)}" data-subtitle-job="${escapeHtml(job.id)}">
+      ${thumbHtml(job.id, name, kind, "#i-play")}
+      <div class="task-body">
+        <div class="task-name" data-tip="${escapeHtml(job.video)}">${escapeHtml(name)}</div>
+        <div class="task-meta"><span class="kind">${kind}</span>${size ? `<span class="sz" data-tip="文件大小">${size}</span>` : ""}${time ? `<span class="tm" data-tip="任务创建时间">${time}</span>` : ""}${language ? `<span class="res">原声：${escapeHtml(language)}</span>` : localLanguageChecks.has(job.id) ? '<span class="res">正在识别原声…</span>' : ""}${modeChip}</div>
+      </div>
+      <div class="task-tail"><div class="task-acts">${relink}${generate}${pause}${resume}${exportVideo}${reveal}${remove}</div>
+        <div class="task-right"><div class="main-val"${working ? ' data-mode="spin"' : ""}>${taskStatusHtml(status, working)}</div>
+          ${showProofread ? '<button class="sub-val subtitle-proofread-link" type="button" data-local-subtitle="proofread-details" data-tip="字幕已生成，查看沿用原文的字幕时间点和原因">校对详情</button>'
+            : showReview ? '<button class="sub-val subtitle-proofread-link" type="button" data-local-subtitle="review-details">复审详情</button>'
+            : `<div class="sub-val" data-tip="${escapeHtml(detail || "")}"${running ? ' role="status"' : ""}>${escapeHtml(detail || "")}</div>`}
+        </div>
+      </div>
+      <div class="bar${working && percent === null ? " indet" : ""}"><i${working && percent === null ? "" : ` style="width:${working ? percent : complete && !stageWaiting ? 100 : 0}%"`}></i></div>
+    </article>`;
+  };
+  const scopes = localSubtitleSiblingRows(matches);
+  list.innerHTML = [...scopes.get("").values()].map(job => job.folder
+    ? renderLocalSubtitleGroup(job.folder, [...scopes.get(job.folder).values()], renderRow, button) : renderRow(job)).join("");
+  syncLocalSubtitleSelection();
+  if (restoreKey) {
+    const sameRow = list.querySelector(`[data-local-subtitle-row="${cssEscape(restoreKey)}"]`);
+    if (sameRow) {
+      focusLocalSubtitleElement(restoreAction ? sameRow.querySelector(`[data-local-subtitle="${cssEscape(restoreAction)}"]`) || sameRow : sameRow);
+    }
+  }
+  loadLocalSubtitleCover();
+}
+
+async function pickLocalSubtitleVideo() {
+  if (localSubtitlePicking) return;
+  localSubtitlePicking = true;
+  renderLocalSubtitleTasks();
+  try {
+    const video = await invoke("pick_subtitle_video");
+    if (video) importLocalSubtitleFiles([video]);
+  } catch (error) {
+    toast(String(error));
+  } finally {
+    localSubtitlePicking = false;
+    if (state.view === "local-subtitle") {
+      $("new-btn").disabled = false;
+      const pick = $("local-subtitle-tasks").querySelector('[data-local-subtitle="pick"]');
+      if (pick) pick.disabled = false;
+    }
+  }
+}
+
+async function importLocalSubtitleFolders(paths) {
+  const close = toast("正在识别文件夹里的视频…");
+  try {
+    const folders = await invoke("scan_local_subtitle_folders", { paths });
+    close();
+    const notes = [];
+    for (const {folder, videos, warning} of folders) {
+      const name = folder.split(/[\\/]/).filter(Boolean).pop() || folder;
+      if (warning) notes.push(name + "：" + warning);
+      if (!videos.length) {
+        if (!warning) notes.push(name + "：没有可识别的视频");
+        continue;
+      }
+      const fileName = video => localSubtitleDisplayName({video});
+      const ordered = sortEpisodeSlots(videos.slice().sort((a, b) =>
+        localSubtitleNameOrder.compare(fileName(a), fileName(b))), fileName);
+      if (!importLocalSubtitleFiles(ordered, folder)) notes.push(name + "：这些视频已在任务列表");
+    }
+    if (notes.length) toast(notes.join("；"));
+  } catch (error) {
+    close();
+    toast(String(error));
+  }
+}
+
+function checkLocalSubtitleLanguage(job) {
+  if (job.language || localLanguageChecks.has(job.id) || job.status === "running") return;
+  const path = job.video;
+  localLanguageChecks.add(job.id);
+  const current = () => localSubtitleTasks.includes(job) && job.video === path && localLanguagePending.get(job.id) === queued;
+  const queued = localLanguageQueue.then(async () => {
+    try {
+      if (!current() || job.status === "running") return;
+      const language = await invoke("detect_local_subtitle_language", {path});
+      if (current() && !job.language) job.language = language;
+    } catch (_) {
+      if (current() && !job.language) job.language = null;
+    } finally {
+      if (localLanguagePending.get(job.id) !== queued) return;
+      localLanguageChecks.delete(job.id);
+      localLanguagePending.delete(job.id);
+      if (!localSubtitleTasks.includes(job)) return;
+      const menu = ctxEl();
+      const showing = menu.dataset.owner === "subtitle-language" && menu.dataset.subtitleJob === job.id && !menu.hidden;
+      const proofread = showing && !!menu.querySelector("[data-subtitle-proofread]")?.checked;
+      const forceTranscribe = showing && !!menu.querySelector("[data-subtitle-force-transcribe]")?.checked;
+      const autoExport = showing && !!menu.querySelector("[data-subtitle-auto-export]")?.checked;
+      saveLocalSubtitleTasks();
+      if (showing && state.view === "local-subtitle") {
+        const control = $("local-subtitle-tasks").querySelector(`[data-subtitle-job="${cssEscape(job.id)}"] [data-local-subtitle="generate"]`);
+        if (control) openLocalSubtitleMenu(control, job, proofread, forceTranscribe, autoExport);
+      }
+      runLocalSubtitleQueue();
+    }
+  });
+  localLanguageQueue = queued;
+  localLanguagePending.set(job.id, queued);
+}
+
+function importLocalSubtitleFiles(paths, folder = "") {
+  const normalize = value => value.replace(/\\/g, "/").toLowerCase();
+  let first = null;
+  for (const video of paths) {
+    let job = localSubtitleTasks.find(item => normalize(item.video) === normalize(video));
+    if (!job) {
+      const created = Date.now();
+      job = {id:`local-sub-${created}-${Math.random().toString(36).slice(2, 8)}`,video,status:"ready",created,folder};
+      localSubtitleTasks.unshift(job);
+    }
+    if (folder && job.folder !== folder) continue;
+    first ||= job;
+    checkLocalSubtitleLanguage(job);
+  }
+  if (!first) return false;
+  if (state.view === "local-subtitle") {
+    if (!localSubtitleSearchHit(first)) {
+      localSubtitleQuery = "";
+      $("search").value = "";
+      $("search-clear").hidden = true;
+    }
+    if (!localSubtitleFilterHit(first)) {
+      if (!localSubtitleFilters.statuses.has(first.status)) localSubtitleFilters.statuses.clear();
+      if (!localSubtitleFilters.modes.has(first.mode || "unset")) localSubtitleFilters.modes.clear();
+    }
+    syncFilterBtn();
+  }
+  saveLocalSubtitleTasks();
+  const row = $("local-subtitle-tasks").querySelector(folder
+    ? `[data-subtitle-group="${cssEscape(folder)}"] > article`
+    : `[data-subtitle-job="${cssEscape(first.id)}"]`);
+  row?.scrollIntoView({block:"nearest"});
+  row?.querySelector(folder ? '[data-local-subtitle="group-generate"]' : '[data-local-subtitle="generate"]')?.focus({preventScroll:true});
+  return true;
+}
+
+let localSubtitlePendingOrder = [];
+
+function runLocalSubtitleQueue() {
+  if (!localSubtitleCapacityRequested) {
+    localSubtitleCapacityRequested = true;
+    void invoke("local_subtitle_capacity").then(limit => {
+      if (Number.isSafeInteger(limit) && limit >= 2) {
+        localSubtitleInFlight = limit;
+        runLocalSubtitleQueue();
+      }
+    }).catch(() => {});
+  }
+  if (activeLocalSubtitles.size >= localSubtitleInFlight) return;
+  const eligible = localSubtitleTasks.filter(item => item.status === "wait" &&
+    !localSubtitleSourceIssue(item) && !localSubtitleDeleting.has(item.id)).reverse();
+  const eligibleSet = new Set(eligible);
+  const pending = localSubtitlePendingOrder.filter(job => eligibleSet.has(job));
+  const pendingSet = new Set(pending);
+  // Keep the positions assigned on earlier passes; otherwise each completed job
+  // would let more episodes from its collection jump ahead of unrelated jobs.
+  let i = 0;
+  const ordered = eligible.map(job => pendingSet.has(job) ? pending[i++] : job);
+  // 只重排各合集占据的位置，让无关单任务保持自己的队列槽位。
+  const scopes = localSubtitleSiblingRows(ordered);
+  const groupQueues = new Map([...scopes].filter(([folder]) => folder)
+    .map(([folder, siblings]) => [folder, siblings.values()]));
+  localSubtitlePendingOrder = ordered.map(job => job.folder ? groupQueues.get(job.folder).next().value : job);
+  while (activeLocalSubtitles.size < localSubtitleInFlight) {
+    const waitingFolders = new Set();
+    const index = localSubtitlePendingOrder.findIndex(job => {
+      if (localLanguagePending.has(job.id)) {
+        if (job.folder) waitingFolders.add(job.folder);
+        return false;
+      }
+      return !waitingFolders.has(job.folder);
+    });
+    if (index < 0) return;
+    const [job] = localSubtitlePendingOrder.splice(index, 1);
+    job.status = "running";
+    const run = {job, token:null, intent:null, prepared:null, stop:null, promise:null};
+    activeLocalSubtitles.set(job.id, run);
+    run.prepared = Promise.resolve(invoke("prepare_local_subtitle_run")).then(token => {
+      if (!Number.isInteger(token) || token < 1) throw Error("无法初始化字幕任务");
+      return run.token = token;
+    });
+    run.promise = runLocalSubtitleJob(run);
+  }
+}
+
+function restoreLocalSubtitleGeneration(job, detail) {
+  Object.assign(job, job.regeneration, {status:"done",detail});
+  delete job.regeneration;
+  delete job.batchMode;
+  delete job.autoExport;
+}
+
+async function runLocalSubtitleJob(run) {
+  const {job} = run;
+  let autoExport = false;
+  try {
+    if (job.batchMode) job.mode = normalizedBatchSubtitleMode(job.batchMode, job.language);
+    delete job.batchMode;
+    const message = SUBTITLE_ACTIONS[job.mode] || SUBTITLE_ACTIONS.generate;
+    job.detail = message.pending;
+    delete job.proofreadSkipped;
+    delete job.proofreadDetails;
+    saveLocalSubtitleTasks();
+    const look = job.nextLook || job.regeneration?.look || defaultSubLook() || {...SUB_LOOK_DEFAULT};
+    const token = await run.prepared;
+    if (run.intent) {
+      await run.stop;
+      job.status = "paused";
+      job.detail = "已停止，继续时会重新处理本集。";
+      return;
+    }
+    const result = await invoke("generate_local_subtitle", {
+      id: job.id, runToken: token, path: job.video, action: job.mode, look, sourceLanguage: job.language || null, proofread: !!job.proofread,
+      forceTranscribe: !!job.forceTranscribe,
+      ...(job.regeneration ? {saveCopy:true} : {}),
+    });
+    const oldOutput=job.output, oldReview=job.reviewKey;
+    job.output = result.path;
+    if (oldReview && oldReview!==result.reviewKey) discardLocalSubtitleReview(oldReview,oldOutput);
+    job.reviewSkipped=Number(result.reviewSkipped) || undefined;
+    job.reviewKey=result.reviewKey || undefined;
+    if (typeof result.sourceLanguage === "string" && result.sourceLanguage) job.language = result.sourceLanguage;
+    job.look = look;
+    job.status = "done";
+    const notes = [];
+    if (result.proofreadSkipped > 0) {
+      job.proofreadSkipped = result.proofreadSkipped;
+      job.proofreadDetails = result.proofreadDetails;
+      notes.push("部分原文未经校对，已保留");
+    }
+    job.detail = [message.done, ...notes].join("，");
+    autoExport = job.autoExport === true && !run.intent;
+    delete job.autoExport;
+    delete job.regeneration;
+  } catch (error) {
+    const message = error?.message || String(error);
+    if (run.intent && await run.stop) {
+      job.status = "paused";
+      job.detail = "已停止，继续时会重新处理本集。";
+    } else if (job.regeneration) restoreLocalSubtitleGeneration(job, "重新生成未完成，已保留原字幕：" + message);
+    else { job.status = "error"; job.detail = message; delete job.autoExport; }
+    if (state.view === "local-subtitle") {
+      localSubtitleSourceChecked.delete(job.id);
+      loadLocalSubtitleSizes();
+    }
+  } finally {
+    if (activeLocalSubtitles.get(job.id) === run) activeLocalSubtitles.delete(job.id);
+    // Reserve the export before refreshing the badge; this is a new stage of the same task.
+    if (autoExport) void exportLocalSubtitleVideo(job, true);
+    saveLocalSubtitleTasks();
+    runLocalSubtitleQueue();
+  }
+}
+
+window.__TAURI__?.event?.listen("local-subtitle-progress", ({payload}) => {
+  const run = activeLocalSubtitles.get(payload?.id);
+  if (!run || run.token !== payload.runToken || run.job.status !== "running" || typeof payload.message !== "string") return;
+  const {job} = run;
+  const changedWaiting = localSubtitleStageWaiting(job.detail) !== localSubtitleStageWaiting(payload.message);
+  job.detail = payload.message;
+  if (changedWaiting) renderLocalSubtitleBadge();
+  if (changedWaiting && state.view === "local-subtitle" && localSubtitleSort.key === "status") {
+    return renderLocalSubtitleTasks();
+  }
+  updateLocalSubtitleProgress(job.id, payload.message);
+});
+
+function updateLocalSubtitleProgress(id, message) {
+  const list = $("local-subtitle-tasks");
+  const folder = localSubtitleTasks.find(job => job.id === id)?.folder;
+  if (folder) {
+    const group = list.querySelector(`[data-subtitle-group="${cssEscape(folder)}"] > article`);
+    if (group) {
+      const stats = localSubtitleGroupStats(localSubtitleTasks.filter(job => job.folder === folder), localSubtitleExports);
+      updateTaskStatus(group.querySelector(".main-val"), stats.status, !!stats.running);
+      const detail = group.querySelector(".subtitle-group-detail");
+      detail.textContent = stats.detail;
+      detail.dataset.tip = stats.detail;
+      group.querySelector(".bar i").style.width = `${stats.percent}%`;
+    }
+  }
+  const row = list.querySelector(`[data-subtitle-job="${cssEscape(id)}"]`);
+  const label = row?.querySelector(".sub-val");
+  if (label) {
+    label.textContent = message;
+    label.dataset.tip = message;
+  }
+  const bar = row?.querySelector(".bar");
+  if (bar) {
+    const waiting = localSubtitleStageWaiting(message);
+    const exporting = localSubtitleExports.has(id);
+    updateTaskStatus(row.querySelector(".main-val"), waiting ? "等待中" : exporting ? "正在导出" : "正在生成", !waiting);
+    const percent = waiting ? 0 : localSubtitleProgress(message);
+    bar.classList.toggle("indet", percent === null);
+    bar.firstElementChild.style.width = percent === null ? "" : `${percent}%`;
+  }
+}
+
+function updateLocalSubtitleExport(id, message) {
+  if (!localSubtitleExports.has(id) || typeof message !== "string") return;
+  const changedWaiting = localSubtitleStageWaiting(localSubtitleExports.get(id)) !== localSubtitleStageWaiting(message);
+  localSubtitleExports.set(id, message);
+  if (changedWaiting) renderLocalSubtitleBadge();
+  if (state.view === "local-subtitle") updateLocalSubtitleProgress(id, message);
+}
+
+window.__TAURI__?.event?.listen("local-subtitle-export-progress", ({payload}) => {
+  if (payload) updateLocalSubtitleExport(payload.id, payload.message);
+});
+
+async function exportLocalSubtitleVideo(job, automatic = false) {
+  if (!canExportLocalSubtitle(job)) return;
+  const running = startSubtitleVideoExport(job, {local:true});
+  const close = automatic ? () => {} : toast("已加入视频导出队列");
+  const result = await running;
+  close();
+  showSubtitleVideoExportResult(result, automatic);
+}
+
+function canPauseLocalSubtitle(job) {
+  return job.status === "wait" || (job.status === "running" && !!activeLocalSubtitles.get(job.id));
+}
+
+function canResumeLocalSubtitle(job) {
+  return job.status === "paused" && !activeLocalSubtitles.has(job.id) && !localSubtitleSourceIssue(job);
+}
+
+function stopLocalSubtitleRun(run, remove = false) {
+  if (run.intent) return run.stop;
+  const {job} = run;
+  run.intent = remove ? "remove" : "pause";
+  job.status = remove ? "stopping" : "pausing";
+  const remote = /AI|翻译|校对|复审/.test(job.detail || "");
+  job.detail = remote ? "等待当前 AI 请求结束，不会继续发下一批…" : "正在停止当前处理…";
+  run.stop = run.prepared.then(token => invoke("cancel_local_subtitle_run", {token})).catch(error => {
+    if (activeLocalSubtitles.get(job.id) === run) {
+      run.intent = null;
+      job.status = "running";
+      job.detail = "未能停止，任务仍在处理";
+      saveLocalSubtitleTasks();
+      toast(String(error));
+    }
+    return false;
+  });
+  return run.stop;
+}
+
+async function pauseLocalSubtitleJobs(jobs, batch = jobs.length > 1) {
+  const active = [];
+  let paused = 0;
+  for (const job of new Set(jobs)) {
+    if (!canPauseLocalSubtitle(job)) continue;
+    if (job.status === "wait") {
+      job.status = "paused";
+      job.detail = "已暂停，尚未开始处理。";
+      paused++;
+    } else {
+      active.push(activeLocalSubtitles.get(job.id));
+    }
+  }
+  for (const run of active) void stopLocalSubtitleRun(run);
+  saveLocalSubtitleTasks();
+  runLocalSubtitleQueue();
+  const total = paused + active.length;
+  if (!batch || !total) return;
+  if (active.length) {
+    toast("正在暂停 " + total + " 项…");
+    const stopped = await Promise.all(active.map(async run => {
+      if (!await run.stop) return false;
+      await run.promise;
+      return run.job.status === "paused";
+    }));
+    paused += stopped.filter(Boolean).length;
+  }
+  const missed = total - paused;
+  toast(paused ? "已暂停 " + paused + " 项" + (missed ? "，" + missed + " 项未暂停" : "")
+    : missed + " 项未暂停");
+}
+
+function resumeLocalSubtitleJobs(jobs, announce = false) {
+  let resumed = 0;
+  for (const job of jobs) {
+    if (!canResumeLocalSubtitle(job)) continue;
+    job.status = "wait";
+    job.detail = "";
+    resumed++;
+  }
+  if (!resumed) return;
+  saveLocalSubtitleTasks();
+  runLocalSubtitleQueue();
+  if (announce) toast("已继续 " + resumed + " 项");
+}
+
+function canRemoveLocalSubtitle(job) {
+  return !["running","pausing","stopping"].includes(job.status) && !activeLocalSubtitles.has(job.id)
+    && !localSubtitleExports.has(job.id) && !localSubtitleStyling.has(job.id)
+    && !localSubtitleReviewing.has(job.id) && !localSubtitleDeleting.has(job.id);
+}
+
+function canRemoveLocalSubtitleRecord(job) {
+  return canRemoveLocalSubtitle(job) || (job.status === "running" && activeLocalSubtitles.has(job.id));
+}
+
+function removeLocalSubtitleRecords(jobs) {
+  const list = $("local-subtitle-tasks");
+  const rows = visibleLocalSubtitleRows();
+  const focused = document.activeElement?.closest?.(LOCAL_SUBTITLE_ROW_SELECTOR);
+  const index = rows.findIndex(row => row === focused || (!focused && row.dataset.localSubtitleRow === localSubtitleAnchor));
+  const folders = new Set();
+  const requested = new Set(jobs);
+  const removed = new Set(localSubtitleTasks.filter(job => requested.has(job) && canRemoveLocalSubtitle(job)));
+  if (!removed.size) return;
+  const removedOrderKeys = new Set();
+  for (const job of removed) {
+    if (job.folder) folders.add(job.folder);
+    discardLocalSubtitleReview(job.reviewKey,job.output);
+    resetLocalSubtitleCover(job.id);
+    localSubtitleSourceInfo.delete(job.id);
+    localSubtitleSourceChecked.delete(job.id);
+    localLanguageChecks.delete(job.id);
+    localLanguagePending.delete(job.id);
+    const key = localSubtitleJobKey(job.id);
+    localSubtitleSelection.delete(key);
+    removedOrderKeys.add(key);
+  }
+  for (let i = localSubtitleTasks.length - 1; i >= 0; i--) if (removed.has(localSubtitleTasks[i])) localSubtitleTasks.splice(i, 1);
+  for (const folder of folders) {
+    if (localSubtitleMembers(folder).length) continue;
+    localSubtitleArtwork.delete(folder);
+    localSubtitleExpandedGroups.delete(folder);
+    const key = localSubtitleGroupKey(folder);
+    localSubtitleSelection.delete(key);
+    removedOrderKeys.add(key);
+    localSubtitleOrder.delete(folder);
+  }
+  if (localSubtitleOrder.size) {
+    for (const [scope, keys] of localSubtitleOrder) localSubtitleOrder.set(scope, keys.filter(key => !removedOrderKeys.has(key)));
+    try { localStorage.setItem(LOCAL_SUBTITLE_ORDER_KEY, JSON.stringify([...localSubtitleOrder])); } catch (_) {}
+  } else {
+    try { localStorage.removeItem(LOCAL_SUBTITLE_ORDER_KEY); } catch (_) {}
+  }
+  saveLocalSubtitleTasks();
+  if (state.view === "local-subtitle" && index >= 0) {
+    const remaining = visibleLocalSubtitleRows();
+    const selected = remaining.find(row => row.dataset.localSubtitleRow === focused?.dataset.localSubtitleRow && row.classList.contains("sel"))
+      || remaining.find(row => row.classList.contains("sel"));
+    if (selected) {
+      if (!list.contains(document.activeElement)) focusLocalSubtitleElement(selected);
+    } else if (!list.contains(document.activeElement)) {
+      selectLocalSubtitleRow(remaining[Math.min(index, remaining.length - 1)], {focus:true});
+    }
+  }
+  runLocalSubtitleQueue();
+}
+
+function removeLocalSubtitleGroup(folder) {
+  return removeLocalSubtitleSelection(new Set([localSubtitleGroupKey(folder)]), true);
+}
+
+function localSubtitleJobsForKeys(keys, entireGroup = false) {
+  return localSubtitleTasks.filter(job => keys.has(localSubtitleJobKey(job.id)) ||
+    (job.folder && keys.has(localSubtitleGroupKey(job.folder)) &&
+     (entireGroup || (localSubtitleSearchHit(job) && localSubtitleFilterHit(job)))));
+}
+
+async function removeLocalSubtitleSelection(keys, entireGroup = false) {
+  if (removingLocalSubtitleGroup) return;
+  const groupSelected = [...keys].some(key => key.startsWith("group:"));
+  const matches = job => localSubtitleSearchHit(job) && localSubtitleFilterHit(job);
+  const selectedGroup = job => job.folder && keys.has(localSubtitleGroupKey(job.folder));
+  const members = localSubtitleJobsForKeys(keys, entireGroup);
+  if (!members.length) return;
+  const removable = members.filter(canRemoveLocalSubtitleRecord);
+  if (!removable.length) return toast("当前操作结束后可移除任务记录");
+  if (!groupSelected && keys.size === 1 && removable.every(canRemoveLocalSubtitle))
+    return removeLocalSubtitleRecords(removable);
+  removingLocalSubtitleGroup = true;
+  try {
+    const runningNote = removable.some(job => activeLocalSubtitles.has(job.id)) ? "生成中的任务会先停止。" : "";
+    const protectedNote = removable.length < members.length ? "正在导出或执行其他操作的任务会保留。" : "";
+    const scopeNote = !entireGroup && localSubtitleTasks.some(job => selectedGroup(job) && !matches(job)) ? "搜索或筛选之外的任务会保留。" : "";
+    const title = keys.size === 1 && groupSelected ? "移除合集任务记录？" : "移除所选字幕任务记录？";
+    if (await askYes(title, `将移除 ${removable.length} 条字幕任务记录，不会删除源文件或已生成的字幕。${runningNote}${protectedNote}${scopeNote}`, "移除")) {
+      const latest = removable.filter(canRemoveLocalSubtitleRecord);
+      const active = latest.map(job => activeLocalSubtitles.get(job.id)).filter(Boolean);
+      // 立即清掉同一批里的排队项，避免其中一条停止时又启动另一条。
+      removeLocalSubtitleRecords(latest.filter(job => !activeLocalSubtitles.has(job.id)));
+      for (const run of active) void stopLocalSubtitleRun(run, true);
+      if (active.length) saveLocalSubtitleTasks();
+      await Promise.all(active.map(async run => {
+        if (await run.stop || activeLocalSubtitles.get(run.job.id) !== run) {
+          await run.promise;
+          if (canRemoveLocalSubtitle(run.job)) removeLocalSubtitleRecords([run.job]);
+        }
+      }));
+    }
+  } finally {
+    removingLocalSubtitleGroup = false;
+  }
+}
+
+async function relinkLocalSubtitleJob(job) {
+  if (!canRemoveLocalSubtitle(job)) return;
+  const prior = job.video;
+  try {
+    const path = await invoke("pick_subtitle_video");
+    if (!path || !localSubtitleTasks.includes(job) || job.video !== prior || !canRemoveLocalSubtitle(job)) return;
+    const normalize = value => value.replace(/\\/g, "/").toLowerCase();
+    if (localSubtitleTasks.some(other => other !== job && normalize(other.video) === normalize(path))) {
+      return toast("这个文件已经在字幕任务列表中");
+    }
+    const [source] = await invoke("local_subtitle_sources", {paths:[path]});
+    if (source?.state !== "available") return toast("所选音视频暂时无法访问，请重新选择");
+    if (!localSubtitleTasks.includes(job) || job.video !== prior || !canRemoveLocalSubtitle(job)) return;
+    if (path !== prior) {
+      if (job.output) {
+        job.previousOutput = job.output;
+        delete job.output;
+      }
+      job.video = path;
+      job.status = "ready";
+      job.detail = job.previousOutput ? "源文件已重新定位，可重新生成字幕" : "";
+      delete job.language;
+      delete job.batchMode;
+    }
+    job.sizeBytes = source.sizeBytes;
+    delete job.fileRemovalError;
+    localSubtitleSourceInfo.set(job.id, {path,state:source.state,stamp:source.stamp});
+    localSubtitleSourceChecked.set(job.id, path);
+    resetLocalSubtitleCover(job.id);
+    localLanguageChecks.delete(job.id);
+    localLanguagePending.delete(job.id);
+    checkLocalSubtitleLanguage(job);
+    saveLocalSubtitleTasks();
+    toast("已重新定位源文件");
+  } catch (error) {
+    toast("无法重新定位：" + String(error));
+  }
+}
+
+$("local-subtitle-tasks").addEventListener("pointerdown", event => {
+  if (event.button === 0) localSubtitlePointer = event.pointerId;
+});
+
+for (const type of ["pointerup", "pointercancel", "blur"]) {
+  window.addEventListener(type, event => {
+    if (type === "blur" || event.pointerId === localSubtitlePointer) localSubtitlePointer = null;
+  });
+}
+
+$("local-subtitle-tasks").addEventListener("focusin", event => {
+  if (event.target.matches(".subtitle-model-link:focus-visible")) showTip(event.target);
+  if (restoringLocalSubtitleFocus || localSubtitlePointer !== null) return;
+  const row = event.target.closest(LOCAL_SUBTITLE_ROW_SELECTOR);
+  if (row && !localSubtitleSelection.has(row.dataset.localSubtitleRow)) selectLocalSubtitleRow(row);
+});
+
+$("local-subtitle-tasks").addEventListener("focusout", event => {
+  if (event.target.matches(".subtitle-model-link")) hideTip();
+});
+$("local-subtitle-tasks").addEventListener("keydown", event => {
+  if (event.key === "Escape" && event.target.matches(".subtitle-model-link")) hideTip();
+});
+
+$("local-subtitle-tasks").addEventListener("click", event => {
+  const row = event.target.closest(LOCAL_SUBTITLE_ROW_SELECTOR);
+  const control = event.target.closest("[data-local-subtitle]");
+  const keep = control && row && localSubtitleSelection.has(row.dataset.localSubtitleRow);
+  if (row && !keep) selectLocalSubtitleRow(row, control ? {} : {add:event.ctrlKey || event.metaKey,range:event.shiftKey,focus:true});
+  if (!control) return;
+  const action = control.dataset.localSubtitle;
+  if (action === "pick") return void pickLocalSubtitleVideo();
+  if (action === "settings") return void openSubtitleServiceSettings();
+  if ((action === "group-remove" || action === "remove") && keep && localSubtitleSelection.size > 1) {
+    return void removeLocalSubtitleSelection(new Set(localSubtitleSelection));
+  }
+  if (["group-expand","group-action","group-remove","group-resume"].includes(action)) return handleLocalSubtitleGroupAction(control, action);
+  const job = localSubtitleTasks.find(task => task.id === row?.dataset.subtitleJob);
+  if (!job) return;
+  const jobs = keep && localSubtitleSelection.size > 1 ? localSubtitleJobsForKeys(localSubtitleSelection) : [job];
+  if (action === "pause") return pauseLocalSubtitleJobs(jobs, keep && localSubtitleSelection.size > 1);
+  if (action === "resume") return resumeLocalSubtitleJobs(jobs, keep && localSubtitleSelection.size > 1);
+  if (action === "remove") return void removeLocalSubtitleSelection(new Set([localSubtitleJobKey(job.id)]));
+  if (!canRemoveLocalSubtitle(job)) return;
+  if (keep && localSubtitleSelection.size > 1 && ["generate","style","export"].includes(action)) {
+    return openLocalSubtitleActions(control, localSubtitleJobsForKeys(localSubtitleSelection));
+  }
+  if (action === "generate" && job.status !== "wait" && !localSubtitleSourceIssue(job)) {
+    openLocalSubtitleMenu(control, job);
+  } else if (action === "proofread-details" && job.status === "done") {
+    void showLocalSubtitleProofread(job);
+  } else if (action === "review-details" && job.status === "done") {
+    void showLocalSubtitleReview(job);
+  } else if (action === "style" && job.status === "done" && job.output) {
+    openLocalSubtitleStyle(job);
+  } else if (action === "export" && !localSubtitleSourceIssue(job)) {
+    void exportLocalSubtitleVideo(job);
+  } else if (action === "reveal" && (job.output || job.previousOutput)) {
+    invoke("reveal_path", {path:job.output || job.previousOutput}).catch(error => toast(String(error)));
+  } else if (action === "relink") {
+    void relinkLocalSubtitleJob(job);
+  }
+});
+
+
+async function openLocalSubtitleSource(job) {
+  if (!job) return;
+  if (localSubtitleSourceIssue(job)) {
+    if (canRemoveLocalSubtitle(job)) await relinkLocalSubtitleJob(job);
+    return;
+  }
+  try { await invoke("local_subtitle_open_source", {path:job.video}); }
+  catch (error) {
+    localSubtitleSourceChecked.delete(job.id);
+    loadLocalSubtitleSizes();
+    toast(String(error));
+  }
+}
+
+async function openLocalSubtitleContainingFolder(path, directory = false) {
+  try { await invoke("local_subtitle_open_folder", {path, directory}); }
+  catch (error) { toast(String(error)); }
+}
+
+function localSubtitlePathKey(path) {
+  return String(path || "").replace(/\\/g, "/").toLowerCase();
+}
+
+let confirmingLocalSubtitleRecycle = false;
+async function recycleLocalSubtitleSelection(keys, entireGroup = false) {
+  if (confirmingLocalSubtitleRecycle) return;
+  const targets = localSubtitleJobsForKeys(keys, entireGroup);
+  const requested = targets.filter(canRemoveLocalSubtitle);
+  if (!requested.length) return toast("正在处理的任务不能同时删除文件");
+  const picked = requested.map(job => ({job,path:job.video,output:job.output || "",
+    // A detached result from an older path is not part of the newly linked task's files.
+    subtitlePaths:job.output ? [job.output] : []}));
+  const ids = new Set(requested.map(job => job.id));
+  const outside = new Set(localSubtitleTasks.filter(job => !ids.has(job.id))
+    .flatMap(job => [job.video, job.output].filter(Boolean).map(localSubtitlePathKey)));
+  const shared = picked.find(item => [item.path,...item.subtitlePaths].some(path => outside.has(localSubtitlePathKey(path))));
+  if (shared) return toast("所选文件仍被其他字幕任务使用。本次未删除任何文件");
+  const paths = [...new Set(picked.flatMap(item => [item.path,...item.subtitlePaths]))];
+  const preview = document.createElement("div");
+  const note = document.createElement("p");
+  note.textContent = `移除 ${picked.length} 条任务记录，并将下列源文件和已生成字幕移入系统回收站。若磁盘不支持回收站，不会永久删除。${picked.length < targets.length ? "正在处理的任务将保留。" : ""}`;
+  preview.append(note);
+  const items = document.createElement("ul");
+  for (const path of paths) {
+    const item = document.createElement("li");
+    item.textContent = path;
+    items.append(item);
+  }
+  preview.append(items);
+  confirmingLocalSubtitleRecycle = true;
+  try {
+    const approved = await askChoice({
+      title:"将源文件和字幕移入回收站？", scrollContent:preview,
+      buttons:[{label:"取消",value:false,primary:true},{label:"移入回收站",value:true}],
+    });
+    if (!approved) return;
+    const pending = picked.filter(({job,path,output}) => localSubtitleTasks.includes(job) && canRemoveLocalSubtitle(job)
+      && job.video === path && (job.output || "") === output);
+    if (!pending.length) return toast("任务状态已变化，本次未删除文件");
+    for (const {job} of pending) {
+      localSubtitleDeleting.add(job.id);
+      if (job.status === "wait") {
+        job.status = "ready";
+        delete job.batchMode;
+        job.detail = "";
+      }
+    }
+    saveLocalSubtitleTasks();
+    const removed = [], errors = [];
+    let recycledFiles = 0;
+    try {
+      for (const {job,path,subtitlePaths} of pending) {
+        try {
+          const result = await invoke("local_subtitle_recycle", {mediaPath:path,subtitlePaths});
+          const expected = [path,...subtitlePaths];
+          const outcomes = expected.map(expectedPath => result?.items?.find(item => localSubtitlePathKey(item.path) === localSubtitlePathKey(expectedPath)));
+          recycledFiles += outcomes.filter(item => item?.status === "recycled").length;
+          const failed = outcomes.filter(item => !item || !["recycled","missing"].includes(item.status));
+          if (failed.length) {
+            if (job.output && outcomes.slice(1).some(item => item?.status === "recycled" && localSubtitlePathKey(item.path) === localSubtitlePathKey(job.output))) {
+              delete job.output;
+              if (job.status === "done") job.status = "ready";
+            }
+            throw Error(failed.find(item => item?.error)?.error || "未能确认全部文件进入回收站");
+          }
+          removed.push(job);
+        } catch (error) {
+          const reason = error?.message || String(error);
+          job.fileRemovalError = reason;
+          localSubtitleSourceChecked.delete(job.id);
+          errors.push(reason);
+        }
+      }
+    } finally {
+      for (const {job} of pending) localSubtitleDeleting.delete(job.id);
+      removeLocalSubtitleRecords(removed);
+      if (errors.length) saveLocalSubtitleTasks();
+      if (state.view === "local-subtitle") loadLocalSubtitleSizes();
+      runLocalSubtitleQueue();
+    }
+    if (errors.length) toast(`已移除 ${removed.length} 条，${errors.length} 条保留：${errors[0]}`);
+    else toast(`已移除 ${removed.length} 条任务${recycledFiles ? "，" + recycledFiles + " 个文件已移入回收站" : "（文件已不在原位置）"}`);
+  } finally { confirmingLocalSubtitleRecycle = false; }
+}
+
+$("local-subtitle-tasks").addEventListener("contextmenu", event => {
+  const row = event.target.closest(LOCAL_SUBTITLE_ROW_SELECTOR);
+  if (!row) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const key = row.dataset.localSubtitleRow;
+  if (!localSubtitleSelection.has(key)) selectLocalSubtitleRow(row, {focus:true});
+  const keys = new Set(localSubtitleSelection);
+  const only = keys.size === 1;
+  const folder = key.startsWith("group:") ? key.slice("group:".length) : "";
+  const job = folder ? null : localSubtitleTasks.find(item => item.id === row.dataset.subtitleJob);
+  const entireGroup = !!folder && only;
+  const jobs = localSubtitleJobsForKeys(keys, entireGroup);
+  const paths = only ? [folder || job?.video].filter(Boolean) : [...new Set(jobs.map(task => task.video))];
+  if (!paths.length) return;
+  closeCtx();
+  const menu = ctxEl();
+  menu.replaceChildren();
+  menu.dataset.owner = "local-subtitle-task";
+  const add = (label,icon,run,options) => appendTaskMenuItem(menu,label,icon,run,options);
+  if (only && folder) add("打开文件夹", MENU_ICONS.folder, () => void openLocalSubtitleContainingFolder(folder,true));
+  else if (only && job) {
+    if (localSubtitleSourceIssue(job) && canRemoveLocalSubtitle(job)) add("重新定位源文件…", MENU_ICONS.openLink, () => void relinkLocalSubtitleJob(job));
+    if (!localSubtitleSourceIssue(job)) add("打开文件", MENU_ICONS.open, () => void openLocalSubtitleSource(job));
+    add("打开所在文件夹", MENU_ICONS.folder, () => void openLocalSubtitleContainingFolder(job.video));
+    if (job.status === "done" && localSubtitleProofreadCount(job))
+      add("原文校对详情…", "i-doc", () => void showLocalSubtitleProofread(job));
+    if (job.status === "done" && localSubtitleReviewCount(job))
+      add("复审详情…", "i-doc", () => void showLocalSubtitleReview(job));
+  }
+  add(paths.length > 1 ? `复制路径（${paths.length} 项）` : "复制路径", MENU_ICONS.copyPath,
+    () => void copyText(paths.join("\n")).then(ok => toast(ok ? "已复制路径" : "复制失败")).catch(()=>toast("复制失败")));
+  const anchor = {getBoundingClientRect:() => ({left:event.clientX, right:event.clientX, top:event.clientY, bottom:event.clientY})};
+  const actions = localSubtitleActionOptions(localSubtitleJobsForKeys(keys), anchor, !only || !!folder);
+  if (actions.length) {
+    appendTaskMenuSeparator(menu);
+    for (const args of actions) appendTaskMenuItem(menu, ...args);
+  }
+  const removable = jobs.filter(canRemoveLocalSubtitle).length;
+  if (jobs.some(canRemoveLocalSubtitleRecord)) {
+    appendTaskMenuSeparator(menu);
+    add("仅移除任务记录", MENU_ICONS.del, () => void removeLocalSubtitleSelection(keys,entireGroup));
+    if (removable) add(taskDeleteFilesLabel(removable), MENU_ICONS.purge,
+      () => void recycleLocalSubtitleSelection(keys,entireGroup), {danger:true});
+  }
+  showTaskPointerMenu(menu,event.clientX,event.clientY);
+});
+
+$("local-subtitle-tasks").addEventListener("dblclick", event => {
+  if (event.target.closest("button, input, textarea, [contenteditable]")) return;
+  const row = event.target.closest(LOCAL_SUBTITLE_ROW_SELECTOR);
+  if (!row) return;
+  const job = localSubtitleTasks.find(item => item.id === row.dataset.subtitleJob);
+  if (job) void openLocalSubtitleSource(job);
+  else row.querySelector('[data-local-subtitle="group-expand"]')?.click();
+});
+
 document.addEventListener("click", (event) => {
   const control = event.target.closest?.("[data-subtitle-action]");
   if (!control) return;
@@ -6228,12 +9754,35 @@ document.addEventListener("click", (event) => {
   const task = findSubtitleTask(control.dataset.taskId);
   if (!task) return;
   const action = control.dataset.subtitleAction;
-  if (action === "style") {
-    if (!canSubStyle(task)) return;
-    if (task.collectionFiles || control.closest("#files-list")) return openSubStyle(task.id);
-    return openSubStyle(multiFor(task.id).map(candidate => candidate.id));
+  if (["style","export","choose-generate"].includes(action)) {
+    if (control.closest("#files-list")) {
+      const file = drawerFileAt(control);
+      const scope = file ? drawerFilesFor(file) : [];
+      if (scope.length > 1) return openDrawerFileMenu(scope, control.getBoundingClientRect(), file);
+    } else if (state.view === "done" && control.closest("#task-list")
+        && state.selIds.has(task.id) && state.selIds.size > 1) {
+      const rect = control.getBoundingClientRect();
+      return openCtx(rect.left, rect.bottom, task.id);
+    }
   }
-  if (action === "translate") return translateTaskSubtitles(task);
+  if (action === "style") {
+    if (canSubStyle(task)) return openSubStyle(task.id);
+    return;
+  }
+  if (action === "export") return exportSubtitledVideo(task);
+  if (action === "choose-generate") {
+    if (task.subtitleGenerateLocal === true) {
+      if (state.view === "done" && control.closest("#task-list")) return openCompletedSubtitleMenu(control, task);
+      if (control.closest("#files-list") && completedSubtitleAnchor(task.id, filesPanelId))
+        return openCompletedSubtitleMenu(control, task, filesPanelId);
+    }
+    openSubtitleLanguageMenu(control, canGenerateSubtitle(task, true), canGenerateSubtitle(task),
+      mode => processSubtitleTasks([task], mode));
+    return;
+  }
+  if (action === "generate" || action === "translate" || action === "polish") {
+    return processSubtitleTasks(task.collectionFiles ? groupMembers(task.id) : [task], action);
+  }
   if (action === "fill") {
     return fetchSubtitlesBatch(missingSubtitleTasks(groupMembers(task.id)).filter(candidate => candidate.subs !== "英文字幕"), "fill");
   }
@@ -6604,6 +10153,7 @@ async function chooseBaiduAuthorization(method) {
 
 $("cf-baidu-cleanup").addEventListener("click", event => {
   setSwitch("cf-baidu-cleanup", event.currentTarget.getAttribute("aria-checked") !== "true");
+  if (cf?.extra?.shareProvider) localStorage.setItem(`sd.${cf.extra.shareProvider}Cleanup`, event.currentTarget.getAttribute("aria-checked") === "true" ? "1" : "0");
 });
 $("cf-baidu-code").addEventListener("keydown", event => {
   if (event.key === "Enter" && !event.isComposing) {
@@ -6613,6 +10163,15 @@ $("cf-baidu-code").addEventListener("keydown", event => {
 });
 $("cf-baidu-code").addEventListener("input", () => {
   const draft = cf;
+  if (draft?.extra?.shareProvider) {
+    clearTimeout(draft.shareTimer);
+    draft.shareRevision = (draft.shareRevision || 0) + 1;
+    draft.shareTicket = null;
+    $("cf-files").hidden = true;
+    $("cf-ok").disabled = true;
+    draft.shareTimer = setTimeout(() => readCloudShare(draft), 300);
+    return;
+  }
   if (!draft.extra?.baiduShare) return;
   clearTimeout(draft.baiduListTimer);
   draft.baiduFiles = null;
@@ -6639,6 +10198,69 @@ $("cf-ok").addEventListener("click", async () => {
   startButton.disabled = true;
   startButton.textContent = "正在准备…";
   try {
+  if (cf.extra?.shareProvider) {
+    const draft = cf;
+    const selected = (cfFiles || []).flatMap((file, i) => file.on ? [i] : []);
+    if (!draft.shareTicket || !selected.length || draft.shareBusy || draft.shareLinking) return;
+    const directOnly = draft.directOnly === true;
+    draft.shareBusy = true;
+    const ticket = draft.shareTicket;
+    draft.shareTicket = null;
+    $("cf-files").querySelectorAll("input").forEach(input => { input.disabled = true; });
+    $("cf-baidu-code").disabled = true;
+    setProbeState($("cf-collection-state"), "正在准备所选文件的下载…", true);
+    try {
+      const result = await invoke("download_cloud_share", {
+        ticket, selected, directOnly, dir: $("cf-dir").value.trim() || draft.dir,
+        name: $("cf-name").value.trim() || draft.shareTitle,
+        cleanup: $("cf-baidu-cleanup").getAttribute("aria-checked") === "true",
+      });
+      if (!cloudShareDraftActive(draft)) return;
+      if (result.ticket) draft.shareTicket = result.ticket;
+      if (result.state === "retryCopy") {
+        const reason = result.message || "副本下载地址暂不可用";
+        const note = reason.includes("已转存") ? reason : "已保留转存副本。" + reason;
+        if (reason.includes("登录已失效")) {
+          showCloudShareLoginChoices(draft, note);
+        } else {
+          showCloudShareRecovery(draft, note, { retry: !!draft.shareTicket, retryLabel: "重试获取地址" });
+        }
+      } else if (result.state === "transferLogin") {
+        draft.resumeShareAfterLogin = true;
+        showCloudShareLoginChoices(draft, `${result.transferCount} 项暂时取不到直链。登录后会再试直取，仍取不到才转存。`, result.directCount);
+      } else if (result.state === "quota") {
+        showCloudShareRecovery(draft, cloudShareQuotaMessage(draft, result), { retry: true, directCount: result.directCount });
+      } else if (result.state === "quarkCopyLimited") {
+        showCloudShareRecovery(draft, "部分文件未能直接下载，已转存的副本也未取得下载地址。", { directCount: result.directCount });
+      } else if (result.state === "noDirect") {
+        const message = draft.extra.shareProvider === "quark" ? "当前下载通道未返回所选文件的直链。"
+          : "所选文件都需要转存。可清理网盘空间后重试，或切换账号。";
+        showCloudShareRecovery(draft, message, { retry: true });
+      } else if (result.id) {
+        if (result.skipped) toast(`已跳过 ${result.skipped} 个需要转存的文件`);
+        await submitDialog({ cloudShareId: result.id });
+      }
+    } catch (error) {
+      const message = error.message || String(error);
+      if (message.includes("登录已失效")) {
+        showCloudShareLoginChoices(draft, message);
+      } else if (message.includes("空间不足") || draft.extra.shareProvider === "ali" && message.includes("未能转存")) {
+        showCloudShareRecovery(draft, message, { retry: true });
+      } else if (message.includes("打开原分享")) {
+        showCloudShareIssue(draft, message, "打开原分享", () => invoke("open_url", { url: draft.url }).catch(error => toast(String(error))));
+      } else {
+        showCloudShareIssue(draft, message, "重新读取", () => readCloudShare(draft));
+      }
+    } finally {
+      draft.shareBusy = false;
+      if (cloudShareDraftActive(draft)) {
+        $("cf-baidu-code").disabled = false;
+        $("cf-files").querySelectorAll("input").forEach(input => { input.disabled = false; });
+        if (draft.shareTicket) renderCfFiles();
+      }
+    }
+    return;
+  }
   if (cf.extra?.baiduShare) {
     await beginBaiduDownload(cf);
     return;
@@ -6688,13 +10310,13 @@ $("cf-ok").addEventListener("click", async () => {
   const extra = known ? { ...cf.extra, btName: known } : cf.extra;
   // 框里看得到才算用户选过；看不到（没字幕、没 Ollama）就跟设置走
   if (video) {
-    video.polish = $("cf-polish-wrap").hidden ? null : cf.polish;
-    video.subtitleAiProvider = video.polish && cf.subtitleAi?.local === false ? cf.subtitleAi.id : null;
+    video.polish = !$("cf-polish-wrap").hidden && cf.polish;
+    video.subtitleAiProvider = video.polish && cf.subtitleAi?.available && cf.subtitleAi.id !== "ollama" ? cf.subtitleAi.id : null;
   }
   // 以输入框里最后的值为准（用户可能手改过）
   const dir = ($("cf-dir").value || "").trim();
   const name = $("cf-name").value.trim();
-  if ((extra?.collection || isHuggingFaceFilePage(extra?.sourceUrl)) && !cfFiles?.some((entry) => entry.on)) return;
+  if ((extra?.collection || isFileTreeSource(extra?.sourceUrl)) && !cfFiles?.some((entry) => entry.on)) return;
   const remember = $("cf-remember").checked;
   // 关框前记下每条要下哪些文件
   const selections = new Map((extra?.batch ? extra.batch.map((x) => x.url) : [url]).map((u) => [u, cfSelection(u)]));
@@ -6707,6 +10329,10 @@ $("cf-ok").addEventListener("click", async () => {
   } catch (error) { toast(String(error)); }
   finally {
     if (cf?.extra?.baiduShare) renderBaiduDownloadButton(cf);
+    else if (cf?.extra?.shareProvider) {
+      startButton.disabled = !cf.shareTicket || !cfFiles?.some(file => file.on);
+      startButton.textContent = label;
+    }
     else { startButton.disabled = false; startButton.textContent = label; }
   }
 });
@@ -7076,13 +10702,19 @@ function selectRow(id, opts = {}) {
 
 /// 选中状态的显示：行高亮、标题旁的数量、按钮文字。列表重画后也要调一次
 const MULTI_TITLES = { pause: "暂停所选", resume: "继续所选", redl: "重新下载所选", del: "移除所选", play: null, folder: null, retrySubs: null };
-function syncSelUi() {
-  const n = state.selIds.size;
+function setTaskSelectionCount(n) {
+  const batch = $("subtitle-batch-btn");
+  if (batch) batch.hidden = !["local-subtitle","done"].includes(state.view) || n < 2;
   const count = $("sel-count");
   if (count) {
     count.hidden = n < 2;
     count.textContent = `已选择 ${n} 项`;
   }
+}
+
+function syncSelUi() {
+  const n = state.selIds.size;
+  if (state.view !== "local-subtitle" && state.view !== "settings") setTaskSelectionCount(n);
   document.querySelectorAll("#task-list .task").forEach((r) => {
     const on = state.selIds.has(r.dataset.id);
     r.classList.toggle("sel", on);
@@ -7100,9 +10732,9 @@ function syncSelUi() {
 }
 
 /// 框选：从列表空白处按下拖动（已完成、下载历史页从行上开始也可以）。按住 Ctrl 是追加
-function bindRubberBand(scroller, { selector, keyOf, selection, apply, allowed, onCommit, layer = "" }) {
+function bindRubberBand(scroller, { selector, keyOf, selection, apply, allowed, onCommit, onActiveChange, layer = "" }) {
   if (!scroller) return;
-  const ignored = "button, a, input, select, .hero, [data-act], [data-trash-act], [data-subtitle-action]";
+  const ignored = "button, a, input, select, textarea, [contenteditable], .hero, [data-act], [data-trash-act], [data-subtitle-action], [data-local-subtitle]";
   let mouseBand = null, touchGesture = null;
 
   function beginBand(x0, y0, append) {
@@ -7139,6 +10771,7 @@ function bindRubberBand(scroller, { selector, keyOf, selection, apply, allowed, 
         rect.className = "sel-rect " + layer;
         document.body.append(rect);
         document.body.style.userSelect = "none";
+        onActiveChange?.(true);
       }
       paint();
     };
@@ -7149,13 +10782,12 @@ function bindRubberBand(scroller, { selector, keyOf, selection, apply, allowed, 
       document.body.style.userSelect = previousUserSelect;
       if (!commit) {
         apply(previous);
-        return;
+      } else {
+        onCommit([...selection()].at(-1) ?? null);
+        // 松手后的 click 不能把刚框好的选择清掉
+        suppressDragClick();
       }
-      onCommit([...selection()].at(-1) ?? null);
-      // 松手后的 click 不能把刚框好的选择清掉
-      const eat = (ce) => { ce.stopPropagation(); ce.preventDefault(); };
-      addEventListener("click", eat, { capture: true, once: true });
-      setTimeout(() => removeEventListener("click", eat, { capture: true }), 50);
+      onActiveChange?.(false);
     };
     return { move, finish };
   }
@@ -7220,6 +10852,22 @@ bindRubberBand(document.querySelector("#pane-downloads .scroll"), {
   selection: () => state.selIds, apply: ids => { state.selIds = ids; syncSelUi(); },
   allowed: event => state.view !== "all" || !event.target.closest(".task"),
   onCommit: last => { state.selId = state.selAnchor = last; },
+});
+const localSubtitleScroller = $("local-subtitle-tasks").closest(".scroll");
+bindRubberBand(localSubtitleScroller, {
+  selector: LOCAL_SUBTITLE_ROW_SELECTOR, keyOf: row => row.dataset.localSubtitleRow,
+  selection: () => localSubtitleSelection,
+  apply: keys => { localSubtitleSelection = keys; syncLocalSubtitleSelection(); },
+  allowed: event => state.view === "local-subtitle" && !localSubtitleRowDragging &&
+    (!event.target.closest(LOCAL_SUBTITLE_ROW_SELECTOR) || event.ctrlKey || event.metaKey),
+  onCommit: last => { localSubtitleAnchor = last; },
+  onActiveChange: active => {
+    localSubtitleBoxSelecting = active;
+    if (!active && localSubtitleRenderDeferred && state.view === "local-subtitle") renderLocalSubtitleTasks();
+  },
+});
+localSubtitleScroller.addEventListener("click", event => {
+  if (!event.target.closest(LOCAL_SUBTITLE_ROW_SELECTOR + ", button, a, input")) selectLocalSubtitleRow(null);
 });
 bindRubberBand($("files-scroll"), {
   selector: ".fd-row", keyOf: row => {
@@ -7296,10 +10944,13 @@ async function bulkAction(act, targets) {
         const group = taskGroups.find(group => group.id === t.id);
         await changeCollectionPlayback(group, act === "pause");
       }
-      else if (act === "pause") await invoke("pause_task", { id: t.id });
+      else if (act === "pause") { if (!await controlTaskWithFeedback(t.id, "pause")) continue; }
       else if (act === "resume") {
-        if (canBaiduWebResume(t) || needsCloudRefresh(t)) { await beginCloudRefresh(t,true); continue; }
-        await invoke("resume_task", { id: t.id });
+        if (isLocalAliMulti(t) || isLocalQuarkBound(t) || canBaiduWebResume(t) || needsCloudRefresh(t)) {
+          if (await beginCloudRefresh(t, true)) ok += 1;
+          continue;
+        }
+        if (!await controlTaskWithFeedback(t.id, "resume")) continue;
       }
       else {
         if (String(t.meta?.req?.url || "").startsWith("shandian-multi:")) {
@@ -7485,9 +11136,7 @@ async function taskAction(id, act) {
   try {
     if (act === "play") return playTask(id);
     if (act === "polish") {
-      const refined = await invoke("polish_task", { id });
-      toast(refined ? "已开始润色字幕" : "没检测到 Ollama，只整理重复和标点");
-      return refreshTasks();
+      return processSubtitleTasks([t], subtitleAiAction(t));
     }
     if (act === "subStyle") return openSubStyle(id);
     if (act === "fetchSubs") return fetchTaskSubtitles(id);
@@ -7519,7 +11168,7 @@ async function taskAction(id, act) {
     if (act === "pikpak") return await openCloudChooser(t);
     if (act === "refreshLinks") return await beginCloudRefresh(t);
     // 已失败的网盘任务直接更新链接，不再先重试旧地址。
-    if (act === "resume" && (canBaiduWebResume(t) || needsCloudRefresh(t))) return await beginCloudRefresh(t,true);
+    if (act === "resume" && (isLocalAliMulti(t) || isLocalQuarkBound(t) || canBaiduWebResume(t) || needsCloudRefresh(t))) return await beginCloudRefresh(t,true);
     if (act === "open") await invoke("item_open", { id });
     else if (act === "openLink") {
       const url = taskSourceLink(t);
@@ -7561,6 +11210,7 @@ async function taskAction(id, act) {
       return;
     }
     else if (act === "errinfo") {
+      if (xpcMetadataRefused(t)) return showXpcDownloadHelp(t);
       const full = t.shandianError || "下载失败";
       const c = await askChoice({
         title: "下载失败",
@@ -7571,15 +11221,16 @@ async function taskAction(id, act) {
           ...(needsCloudRefresh(t) ? [{ label: "重新获取下载地址", value: "refresh", primary: true }] : []),
         ],
       });
-      if (c === "refresh") return beginCloudRefresh(t, true);
+      if (c === "refresh") return beginCloudRefresh(t, !isLocalAliMulti(t));
       if (c === "copy") toast((await copyText(full)) ? "已复制" : "复制失败");
       return;
     }
-    else if (act === "pause") await invoke("pause_task", { id });
+    else if (act === "pause") await controlTaskWithFeedback(id, "pause");
     else if (act === "resume") {
+      if (xpcMetadataRefused(t)) return showXpcDownloadHelp(t);
       collisionAsked.delete(id);
       try {
-        await invoke("resume_task", { id });
+        await controlTaskWithFeedback(id, "resume");
       } catch (error) {
         if (id.startsWith("bd:") && /提取码/.test(String(error))) return openBaiduRetry(t, true);
         throw error;
@@ -8105,11 +11756,13 @@ function ctxOpen() {
 function closeCtx() {
   const menu = $("ctx-menu");
   if (!menu) return;
+  if (tipEl?.dataset.tipOwner === "menu") hideTip();
   if (menu.dataset.owner === "drawer-files") $("files-audio-mode").setAttribute("aria-expanded", "false");
   menu.hidden = true;
   menu.classList.remove("audio-mode-menu");
   if(cloudContextMenu?.menu===menu)cloudContextMenu=null;
   delete menu.dataset.owner;
+  delete menu.dataset.subtitleDrawer;
 }
 
 /// 设置页右键：只有一个「复制」，把选中的文字送进剪贴板。
@@ -8136,29 +11789,45 @@ function openCopyCtx(x, y) {
   if (r.bottom > window.innerHeight) menu.style.top = Math.max(0, y - r.height) + "px";
 }
 
+function taskDeleteFilesLabel(count) {
+  return count > 1 ? "删除任务和文件（" + count + " 项）" : "删除任务和文件";
+}
+
+function appendTaskMenuItem(menu, label, icon, run, {danger = false, warning = false} = {}) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ctx-item" + (danger ? " danger" : "") + (warning ? " warning" : "");
+  setMenuLabel(button, label, icon);
+  button.addEventListener("click", () => { closeCtx(); run(); });
+  menu.appendChild(button);
+  return button;
+}
+
+function appendTaskMenuSeparator(menu) {
+  const divider = document.createElement("div");
+  divider.className = "ctx-sep";
+  menu.appendChild(divider);
+}
+
+function showTaskPointerMenu(menu, x, y) {
+  menu.hidden = false;
+  menu.style.left = x + "px";
+  menu.style.top = y + "px";
+  const rect = menu.getBoundingClientRect();
+  if (rect.right > window.innerWidth) menu.style.left = Math.max(0, x - rect.width) + "px";
+  if (rect.bottom > window.innerHeight) menu.style.top = Math.max(0, y - rect.height) + "px";
+}
+
 /// 任务行右键：按状态出菜单项（对齐 Mac 的 ItemMenu），钉在鼠标位置。
 function openCtx(x, y, id) {
   const menu = ctxEl();
   const t = state.tasks.find((q) => q.id === id);
   if (!t) return;
   menu.innerHTML = "";
-  const item = (act, label, danger) => {
-    const b = document.createElement("button");
-    b.className = "ctx-item" + (danger ? " danger" : "");
-    if (act === "fetchSubs" || act === "retrySubs") b.classList.add("warning");
-    setMenuLabel(b, label, MENU_ICONS[act]);
-    b.addEventListener("click", () => {
-      closeCtx();
-      taskAction(id, act);
-    });
-    menu.appendChild(b);
-    return b;
-  };
-  const sep = () => {
-    const d = document.createElement("div");
-    d.className = "ctx-sep";
-    menu.appendChild(d);
-  };
+  const item = (act, label, danger) => appendTaskMenuItem(menu, label, MENU_ICONS[act], () => taskAction(id, act), {
+    danger, warning:act === "fetchSubs" || act === "retrySubs",
+  });
+  const sep = () => appendTaskMenuSeparator(menu);
 
   const picked0 = multiFor(t.id);
   if (isGroup(t.id)) {
@@ -8204,26 +11873,48 @@ function openCtx(x, y, id) {
   // 迅雷任务转回闪电本机。配了 NAS 时上面的互转已经给了这一项
   if (!many && String(t.id).startsWith("xl:") && t.status !== "done" && !window.__nasUsable?.()) item("xlToLocal", "转到本机");
   sep();
-  // 有字幕文件才给润色；没下到或字幕丢了，只给「获取字幕」
-  if (!many && t.status === "done" && !t.missing && String(t.id).startsWith("v:") && t.subs) {
-    item("polish", t.polished ? "重新润色字幕" : "润色字幕");
-    if (t.polished) item("polishUndo", "恢复原字幕");
-  }
+  if (!many && canRestoreSubtitle(t)) item("polishUndo", "恢复原字幕");
   if (!many && t.subsFetchable) item("fetchSubs", subtitleState(t).checked ? "重查字幕" : "获取字幕");
-  // 多选时一次改所有带字幕的视频
-  const polishTargets = t.collectionFiles ? picked.filter(canPolishTask) : [];
-  if (polishTargets.length) {
-    const polish = item("polish", `润色字幕（${polishTargets.length}）`);
-    polish.replaceWith(polish.cloneNode(true));
-    menu.lastElementChild.addEventListener("click", () => { closeCtx(); polishCollection(polishTargets); });
-    const restoreTargets = polishTargets.filter(task => task.polished);
-    if (restoreTargets.length) {
-      const restore = item("polishUndo", `恢复原字幕（${restoreTargets.length}）`);
-      restore.replaceWith(restore.cloneNode(true));
-      menu.lastElementChild.addEventListener("click", () => { closeCtx(); polishCollection(restoreTargets, true); });
-    }
+  const unified = state.view === "done" && !many && (canGenerateCompletedSubtitle(t, true) || canGenerateCompletedSubtitle(t));
+  if (unified) appendTaskMenuItem(menu, "生成字幕…", "i-subtitle-service", () => {
+    const control = completedSubtitleAnchor(t.id);
+    if (control) openCompletedSubtitleMenu(control, t);
+  });
+  const batch = state.view === "done" && (many || t.collectionFiles)
+    ? [...new Set(picked.filter(task => canGenerateCompletedSubtitle(task, true)).map(task => task.id))] : [];
+  const batchIds = new Set(batch);
+  if (batch.length) {
+    const caption = picked.filter(task => batchIds.has(task.id)).every(hasExistingDownloadedSubtitle) ? "批量重新生成字幕…" : "批量生成字幕…";
+    appendTaskMenuItem(menu, caption + "（" + batch.length + " 项）", "i-subtitle-service",
+      () => openCompletedBatchSubtitleMenu({left:x,right:x,top:y,bottom:y},
+        () => batch.map(findSubtitleTask).filter(Boolean)));
   }
-  const styleIds = picked.filter(canSubStyle).map((x) => x.id);
+  for (const [mode, candidates] of subtitleActionGroups(picked)) {
+    const targets = Object.hasOwn(LOCAL_SUBTITLE_PAIRS, mode)
+      ? candidates.filter(task => !unified && !batchIds.has(task.id)) : candidates;
+    if (!targets.length) continue;
+    const count = t.collectionFiles || many ? `（${targets.length} 项）` : "";
+    const polish = item("polish", SUBTITLE_ACTIONS[mode].label + count);
+    polish.replaceWith(polish.cloneNode(true));
+    menu.lastElementChild.addEventListener("click", () => { closeCtx(); processSubtitleTasks(targets, mode); });
+  }
+  const restoreTargets = t.collectionFiles ? picked.filter(canRestoreSubtitle) : [];
+  if (restoreTargets.length) {
+    const restore = item("polishUndo", `恢复原字幕（${restoreTargets.length}）`);
+    restore.replaceWith(restore.cloneNode(true));
+    menu.lastElementChild.addEventListener("click", () => { closeCtx(); processSubtitleTasks(restoreTargets, "restore"); });
+  }
+  if (state.view === "done" && (many || t.collectionFiles)) {
+    const batchExport = picked.filter(task => task.subtitleExportLocal === true && isCompletedLocalSubtitleVideo(task) && canExportSubtitledVideo(task));
+    if (batchExport.length) appendTaskMenuItem(menu, "批量导出带字幕视频…（" + batchExport.length + " 项）", "i-film",
+      () => exportSelectedSubtitledVideos(batchExport, {unit:"项"}));
+  } else if (picked.length === 1 && canExportSubtitledVideo(picked[0])) {
+    const button = item("subExport", "导出带字幕视频…");
+    const direct = button.cloneNode(true);
+    button.replaceWith(direct);
+    direct.addEventListener("click", () => { closeCtx(); exportSubtitledVideo(picked[0]); });
+  }
+  const styleIds = picked.filter(canBatchStyleDownloadedSubtitle).map((x) => x.id);
   const collectionSelection = t.collectionFiles || picked.some(task => collectionForEpisode(task.id));
   if (styleIds.length) {
     const b = item("subStyle", collectionSelection ? `字幕样式…（${styleIds.length} 集有字幕）` : styleIds.length > 1 ? `字幕样式…（${styleIds.length} 项）` : "字幕样式…");
@@ -8249,17 +11940,9 @@ function openCtx(x, y, id) {
   if (many && nActive && nActive + nStopped < picked.length) item("del", `移除${countText}`);
   else if (many && t.status === "done") item("del", `删除${countText}`);
   else if (many) item("del", `取消下载${countText}`);
-  item("purge", `删除任务和文件${countText}`, true); // 文件进系统回收站，danger 红
+  item("purge", taskDeleteFilesLabel(picked.length), true); // 文件进系统回收站，danger 红
 
-  menu.hidden = false;
-  menu.style.left = x + "px";
-  menu.style.top = y + "px";
-  // 贴着屏幕右缘/下缘弹的时候别被裁出去
-  const r = menu.getBoundingClientRect();
-  if (r.right > window.innerWidth) menu.style.left = Math.max(0, x - r.width) + "px";
-  if (r.bottom > window.innerHeight) menu.style.top = Math.max(0, y - r.height) + "px";
-
-
+  showTaskPointerMenu(menu, x, y);
 }
 
 // ---------- 事件绑定 ----------
@@ -8370,42 +12053,95 @@ $("set-polish-mode")?.addEventListener("change", (e) => {
   state.settings.settings.polishMode = e.target.value;
   saveSettings();
 });
-$("set-polish-model")?.addEventListener("change", (e) => {
+$("set-polish-model")?.addEventListener("change", async (e) => {
+  if ($("subtitle-ai-provider").value === "llamacpp") {
+    const manual = e.target.value === MANUAL_SUBTITLE_MODEL;
+    $("subtitle-ai-model-manual-row").hidden = !manual;
+    if (manual) {
+      showLocalSubtitleConfig(true);
+      $("subtitle-ai-model").focus();
+    } else {
+      void rememberSubtitleSelection(subtitleModelDraft());
+    }
+    return;
+  }
   if (!state.settings) return;
   state.settings.settings.polishModel = e.target.value;
-  saveSettings();
+  await saveSettings();
+  void refreshSubtitleService();
 });
 
 // 开机启动不在 settings.json 里，状态以注册表为准，所以单独问后端
 /// 设置页的「浏览器扩展」：扩展有没有连上来、扩展文件夹在哪。
 /// 扩展每 10 分钟 ping 一次，所以这里 10 秒刷一次就够（进设置页时立刻刷一次）。
-async function refreshExt() {
+let extensionStatusRequest = null;
+
+function renderExtensionPageAction(button, browser) {
+  const opens = button.dataset.extensionPageAction === "open";
+  const name = browser === "edge" ? "Edge" : "Chrome";
+  const label = opens ? "打开扩展页" : "复制地址";
+  if (button.textContent !== label) button.textContent = label;
+  button.setAttribute("aria-label", opens ? "打开 " + name + " 扩展页" : "复制 " + name + " 扩展页地址");
+}
+
+function renderExtensionStatus(rows) {
+  for (const browser of ["chrome", "edge"]) {
+    const el = $("ext-state-" + browser);
+    const action = $("btn-ext-" + browser);
+    if (!el || !action) continue;
+    const status = rows.find(row => row.browser === browser);
+    const kind = status?.state;
+    const version = status?.version ? " · " + status.version : "";
+    const labels = {
+      connected: "已连接" + version,
+      enabled: "已启用，尚未连接",
+      older: "需重新加载" + version,
+      disabled: "扩展已停用",
+      notDetected: "未检测到扩展",
+      unavailable: "暂时无法检查",
+      browserMissing: "未检测到浏览器",
+    };
+    const label = labels[kind] || "暂时无法检查";
+    if (el.textContent !== label) el.textContent = label;
+    el.title = kind === "older" && status.bundledVersion
+      ? label + "。随包版本：" + status.bundledVersion + "。在扩展管理页重新加载；如加载的是另一份目录，请检查扩展文件夹路径。"
+      : kind === "enabled" ? "扩展已启用，闪电还没收到连接信号。请保持此浏览器和闪电打开，稍后点「重新检查」。" : label;
+    el.classList.toggle("ok", kind === "connected");
+    el.classList.toggle("ext-attention", kind === "older" || kind === "disabled" || kind === "enabled");
+    action.hidden = kind === "browserMissing";
+    action.dataset.extensionPageAction = kind === "connected" || kind === "enabled" ? "open" : "copy";
+    if (!action.disabled) renderExtensionPageAction(action, browser);
+  }
+}
+
+function refreshExt() {
   if (!invoke) return;
-  try {
-    const st = await invoke("extension_status");
-    const box = $("ext-state");
-    if (!box) return;
-    if (st.connected) {
-      box.textContent = `已连接：${st.browser || "浏览器"}`;
-      box.classList.add("ok");
-    } else if (st.lastSeen) {
-      // 扩展是被动上报的：它只在浏览器发起下载时才联系本程序，
-      // 所以「装好了但没用过」也会显示成未连接，把这件事写在状态里免得误判
-      box.textContent = `上次活动：${new Date(st.lastSeen).toLocaleString("zh-CN", { hour12: false })}`;
-      box.classList.remove("ok");
-    } else {
-      box.textContent = "未激活（用浏览器下载一次即生效）";
-      box.classList.remove("ok");
-    }
-  } catch (_) {}
+  if (!extensionStatusRequest) {
+    extensionStatusRequest = (async () => {
+      try {
+        const rows = await invoke("extension_browser_status");
+        renderExtensionStatus(Array.isArray(rows) ? rows : []);
+      } catch (_) {
+        renderExtensionStatus([]);
+      } finally {
+        extensionStatusRequest = null;
+      }
+    })();
+  }
+  return extensionStatusRequest;
+}
+
+async function refreshExtensionFolder() {
+  const el = $("ext-dir");
+  if (!invoke || !el) return;
   try {
     const dir = await invoke("extension_dir");
-    const el = $("ext-dir");
-    if (el) {
-      el.textContent = dir || "—";
-      el.title = dir || "";
-    }
-  } catch (_) {}
+    el.textContent = dir || "—";
+    el.title = dir || "";
+  } catch (_) {
+    el.textContent = "暂时无法读取";
+    el.title = "";
+  }
 }
 
 async function loadAutostart() {
@@ -8507,15 +12243,8 @@ if (!DIALOG && window.__TAURI__?.event?.listen) {
       refreshTasks();
     });
   });
-  window.__TAURI__.event.listen("wechat-share-detected", ({ payload }) => {
-    const url = String(payload || "");
-    if (WECHAT_SHARE.test(url)) wechatGuide(url);
-  });
-  window.__TAURI__.event.listen("clipboard-link", (ev) => {
-    const link = String(ev.payload || "");
-    if (link && document.hasFocus()) {
-      toast("剪贴板里有下载链接", { action: { label: "新建下载", run: () => openNewSheet(link) } });
-    }
+  window.__TAURI__.event.listen("wechat-login-required", ({ payload }) => {
+    if (wechatShareUrl(payload)) void wechatGuide(payload, true);
   });
 
   // 最大化时 Rust 会通知一声：圆角要切成方角，不然屏幕四角会漏出桌面
@@ -8560,6 +12289,18 @@ if (!DIALOG && window.__TAURI__?.event?.listen) {
     submitLink(payload.url, { confirm: true, mcpTarget: payload.target }).catch(error => toast(String(error)));
   });
 
+  window.__TAURI__.event.listen("subtitle-folder-drop", ({payload}) => {
+    if (!Array.isArray(payload) || !payload.length) return;
+    if (state.view === "local-subtitle") void importLocalSubtitleFolders(payload);
+    else toast("把文件夹拖到「生成字幕」页面即可批量生成字幕");
+  });
+
+  window.__TAURI__.event.listen("subtitle-media-drop", ({payload}) => {
+    if (!Array.isArray(payload)) return;
+    if (state.view === "local-subtitle") return importLocalSubtitleFiles(payload);
+    for (const path of payload) void submitLink(path);
+  });
+
   window.__TAURI__.event.listen("ext-add", (ev) => {
     const p = ev.payload || {};
     const url = String(p.url || "").trim();
@@ -8586,6 +12327,11 @@ if (!DIALOG && window.__TAURI__?.event?.listen) {
   });
 
   window.__TAURI__.event.listen("ext-grab", ({ payload }) => openGrab(payload?.links || [], payload || {}));
+  window.__TAURI__.event.listen("ext-quark-share", ({ payload }) => {
+    if (!payload?.url || !payload.selection) return;
+    pendingLinks.push({url:payload.url, opts:{browserSelection:payload.selection}});
+    if (!openDialogs.size && !pushOpening) void nextPending();
+  });
   window.__TAURI__.event.listen("browser-handoff-retry", ({ payload }) => {
     toast(payload ? "原下载无法继续，请回网页再点下载，下一次会由浏览器保存。"
       : "原下载无法继续，请暂时关闭扩展的接管下载，再回网页重新下载。");
@@ -8593,7 +12339,25 @@ if (!DIALOG && window.__TAURI__?.event?.listen) {
 
   // 更新进度由后端推过来：下载带百分比，安装不带
   window.__TAURI__.event.listen("update-progress", ({ payload }) => {
-    if (!payload || payload.version !== availableUpdate?.version) return;
+    if (!payload) return;
+    if (payload.phase === "checking") {
+      downloadingUpdate = true;
+      showUpdateState("正在确认最新版本…");
+      return;
+    }
+    if (payload.phase === "selected") {
+      availableUpdate = { version: payload.version, canInstall: true };
+      downloadingUpdate = true;
+      showUpdateState("正在准备 " + payload.version + "…");
+      return;
+    }
+    if (payload.phase === "unavailable") {
+      availableUpdate = null;
+      downloadingUpdate = false;
+      showUpdateState(payload.message);
+      return;
+    }
+    if (!downloadingUpdate || (!["retry", "failed"].includes(payload.phase) && payload.version !== availableUpdate?.version)) return;
     if (payload.phase === "retry" || payload.phase === "failed") {
       downloadingUpdate = false;
       showUpdateState(payload.message || "安装已关闭，可重试");
@@ -8626,7 +12390,36 @@ $("btn-engine-restart")?.addEventListener("click", async () => {
 $("pause-all").addEventListener("click", pauseAll);
 $("start-all").addEventListener("click", startAll);
 // 新建下载：弹居中弹窗贴链接（老做法焦点从顶栏跳到底部输入框，很怪）
-$("new-btn").addEventListener("click", openNewSheet);
+function openViewCreate() {
+  if (state.view === "local-subtitle") return pickLocalSubtitleVideo();
+  return openNewSheet();
+}
+$("new-btn").addEventListener("click", openViewCreate);
+async function openSubtitleServiceSettings() {
+  hideTip();
+  await switchView("settings");
+  const heading = $("subtitle-tools-heading");
+  heading?.scrollIntoView({block:"start"});
+  heading?.focus({preventScroll:true});
+}
+const subtitleBatchButton = document.createElement("button");
+subtitleBatchButton.id = "subtitle-batch-btn";
+subtitleBatchButton.type = "button";
+subtitleBatchButton.className = "ghost sm";
+subtitleBatchButton.hidden = true;
+subtitleBatchButton.textContent = "批量操作";
+subtitleBatchButton.dataset.tip = "处理所选任务";
+subtitleBatchButton.setAttribute("aria-haspopup", "menu");
+subtitleBatchButton.addEventListener("click", event => {
+  event.stopPropagation();
+  if (state.view === "local-subtitle") openLocalSubtitleActions(event.currentTarget, localSubtitleJobsForKeys(localSubtitleSelection));
+  else if (state.view === "done" && state.selIds.size > 1) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const id = [...state.selIds].find(key => state.tasks.some(task => task.id === key));
+    if (id) openCtx(rect.left, rect.bottom, id);
+  }
+});
+$("sel-count")?.after(subtitleBatchButton);
 // 关于信息在设置页底部：版本号、内核状态与端口、数据目录
 document.querySelector("[data-open-engine]")?.addEventListener("click", async () => {
   if (!state.engine?.data_dir) return;
@@ -8668,6 +12461,27 @@ document.addEventListener("keydown", (e) => {
     if (!$("confirm").hidden) closeConfirm();
     return;
   }
+  if (state.view === "local-subtitle") {
+    if (e.defaultPrevented || e.isComposing || DIALOG || ctxOpen() || localSubtitleRowDragging || localSubtitleBoxSelecting ||
+        e.target.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])") ||
+        document.querySelector(".modal-mask:not([hidden]), .player-mask:not([hidden])")) return;
+    if (isSelectAllShortcut(e)) {
+      if (selectAllVisibleLocalSubtitleRows()) e.preventDefault();
+    } else if (e.key === "Delete" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && localSubtitleSelection.size) {
+      e.preventDefault();
+      void removeLocalSubtitleSelection(new Set(localSubtitleSelection));
+    } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && e.target.matches?.(LOCAL_SUBTITLE_ROW_SELECTOR)) {
+      const rows = visibleLocalSubtitleRows();
+      const i = rows.indexOf(e.target);
+      const next = rows[i + (e.key === "ArrowDown" ? 1 : -1)];
+      e.preventDefault();
+      if (next) {
+        selectLocalSubtitleRow(next, {range:e.shiftKey,add:e.ctrlKey || e.metaKey,focus:true});
+        next.scrollIntoView({block:"nearest"});
+      }
+    }
+    return;
+  }
   if (isSelectAllShortcut(e) && !$("pane-downloads").hidden && !ctxOpen() &&
       !document.querySelector(".modal-mask:not([hidden]), .player-mask:not([hidden])")) {
     if (filesPanelId && filesList.length) {
@@ -8700,6 +12514,10 @@ document.addEventListener("keydown", (e) => {
 
 $("search").addEventListener("input", (e) => {
   if (state.view === "settings") return filterSettings(e.target.value);
+  if (state.view === "local-subtitle") {
+    localSubtitleQuery = e.target.value;
+    return renderLocalSubtitleTasks();
+  }
   state.query = e.target.value;
   renderTasks();
 });
@@ -8715,7 +12533,8 @@ $("search").addEventListener("input", (e) => {
   menu.hidden = true;
   menu.style.position = "fixed";
   document.body.appendChild(menu);
-  const key = () => (state.view === "settings" ? "sd.searchHistory.settings" : "sd.searchHistory");
+  const key = () => state.view === "settings" ? "sd.searchHistory.settings"
+    : state.view === "local-subtitle" ? "sd.searchHistory.localSubtitles" : "sd.searchHistory";
   const load = () => {
     try { return JSON.parse(localStorage.getItem(key()) || "[]"); } catch { return []; }
   };
@@ -9000,7 +12819,7 @@ document.addEventListener("keydown", (e) => {
   if (ctrlN) {
     // 输入框里 Ctrl+N 有时是「新窗口」语义，这里仍打开新建弹窗（本应用没有多窗口）
     e.preventDefault();
-    openNewSheet();
+    openViewCreate();
     return;
   }
   const inField = e.target.closest && e.target.closest("input, textarea, select, [contenteditable='true']");
@@ -9082,6 +12901,16 @@ winCur?.onResized?.(() => refreshMaxIcon());
 // ---------- 强调色 ----------
 const ACCENT_KEY = "sd.accent";
 
+function syncUpdateAccent() {
+  const root = document.documentElement;
+  const vars = Object.fromEntries(Object.entries({
+    h: "--accent-h", s: "--accent-s", onDark: "--on-dark", hex: "--accent-color",
+  }).map(([key, property]) => [key, root.style.getPropertyValue(property)]));
+  window.__TAURI__?.event?.emitTo("done", "sd-update-accent", { name: root.dataset.accent, vars }).catch(() => {});
+}
+
+if (!DIALOG) window.__TAURI__?.event?.listen("sd-update-accent-request", syncUpdateAccent);
+
 /// #rrggbb → 色相/饱和度（亮度由主题决定，不用存）
 /// 根据强调色亮度决定使用白字还是近黑字。
 function needsDarkText(h, s, l) {
@@ -9141,6 +12970,7 @@ function applyAccent(name, hex) {
     const on = name === "custom" ? b.classList.contains("acc-custom") : b.dataset.accent === name;
     b.classList.toggle("on", on);
   });
+  if (!DIALOG) syncUpdateAccent();
 }
 
 // ---------- 自定义取色面板（左边 饱和度/亮度 方块，右边 竖直色相条） ----------
@@ -9645,15 +13475,16 @@ function cloudLoginLabel(source,origin){
   if(cloudAccountState(source,origin).ready)return "";
   return cloudLoginStatus.get(cloudLoginKey(source.id,origin)) || "";
 }
-async function startCloudLogin(provider,origin=""){
+async function startCloudLogin(provider,origin="",method,changeAccount=false){
   if(!invoke || provider.canLink!==true)return toast(provider.linkMessage || "此网盘暂不支持关联");
   const key=cloudLoginKey(provider.id,origin);
   if(cloudLoginRequests.has(key))return cloudLoginRequests.get(key);
-  cloudLoginStatus.set(key,"正在打开网页…");
-  toast(`正在打开${provider.name}网页…`);
+  const preparing = method === "browser" ? "正在准备浏览器关联…" : method === "client" ? "正在打开客户端登录窗口…" : "正在打开网页…";
+  cloudLoginStatus.set(key,preparing);
+  toast(preparing);
   const pending=Promise.resolve().then(async()=>{
     try{
-      const result=await invoke("cloud_account_link",{provider:provider.id,origin});
+      const result=await invoke("cloud_account_link",{provider:provider.id,origin,method,changeAccount});
       if(["error","cancelled"].includes(result?.state))throw new Error(result.message || "关联未完成，请重试");
       cloudLoginStatus.set(key,result?.state==="ready"?"":"等待网页确认");
       if(result?.state==="ready")await onCloudAccountLinked({provider:provider.id,target:cloudTarget(origin)==="NAS"?"nas":"local"});
@@ -9827,12 +13658,19 @@ function renderCloudSettings(profile,loading=false,onlyProvider=null){
     detail.appendChild(use);
     const actions=document.createElement("div");actions.className="set-actions";
     const loginKey=cloudLoginKey(provider.id,origin),loginBusy=cloudLoginRequests.has(loginKey);
-    const action=cloudButton(account.ready?"打开网盘":source.accountState==="unknown"?"刷新状态":loginBusy?"打开中…":cloudLoginLabel(source,origin)==="等待网页确认"?"继续关联":source.accountState==="expired"?"重新关联":"关联",async()=>{
+    const choosesMethod = origin === "" && ["quark", "ali"].includes(provider.id);
+    const action=cloudButton(account.ready?"打开网盘":source.accountState==="unknown"?"刷新状态":loginBusy?"打开中…":cloudLoginLabel(source,origin)==="等待网页确认"?"继续关联":source.accountState==="expired"?"重新关联":"关联",async(event)=>{
       if(account.ready)await openCloudHome(provider);
       else if(source.accountState==="unknown")await refreshCloudSettings(true);
+      else if(choosesMethod)chooseCloudAssociation(event.currentTarget,method=>startCloudLogin(provider,origin,method));
       else await startCloudLogin(provider,origin);
     });
     action.disabled=loading || loginBusy || source.accountState==="disconnected" || (!account.ready && source.accountState!=="unknown" && provider.canLink!==true);actions.appendChild(action);
+    if(choosesMethod && account.ready){
+      const change=cloudButton("切换账号",event=>chooseCloudAssociation(event.currentTarget,method=>startCloudLogin(provider,origin,method,true)));
+      change.disabled=loading || loginBusy;
+      actions.appendChild(change);
+    }
     if(provider.id==="pikpak" && target==="本机"){const tasks=cloudButton("任务",()=>loadPikpakTasks());tasks.disabled=loading || !account.ready;actions.appendChild(tasks);}
     if(cloudHasAccount(source)){
       const signingOut=cloudLogoutRequests.has(loginKey);
@@ -9972,9 +13810,7 @@ async function loadRpcInfo() {
   const el = $("rpc-token");
   if (el) el.textContent = rpcInfo?.token || "引擎启动后显示";
   const path = $("rpc-path");
-  // 只显示地址本身：具体是 Aria2 RPC 这层意思放在标题旁的小 i 里讲，
-  // 满屏 "Aria2 RPC：127.0.0.1:6800/jsonrpc" 对不熟这套的人等于没解释
-  if (path && rpcInfo) path.textContent = `${rpcInfo.host}:${rpcInfo.port}`;
+  if (path && rpcInfo) path.textContent = `本机：${rpcInfo.host}:${rpcInfo.port}`;
 }
 
 // 复制成一行行好对的文本，用户照着往 LinkSwift 里填就行
@@ -10045,7 +13881,9 @@ async function checkUpdate(silent = false) {
   checkingUpdate = true;
   if (!silent) showUpdateState();
   try {
-    availableUpdate = await invoke("update_check", { force: !silent });
+    const update = await invoke("update_check", { force: !silent });
+    if (downloadingUpdate) return;
+    availableUpdate = update;
     if (!silent) toast(availableUpdate ? availableUpdate.message || "发现新版本 " + availableUpdate.version : "已是最新版本");
   } catch (error) {
     if (!silent) toast("检查更新失败：" + error);
@@ -10058,7 +13896,7 @@ async function checkUpdate(silent = false) {
 updateButton?.addEventListener("click", async () => {
   if (!availableUpdate?.canInstall) return checkUpdate(false);
   downloadingUpdate = true;
-  showUpdateState("正在下载安装包…");
+  showUpdateState("正在确认最新版本…");
   try { await invoke("update_install", { version: availableUpdate.version }); }
   catch (error) {
     downloadingUpdate = false;
@@ -10066,6 +13904,64 @@ updateButton?.addEventListener("click", async () => {
     toast("更新失败：" + error);
   }
 });
+
+function buildReleaseNotesContent(releases) {
+  const content = document.createElement("div");
+  content.className = "upgrade-releases";
+  for (const release of releases) {
+    const heading = document.createElement("h4");
+    heading.textContent = release.version;
+    const items = document.createElement("ul");
+    for (const point of release.points) {
+      const item = document.createElement("li");
+      item.textContent = point;
+      items.append(item);
+    }
+    content.append(heading, items);
+  }
+  return content;
+}
+
+const updateHistoryButton = $("btn-update-history");
+updateHistoryButton?.addEventListener("click", async () => {
+  if (!invoke || DIALOG || updateHistoryButton.disabled) return;
+  updateHistoryButton.disabled = true;
+  try {
+    const releases = await invoke("update_history");
+    if (DIALOG) return;
+    await askChoice({
+      title: "更新记录",
+      scrollContent: buildReleaseNotesContent(releases),
+      buttons: [{ label: "关闭", value: true, primary: true }],
+    });
+  } catch (_) {
+    toast("暂时无法读取更新记录");
+  } finally {
+    updateHistoryButton.disabled = false;
+  }
+});
+
+let checkedUpgradeNotes = false;
+async function showUpgradeNotes() {
+  if (!invoke || DIALOG || checkedUpgradeNotes || document.hidden || !document.hasFocus()) return;
+  checkedUpgradeNotes = true;
+  try {
+    const notice = await invoke("update_notes");
+    if (!notice) return;
+    if (document.hidden || !document.hasFocus()) {
+      checkedUpgradeNotes = false;
+      return;
+    }
+    await askChoice({
+      title: `已更新到 ${notice.version}`,
+      scrollContent: buildReleaseNotesContent(notice.releases),
+      buttons: [{ label: "知道了", value: true, primary: true }],
+    });
+    await invoke("update_notes_seen");
+  } catch (error) {
+    console.warn("无法显示更新说明", error);
+  }
+}
 
 // 启动后先探一次内核状态（可能上次退出了但进程还在），再开轮询
 refreshEngine();
@@ -10095,31 +13991,85 @@ setInterval(() => {
   renderSpeed();
 }, 500);
 
-async function openBrowserExtensions(browser) {
-  try {
-    if (await invoke("open_browser_extensions", { browser })) return;
-    const page = browser === "edge" ? "edge://extensions/" : "chrome://extensions/";
-    const copied = await copyText(page);
-    toast(copied ? `未检测到可用扩展，已复制地址，请在 ${browser === "edge" ? "Edge" : "Chrome"} 地址栏粘贴打开` : `未检测到可用扩展，请手动打开 ${page}`);
-  } catch (e) { toast(String(e)); }
+let openingExtensionPage = false;
+
+async function copyBrowserExtensionAddress(browser, fromFailedOpen = false) {
+  const edge = browser === "edge";
+  const page = edge ? "edge://extensions/" : "chrome://extensions/";
+  const name = edge ? "Edge" : "Chrome";
+  const copied = await copyText(page);
+  const prefix = fromFailedOpen ? "未能确认扩展页已打开。" : "";
+  toast(prefix + (copied
+    ? "地址已复制，粘贴到 " + name + " 地址栏并按 Enter。"
+    : "请在 " + name + " 地址栏输入 " + page));
 }
+
+async function openBrowserExtensions(browser) {
+  const button = $("btn-ext-" + browser);
+  if (!invoke || !button || button.hidden || openingExtensionPage) return;
+  if (button.dataset.extensionPageAction !== "open") {
+    await copyBrowserExtensionAddress(browser);
+    return;
+  }
+  const buttons = ["chrome", "edge"];
+  openingExtensionPage = true;
+  for (const key of buttons) {
+    const action = $("btn-ext-" + key);
+    if (action) action.disabled = true;
+  }
+  button.textContent = "正在打开…";
+  try {
+    const opened = await invoke("open_browser_extensions", { browser }).catch(() => false);
+    if (opened !== true) await copyBrowserExtensionAddress(browser, true);
+  } finally {
+    for (const key of buttons) {
+      const action = $("btn-ext-" + key);
+      if (action) {
+        action.disabled = false;
+        renderExtensionPageAction(action, key);
+      }
+    }
+    openingExtensionPage = false;
+  }
+}
+
 $("btn-ext-chrome")?.addEventListener("click", () => openBrowserExtensions("chrome"));
 $("btn-ext-edge")?.addEventListener("click", () => openBrowserExtensions("edge"));
-$("btn-ext-folder")?.addEventListener("click", () => {
-  invoke?.("extension_reveal")
-    .then(async (dir) => {
-      const el = $("ext-dir");
-      if (el && dir) { el.textContent = dir; el.title = dir; }
-      // 拖文件夹到扩展页并不可靠（Edge 基本没反应），真正的装法是「加载解压缩的扩展」。
-      // 顺手把路径放剪贴板，选目录的对话框里直接粘贴就能进去
-      const ok = dir ? await copyText(dir) : false;
-      toast(
-        ok
-          ? "路径已复制：在扩展页点「加载解压缩的扩展」，粘到地址栏回车即可"
-          : "在扩展页点「加载解压缩的扩展」，选中打开的 BrowserExtension 文件夹"
-      );
-    })
-    .catch((e) => toast(String(e)));
+async function copyExtensionPath() {
+  try {
+    const dir = await invoke("extension_dir");
+    const ok = !!dir && await copyText(dir);
+    toast(ok ? "路径已复制。在浏览器的文件夹选择窗口，粘贴到地址栏后回车。" : "未能复制路径，可从「扩展文件夹」一栏查看。");
+  } catch (_) { toast("未能读取扩展文件夹路径，请检查安装或解压是否完整。"); }
+}
+
+$("btn-ext-folder")?.addEventListener("click", async () => {
+  const button = $("btn-ext-folder");
+  if (!invoke || button.disabled) return;
+  button.disabled = true;
+  const label = button.textContent;
+  button.textContent = "正在定位…";
+  try {
+    await invoke("extension_reveal");
+  } catch (_) {
+    toast("没能在资源管理器中选中扩展文件夹。可复制路径，在浏览器里直接选择。", {
+      action: { label: "复制路径", run: copyExtensionPath },
+    });
+  } finally {
+    button.textContent = label;
+    button.disabled = false;
+  }
+});
+$("btn-ext-copy")?.addEventListener("click", copyExtensionPath);
+$("btn-ext-refresh")?.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = "正在检查…";
+  try { await refreshExt(); }
+  finally {
+    button.textContent = "重新检查";
+    button.disabled = false;
+  }
 });
 // 导入站点的 cookies.txt：选文件 → 按域名拆开存好 → 之后对应站的任务自动带上
 $("btn-import-cookie")?.addEventListener("click", async () => {
@@ -10224,11 +14174,10 @@ else {
 loadSettings();
 loadAutostart();
 loadTrash();
-refreshExt();
 // 启动时静默查一次更新，有新版只 toast 提一声
 if (invoke) {
   setTimeout(() => checkUpdate(true), 8000);
-  setInterval(() => checkUpdate(true), 5 * 60 * 1000);
+  setInterval(() => checkUpdate(true), 6 * 60 * 60 * 1000);
 }
 loadRpcInfo();
 // 按 state.view 切一次面板：只 renderAll() 的话，改动初始视图时界面不会跟着变
@@ -10238,6 +14187,10 @@ showTaskSnapshot();
 // 首帧画完后回报一次，后端写进 startup.log（只用来量启动耗时）
 requestAnimationFrame(() => {
   invoke?.("ui_ready", { uiMs: Math.round(performance.now()) }).catch(() => {});
+  if (!DIALOG) {
+    window.addEventListener("focus", showUpgradeNotes);
+    void showUpgradeNotes().then(initPortableTools);
+  }
 });
 }
 

@@ -9,21 +9,26 @@ const accountLinkKey = tabId => "cloudAccountLink:"+tabId;
 const accountLinkTicket = value => typeof value==="string" && /^[a-f0-9]{32}$/.test(value);
 
 function accountLinkPageTicket(value) {
-  try { const page=new URL(value);return accountLinkTicket(page.searchParams.get("shandian-account-link")) ? page.searchParams.get("shandian-account-link") : ""; }
+  try {
+    const page = new URL(value);
+    const ticket = page.searchParams.get("shandian-account-link");
+    if (accountLinkTicket(ticket)) return ticket;
+    if (cloudAccountLinkSite(page.href)?.id !== "ali" || page.pathname !== "/sign/in") return "";
+    const back = new URL(page.searchParams.get("back"), page.origin);
+    if (back.origin !== page.origin || back.pathname !== "/drive/file/all") return "";
+    const loginTicket = back.searchParams.get("shandian-account-link");
+    return accountLinkTicket(loginTicket) ? loginTicket : "";
+  }
   catch { return ""; }
 }
 function accountLinkPublicContext(context, site) {
-  if(!context?.ok || context.provider!==site.id || !["local","nas"].includes(context.target))return null;
+  if(!context?.ok || context.provider!==site.id || context.target!=="local")return null;
   const login=cloudAccountLinkSite(context.loginUrl);
   if(!login || login.id!==site.id)return null;
-  let official=null;
-  if(context.official){
-    const url=new URL(context.loginUrl);
-    if(site.id!=="pikpak" || context.target!=="nas" || context.transferSession!==false || url.origin!=="https://mypikpak.com" || url.pathname!=="/drive/activate" || !/^[a-z0-9_-]{1,64}$/i.test(context.official.code || "") || !Number.isSafeInteger(context.official.expiresAt))return null;
-    official={code:context.official.code,expiresAt:context.official.expiresAt};
-  }else if(context.transferSession!==site.transferSession)return null;
-  const resumeToken=!official && context.transferSession===false && accountLinkTicket(context.resumeToken) ? context.resumeToken : null;
-  return {ok:true,provider:site.id,name:site.name,target:context.target,targetLabel:context.target==="local"?"本机":String(context.targetLabel || "NAS").slice(0,100),transferSession:context.transferSession,completed:context.state==="ready" || context.completed===true,...(official?{official}:{}),...(resumeToken?{resumeToken}:{})};
+  if(context.transferSession!==site.transferSession)return null;
+  const resumeToken= context.transferSession===false && accountLinkTicket(context.resumeToken) ? context.resumeToken : null;
+  if(context.aliResume && (site.id!=="ali" || context.target!=="local" || context.manual || resumeToken))return null;
+  return {ok:true,provider:site.id,name:site.name,target:context.target,targetLabel:"本机",transferSession:context.transferSession,manual:context.manual===true,completed:context.state==="ready" || context.completed===true,...(context.aliResume===true?{aliResume:true}:{}),...(resumeToken?{resumeToken}:{})};
 }
 async function accountLinkBlocksLegacyPikPak(tab) {
   if(!tab?.id || cloudAccountLinkSite(tab.url)?.id!=="pikpak")return false;
@@ -63,7 +68,6 @@ async function accountLinkContextFor(tab,fresh=false,retry=false) {
   }
   const context=await accountLinkNativeContext(ticket,site,fresh,retry);
   if(context.provider!==site.id)throw new Error("请在对应网盘页面完成关联。");
-  if(context.official && new URL(tab.url).pathname!=="/drive/activate")return null;
   return {...context,ticket,autoLink:!popupOverride && (!!pageTicket || stored?.autoLink===true)};
 }
 
@@ -93,6 +97,22 @@ function accountLinkReadBrowserToken(kind,expectedOrigin) {
   token=token.trim().replace(/^Bearer\s+/i,"");
   if(!token || token.length>16384 || /[\s\x00-\x1f\x7f]/.test(token) || ["null","undefined"].includes(token))return null;
   return {AccessToken:token};
+}
+function accountLinkReadAli(expectedOrigin, target) {
+  if (location.origin !== expectedOrigin || !["https://www.alipan.com", "https://www.aliyundrive.com"].includes(expectedOrigin)) return null;
+  try {
+    const session = JSON.parse(localStorage.getItem("token") || "null");
+    const access = session?.access_token;
+    if (typeof access !== "string" || !access || access.length > 8192 || /\s/.test(access)) return null;
+    const rawExpiry = session.expire_time;
+    const expires = typeof rawExpiry === "number" ? rawExpiry * (rawExpiry < 1e12 ? 1000 : 1) : Date.parse(rawExpiry || "");
+    if (Number.isFinite(expires) && expires <= Date.now()) return null;
+    // The browser keeps its refresh token. Only the short-lived grant is handed off.
+    const expiry = Number.isFinite(expires)
+      ? String(Math.floor(expires / 1000))
+      : "";
+    return {access_token:access, ...(expiry ? {expires_at:expiry} : {})};
+  } catch { return null; }
 }
 function accountLinkClearPikPak(expectedOrigin,key,access,refresh) {
   if(location.origin!==expectedOrigin || location.protocol!=="https:")return false;
@@ -159,30 +179,35 @@ function accountLinkClearGuangya(expectedOrigin,key,access,refresh) {
   if(location.origin!==expectedOrigin || location.protocol!=="https:" || !String(key).startsWith("credentials_aMe-8VSlkrbQXpUR"))return false;
   try{const current=JSON.parse(localStorage.getItem(key)||"null");if(current?.access_token!==access || current?.refresh_token!==refresh)return false;localStorage.removeItem(key);return true;}catch{return false;}
 }
-async function accountLinkRun(tab,context) {
+async function accountLinkRun(tab,context,confirmed=false) {
   const site=cloudAccountLinkSite(tab.url),origin=new URL(tab.url).origin;
   let fields=null,sourceSession=null;
   try {
     if(!site || site.id!==context.provider)return {ok:false,error:"请在对应网盘页面完成关联。"};
-    if(context.official){
-      if(!context.autoLink)return {ok:false,error:"请回到闪电打开的 PikPak 官方授权页。"};
-      fields={};
-    } else if(site.id==="pikpak") {
+    if(site.id==="pikpak") {
       const [result]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:"MAIN",func:accountLinkReadPikPak,args:[origin]});
       fields=result?.result || null;
     } else if(site.id==="guangya") {
-      const [result]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:"MAIN",func:nasGuangyaSession,args:[origin]});
+      const [result]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:"MAIN",func:readGuangyaBrowserSession,args:[origin]});
       sourceSession=result?.result || null;fields=sourceSession?.fields || null;
     } else if(site.id==="pan123") {
       const [result]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:"MAIN",func:accountLinkReadBrowserToken,args:[site.id,origin]});fields=result?.result || null;
+    } else if(site.id==="ali") {
+      const [result] = await chrome.scripting.executeScript({
+        target:{tabId:tab.id},world:"MAIN",func:accountLinkReadAli,args:[origin,context.target]
+      });
+      fields = result?.result || null;
     } else fields=await accountLinkReadCookies(tab,site);
-    if(!fields)return {ok:false,needsLogin:true,error:`请先在当前网页登录${site.name}，再点击关联。`};
+    if(!fields)return {ok:false,needsLogin:true,error:context.aliResume?"请在网页登录原任务的阿里云盘账号。":`请先在当前网页登录${site.name}，再点击关联。`};
     const latest=await chrome.tabs.get(tab.id);
     if(new URL(latest.url).origin!==origin || cloudAccountLinkSite(latest.url)?.id!==site.id)return {ok:false,error:"页面已切换，请在原网盘页面重新关联。"};
-    const options={method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ticket:context.ticket,provider:site.id,fields})};
+    const options={method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ticket:context.ticket,provider:site.id,fields,confirmed})};
     if(typeof AbortSignal!=="undefined" && typeof AbortSignal.timeout==="function")options.signal=AbortSignal.timeout(65000);
     const response=await fetch(ACCOUNT_LINK_NATIVE+"link",options),result=await response.json();
-    if(context.official && response.ok && result?.ok && result.provider===site.id && result.target===context.target && result.state==="pending")return {ok:false,officialPending:true};
+    if(context.aliResume && result?.provider==="ali" && result.target==="local" && result.state==="pending") {
+      if(result.retryReason==="account")return {ok:false,accountMismatch:true};
+      if(result.retryReason==="login")return {ok:false,needsLogin:true};
+    }
     if(!response.ok || !result?.ok || result.provider!==site.id || result.target!==context.target || (result.state && result.state!=="ready"))return {ok:false,error:accountLinkError(result?.error || result?.message,fields)};
     let sourceCleared=false;
     if(site.id==="pikpak" && context.transferSession) {
@@ -195,10 +220,12 @@ async function accountLinkRun(tab,context) {
     return {ok:true,provider:site.id,target:context.target,state:"ready",sourceCleared,message:context.transferSession&&!sourceCleared?`已关联到${context.targetLabel}；当前网页登录状态已变化，未清除网页端登录。`:`已关联到${context.targetLabel}，可以关闭此页。`};
   } catch {return {ok:false,error:"关联未完成，请确认软件已打开，再检查当前网页登录状态。"}}
 }
-async function accountLinkSubmit(tab,retry=false) {
+async function accountLinkSubmit(tab,retry=false,confirmed=false) {
   let context;
   try{context=await accountLinkContextFor(tab,retry,retry)}catch{return {ok:false,requestExpired:true,error:"关联请求已失效，请回闪电重新发起关联。"}}
   if(!context)return {ok:false,error:"请先从软件的云盘配置发起关联。"};
+  if(context.aliResume && !context.autoLink)return {ok:false,error:"请回到闪电打开的阿里云盘网页。"};
+  if(context.manual && !confirmed && !context.completed)return {ok:false,error:"请在网页上点击关联，确认使用这个账号。"};
   if(context.completed){
     if(context.autoLink)await accountLinkContinueInTab(tab,context);
     return {ok:true,provider:context.provider,target:context.target,state:"ready",alreadyLinked:true,message:"此次关联已完成，请回软件查看账号状态。"};
@@ -210,8 +237,8 @@ async function accountLinkSubmit(tab,retry=false) {
   const promise=(async()=>{
     try {
       const fresh=retry ? context : await accountLinkContextFor(tab,true);
-      if(!fresh || fresh.ticket!==context.ticket || fresh.provider!==context.provider || fresh.target!==context.target || fresh.targetLabel!==context.targetLabel)return {ok:false,error:"关联目标已变化，请从软件重新发起。"};
-      return await accountLinkRun(tab,fresh);
+      if(!fresh || fresh.ticket!==context.ticket || fresh.provider!==context.provider || fresh.target!==context.target || fresh.targetLabel!==context.targetLabel || fresh.aliResume!==context.aliResume || (fresh.aliResume && !fresh.autoLink))return {ok:false,error:"关联目标已变化，请从软件重新发起。"};
+      return await accountLinkRun(tab,fresh,confirmed);
     } catch {return {ok:false,error:"关联请求已失效，请回闪电重新发起关联。"}}
   })();
   ACCOUNT_LINK_FLIGHTS.set(context.ticket,{tabId:tab.id,promise});
@@ -261,7 +288,6 @@ function accountLinkCanCloseAt(current,submitted,context) {
   // Some providers remove the query and replace the site route once logged in.
   // Keep tabs that have navigated to a file, a shared link, or another folder.
   if(url.origin!==previous.origin)return false;
-  if(context.official)return url.pathname==="/drive/activate" && [...url.searchParams.keys()].every(key=>["client_id","scope","shandian-account-link"].includes(key));
   if(current===submitted && ticket===context.ticket)return true;
   if(context.provider==="pikpak" && url.pathname==="/drive/login"){
     return !url.hash && [null,"/all","/drive/all"].includes(url.searchParams.get("redirect")) && [...url.searchParams.keys()].every(key=>["redirect","shandian-account-link"].includes(key));
@@ -278,11 +304,12 @@ function accountLinkCanCloseAt(current,submitted,context) {
 async function accountLinkPopupContext(tab) {
   const site=cloudAccountLinkSite(tab?.url);
   if(!site || !tab?.id)return {ok:false,inactive:true};
-  try{const attached=await accountLinkContextFor(tab);if(attached)return attached;}catch{}
+  let attached=null;
+  try{attached=await accountLinkContextFor(tab);if(attached && !attached.completed)return attached;}catch{}
   const response=await fetch(ACCOUNT_LINK_NATIVE+"popup-context",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({provider:site.id})});
   if(response.status===404 && site.id==="pikpak")return {ok:true,legacy:true,provider:site.id,name:site.name,target:"local",targetLabel:"本机",transferSession:true};
   const value=await response.json();
-  if(response.ok && value?.ok && value.inactive)return {ok:true,inactive:true,provider:site.id,name:site.name,target:"local",targetLabel:"本机",transferSession:site.transferSession};
+  if(response.ok && value?.ok && value.inactive)return attached || (site.shareOnly?{ok:false,inactive:true}:{ok:true,inactive:true,provider:site.id,name:site.name,target:"local",targetLabel:"本机",transferSession:site.transferSession});
   const context=accountLinkPublicContext(value,site);
   if(!response.ok || !context || !accountLinkTicket(value.ticket))throw new Error(value?.error || "请先打开闪电全能下载，再点关联");
   await chrome.storage.session.set({[accountLinkKey(tab.id)]:{ticket:value.ticket,provider:site.id,popupOverride:true,urlTicket:accountLinkPageTicket(tab.url)}});
@@ -298,14 +325,14 @@ async function accountLinkPopupSubmit(tab,expectedTarget) {
     return {ok:accepted===true,state:accepted?"ready":"error",provider:"pikpak",target:"local",message:accepted?"已关联到本机，可以关闭此窗口。":"",error:accepted?"":"请先在PikPak网页完成登录，再重试关联。"};
   }
   if(context.inactive){
-    if(expectedTarget!=="local")return {ok:false,error:"NAS关联请求已失效，请从软件重新发起"};
+    if(expectedTarget!=="local")return {ok:false,error:"关联请求已失效，请从软件重新发起"};
     const response=await fetch(ACCOUNT_LINK_NATIVE+"begin-local",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({provider:context.provider})});
     const value=await response.json(),site=cloudAccountLinkSite(tab.url),fresh=accountLinkPublicContext(value,site);
     if(!response.ok || !fresh || fresh.target!==expectedTarget || !accountLinkTicket(value.ticket))return {ok:false,error:value?.error || "关联入口未就绪，请重试"};
     await chrome.storage.session.set({[accountLinkKey(tab.id)]:{ticket:value.ticket,provider:site.id,popupOverride:true,urlTicket:accountLinkPageTicket(tab.url)}});
     ACCOUNT_LINK_CONTEXTS.set(value.ticket,{provider:site.id,time:Date.now(),context:fresh});
   }
-  return accountLinkSubmit(tab);
+  return accountLinkSubmit(tab,false,true);
 }
 chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   if(!["cloudAccountLinkContext","cloudAccountLinkSubmit","cloudAccountLinkClose"].includes(message?.type))return;
@@ -323,7 +350,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
       if(context?.autoLink && context.completed)await accountLinkContinueInTab(tab,context);
       return {ok:context?.completed===true};
     }
-    return message.type==="cloudAccountLinkContext"?accountLinkContextFor(tab):accountLinkSubmit(tab,message.retry===true);
+    return message.type==="cloudAccountLinkContext"?accountLinkContextFor(tab):accountLinkSubmit(tab,message.retry===true,message.confirmed===true);
   })();
   task.then(value=>reply(value || {ok:false,inactive:true}),()=>reply({ok:false,error:"关联未完成，请确认软件已打开，再重试"}));return true;
 });

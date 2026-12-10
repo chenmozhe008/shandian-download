@@ -31,7 +31,7 @@ fn schema(properties: Value, required: &[&str]) -> Value {
 
 fn tools() -> Value {
     let target = json!({"type":"string", "enum":targets(), "default":"local",
-        "description":"下载位置。local 是本机。"});
+        "description":"下载位置。公开版仅支持本机。"});
     let task = schema(
         json!({
             "id":{"type":"string","description":"list_downloads 返回的完整任务 ID。"},

@@ -118,15 +118,28 @@ pub async fn prepare(api: &Api, id: &str) -> Result<(String, Vec<Value>), String
     let kind = kind(task).ok_or("此网盘暂不支持自动取链")?;
     let stats = api.stats(id).await.map_err(|e|e.to_string())?;
     counts(task, &stats)?;
+    let provider_id = |entry: &mut Value, url: &str| {
+        if kind == "阿里云盘" {
+            if let Some(id) = crate::alipan_share::signed_file_id(url) {
+                entry["providerId"] = Value::String(id);
+            }
+        }
+    };
     if !task.url().starts_with("shandian-multi:") {
-        return Ok((kind, vec![serde_json::json!({"name":single_name(task)?,"size":task.total()})]));
+        let mut entry = serde_json::json!({"name":single_name(task)?,"size":task.total()});
+        provider_id(&mut entry, &task.url());
+        return Ok((kind, vec![entry]));
     }
     let old = task.meta.as_ref().and_then(|m|m.req.as_ref()).and_then(|r|r.extra["files"].as_array()).ok_or("缺少原文件信息")?;
     let selected = task.meta.as_ref().and_then(|m|m.opts.as_ref()).map(|o|o.select_files.as_slice()).unwrap_or_default();
     let files: Vec<Value> = old.iter().enumerate()
         .filter(|(i,_)|selected.is_empty()||selected.contains(i))
         .filter(|(i,_)|stats["files"][*i]["status"].as_str()!=Some("done"))
-        .map(|(i,f)|serde_json::json!({"name":f["name"],"size":stats["files"][i]["size"]})).collect();
+        .map(|(i,f)| {
+            let mut entry = serde_json::json!({"name":f["name"],"size":stats["files"][i]["size"]});
+            provider_id(&mut entry, f["url"].as_str().unwrap_or_default());
+            entry
+        }).collect();
     if files.is_empty() { return Err("没有需要更新地址的文件".into()); }
     Ok((kind,files))
 }

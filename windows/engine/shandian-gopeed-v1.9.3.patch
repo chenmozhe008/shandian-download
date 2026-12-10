@@ -3430,3 +3430,487 @@ diff --git a/internal/protocol/http/fetcher.go b/internal/protocol/http/fetcher.
  		if n > 0 {
  			finished := false
  			var writeOffset int64
+diff --git a/pkg/download/downloader.go b/pkg/download/downloader.go
+--- a/pkg/download/downloader.go
++++ b/pkg/download/downloader.go
+@@ -514,6 +514,14 @@
+ // For HTTP protocol, it can modify Request info.
+ // For BT protocol, it can modify SelectFiles.
+ func (d *Downloader) Patch(id string, req *base.Request, opts *base.Options) error {
++	if opts != nil {
++		if extra, ok := opts.Extra.(map[string]any); ok {
++			if route, ok := extra["shandianRunningRoute"].(map[string]any); ok {
++				return d.shandianSwitchRunningHTTP(id, route)
++			}
++		}
++	}
++
+ 	task := d.GetTask(id)
+ 	if task == nil {
+ 		return ErrTaskNotFound
+diff --git a/internal/protocol/http/fetcher.go b/internal/protocol/http/fetcher.go
+--- a/internal/protocol/http/fetcher.go
++++ b/internal/protocol/http/fetcher.go
+@@ -1735,6 +1735,12 @@
+ 	return false
+ }
+ 
++// ShandianRunningRouteReady reports whether Start has initialized the active run.
++func (f *Fetcher) ShandianRunningRouteReady() bool {
++	state := f.getState()
++	return state == stateSlowStart || state == stateSteady
++}
++
+ // Patch modifies the HTTP request information.
+ func (f *Fetcher) Patch(req *base.Request, opts *base.Options) error {
+ 	// Patch request info
+diff --git a/pkg/download/shandian_running_route.go b/pkg/download/shandian_running_route.go
+new file mode 100644
+--- /dev/null
++++ b/pkg/download/shandian_running_route.go
+@@ -0,0 +1,80 @@
++package download
++
++import (
++	"errors"
++	"net/url"
++
++	"github.com/GopeedLab/gopeed/pkg/base"
++)
++
++func (d *Downloader) shandianSwitchRunningHTTP(id string, route map[string]any) error {
++	expected, _ := route["expected"].(string)
++	next, _ := route["url"].(string)
++	size, _ := route["size"].(float64)
++	parsed, err := url.Parse(next)
++	if expected == "" || next == expected || size <= 0 || err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
++		return errors.New("invalid running download route")
++	}
++
++	// Hold the task's scheduler slot and synchronize with manual pause and deletion.
++	d.lock.Lock()
++	defer d.lock.Unlock()
++	var task *Task
++	for _, item := range d.tasks {
++		if item.ID == id {
++			task = item
++			break
++		}
++	}
++	if task == nil {
++		return ErrTaskNotFound
++	}
++	if !task.lock.TryLock() {
++		return errors.New("task operation in progress")
++	}
++	defer task.lock.Unlock()
++	if !task.statusLock.TryLock() {
++		return errors.New("task state changing")
++	}
++	defer task.statusLock.Unlock()
++
++	if task.Status != base.DownloadStatusRunning || task.fetcher == nil || task.Meta == nil ||
++		task.Meta.Req == nil || task.Meta.Req.URL != expected || task.Meta.Res == nil ||
++		!task.Meta.Res.Range || len(task.Meta.Res.Files) != 1 || float64(task.Meta.Res.Size) != size {
++		return errors.New("task can no longer switch routes")
++	}
++	fetcher := task.fetcher
++	running, ok := fetcher.(interface{ ShandianRunningRouteReady() bool })
++	if !ok || !running.ShandianRunningRouteReady() {
++		return errors.New("HTTP worker is not actively downloading")
++	}
++	if err := fetcher.Pause(); err != nil {
++		return err
++	}
++	// A completion may have reached the fetcher while its last requests were draining.
++	if task.Status != base.DownloadStatusRunning || fetcher.Progress().TotalDownloaded() >= task.Meta.Res.Size {
++		return errors.New("task is no longer downloading")
++	}
++	switchTo := func(address string) error {
++		if err := fetcher.Patch(&base.Request{URL: address}, nil); err != nil {
++			return err
++		}
++		task.Meta = fetcher.Meta()
++		return d.saveTask(task)
++	}
++	if err := switchTo(next); err != nil {
++		_ = switchTo(expected)
++		if restartErr := fetcher.Start(); restartErr != nil {
++			go d.doOnError(task, restartErr)
++		}
++		return err
++	}
++	if err := fetcher.Start(); err != nil {
++		_ = switchTo(expected)
++		if restartErr := fetcher.Start(); restartErr != nil {
++			go d.doOnError(task, restartErr)
++		}
++		return err
++	}
++	return nil
++}
+diff --git a/pkg/download/shandian_running_route_test.go b/pkg/download/shandian_running_route_test.go
+new file mode 100644
+--- /dev/null
++++ b/pkg/download/shandian_running_route_test.go
+@@ -0,0 +1,132 @@
++package download
++
++import (
++	"bytes"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/GopeedLab/gopeed/pkg/base"
++	fhttp "github.com/GopeedLab/gopeed/pkg/protocol/http"
++)
++
++type pacedRouteWriter struct{ http.ResponseWriter }
++
++func (w pacedRouteWriter) Write(p []byte) (int, error) {
++	written := 0
++	for len(p) > 0 {
++		time.Sleep(12 * time.Millisecond)
++		n, err := w.ResponseWriter.Write(p[:min(len(p), 8192)])
++		written += n
++		p = p[n:]
++		if err != nil {
++			return written, err
++		}
++	}
++	return written, nil
++}
++
++func TestShandianRunningSwitchKeepsHTTPRange(t *testing.T) {
++	data := bytes.Repeat([]byte("shandian-check!"), (4<<20)/15)
++	var resumed atomic.Int64
++	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path == "/before" {
++			w = pacedRouteWriter{w}
++		} else {
++			header := strings.TrimPrefix(r.Header.Get("Range"), "bytes=")
++			start, _ := strconv.ParseInt(strings.SplitN(header, "-", 2)[0], 10, 64)
++			resumed.Store(start)
++		}
++		http.ServeContent(w, r, "route-fixture.bin", time.Time{}, bytes.NewReader(data))
++	}))
++	defer server.Close()
++	d := NewDownloader(nil)
++	if err := d.Setup(); err != nil {
++		t.Fatal(err)
++	}
++	defer d.Clear()
++	dir := t.TempDir()
++	ready := make(chan struct{}, 1)
++	paused := make(chan struct{}, 1)
++	d.Listener(func(e *Event) {
++		if e.Key == EventKeyPause {
++			select {
++			case paused <- struct{}{}:
++			default:
++			}
++		}
++		if e.Key == EventKeyDone {
++			select {
++			case ready <- struct{}{}:
++			default:
++			}
++		}
++	})
++	before, after := server.URL+"/before", server.URL+"/after"
++	id, err := d.CreateDirect(&base.Request{URL: before, SkipVerifyCert: true},
++		&base.Options{Path: dir, Name: "route-fixture.bin", Extra: fhttp.OptsExtra{Connections: 1}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	deadline := time.Now().Add(6 * time.Second)
++	for time.Now().Before(deadline) {
++		task := d.GetTask(id)
++		if task != nil && task.fetcher != nil && task.fetcher.Progress().TotalDownloaded() >= 32768 {
++			break
++		}
++		time.Sleep(25 * time.Millisecond)
++	}
++	opts := func(expected string) *base.Options {
++		return &base.Options{Extra: map[string]any{"shandianRunningRoute": map[string]any{
++			"expected": expected, "url": after, "size": float64(len(data)),
++		}}}
++	}
++	if err := d.Patch(id, nil, opts(after)); err == nil {
++		t.Fatal("accepted a stale task URL")
++	}
++	filter := &TaskFilter{IDs: []string{id}}
++	if err := d.Pause(filter); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case <-paused:
++	case <-time.After(4 * time.Second):
++		t.Fatal("manual pause did not finish")
++	}
++	if err := d.Patch(id, nil, opts(before)); err == nil || d.GetTask(id).Status != base.DownloadStatusPause {
++		t.Fatal("background switch overrode a manual pause")
++	}
++	if err := d.Continue(filter); err != nil {
++		t.Fatal(err)
++	}
++	var switchErr error
++	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
++		switchErr = d.Patch(id, nil, opts(before))
++		if switchErr == nil {
++			break
++		}
++		time.Sleep(25 * time.Millisecond)
++	}
++	if switchErr != nil {
++		t.Fatal(switchErr)
++	}
++	select {
++	case <-ready:
++	case <-time.After(8 * time.Second):
++		t.Fatal("download did not complete after switching routes")
++	}
++	if resumed.Load() == 0 {
++		t.Fatal("first request on new route did not resume an existing range")
++	}
++	got, err := os.ReadFile(filepath.Join(dir, "route-fixture.bin"))
++	if err != nil || !bytes.Equal(got, data) {
++		firstDiff := 0; for firstDiff < min(len(got), len(data)) && got[firstDiff] == data[firstDiff] { firstDiff++ }; t.Fatalf("resumed file differs: read=%v lengths=%d/%d mismatch at=%d first resume=%d", err, len(got), len(data), firstDiff, resumed.Load())
++	}
++}
++
+diff --git a/internal/protocol/http/fetcher.go b/internal/protocol/http/fetcher.go
+--- a/internal/protocol/http/fetcher.go
++++ b/internal/protocol/http/fetcher.go
+@@ -1071,7 +1071,19 @@
+ 			retryDelay = 5 * time.Second
+ 		}
+ 		retries++
+-		time.Sleep(retryDelay)
++		if !waitTransferRetry(conn.ctx, retryDelay) {
++			return
++		}
++	}
++}
++
++// Pausing cancels the connections before waiting for their goroutines to exit.
++func waitTransferRetry(ctx context.Context, delay time.Duration) bool {
++	select {
++	case <-ctx.Done():
++		return false
++	case <-time.After(delay):
++		return true
+ 	}
+ }
+ 
+@@ -1452,7 +1464,9 @@
+ 				retryDelay = 5 * time.Second
+ 			}
+ 			retries++
+-			time.Sleep(retryDelay)
++			if !waitTransferRetry(conn.ctx, retryDelay) {
++				return
++			}
+ 			continue
+ 		}
+ 
+@@ -1465,7 +1479,9 @@
+ 			retryDelay = 5 * time.Second
+ 		}
+ 		retries++
+-		time.Sleep(retryDelay)
++		if !waitTransferRetry(conn.ctx, retryDelay) {
++			return
++		}
+ 	}
+ }
+ 
+diff --git a/internal/protocol/http/shandian_multi_test.go b/internal/protocol/http/shandian_multi_test.go
+--- a/internal/protocol/http/shandian_multi_test.go
++++ b/internal/protocol/http/shandian_multi_test.go
+@@ -176,6 +176,58 @@
+ 		t.Fatal(err)
+ 	}
+ 	multiCheck(t, dir, 5)
++}
++
++func TestShandianMulti_PauseDuringTransferRetry(t *testing.T) {
++	content := multiBody("/a")
++	var retrying atomic.Bool
++	retrying.Store(true)
++	failed := make(chan struct{}, 1)
++	srv := httptest.NewServer(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
++		if retrying.Load() {
++			if r.Header.Get("Range") != "" {
++				w.WriteHeader(nethttp.StatusInternalServerError)
++				select {
++				case failed <- struct{}{}:
++				default:
++				}
++				return
++			}
++			w.Header().Set("Accept-Ranges", "bytes")
++			w.Header().Set("Content-Length", fmt.Sprint(len(content)))
++			w.WriteHeader(nethttp.StatusOK)
++			_, _ = w.Write(content[:1024])
++			return
++		}
++		nethttp.ServeContent(w, r, "a", time.Time{}, bytes.NewReader(content))
++	}))
++	defer srv.Close()
++	folder := t.TempDir()
++	m := multiStart(t, folder, []*MultiFile{{URL: srv.URL + "/a", Name: "a"}})
++	select {
++	case <-failed:
++	case <-time.After(5 * time.Second):
++		t.Fatal("transfer never entered retry")
++	}
++	time.Sleep(75 * time.Millisecond)
++	start := time.Now()
++	if err := m.Pause(); err != nil {
++		t.Fatal(err)
++	}
++	if elapsed := time.Since(start); elapsed >= 600*time.Millisecond {
++		t.Fatalf("pause waited for retry delay: %s", elapsed)
++	}
++	retrying.Store(false)
++	if err := m.Start(); err != nil {
++		t.Fatal(err)
++	}
++	if err := multiWait(t, m); err != nil {
++		t.Fatal(err)
++	}
++	got, err := os.ReadFile(filepath.Join(folder, "夹", "a"))
++	if err != nil || !bytes.Equal(got, content) {
++		t.Fatalf("resumed file differs: %v", err)
++	}
+ }
+ 
+ // 暂停、存盘（JSON 往返）、恢复（相当于重启内核）：要下完且内容正确
+diff --git a/internal/protocol/http/shandian_multi.go b/internal/protocol/http/shandian_multi.go
+--- a/internal/protocol/http/shandian_multi.go
++++ b/internal/protocol/http/shandian_multi.go
+@@ -350,10 +350,14 @@
+ 			// 解析期间用户暂停了：放掉连接，下次重新解析。这个 Fetcher 不能再 Start：
+ 			// Pause 删了预下载的临时文件，但计数还在，会把这段当成已下载，文件里留下空洞
+ 			it.busy = false
+-			it.resolved = false
+-			it.child = nil
++			if needResolve {
++				it.resolved = false
++				it.child = nil
++			}
+ 			m.mu.Unlock()
+-			c.Pause()
++			if needResolve {
++				c.Pause()
++			}
+ 			return
+ 		}
+ 		err = c.Start()
+@@ -743,6 +747,7 @@
+ 			it.child.redirectLock.Unlock()
+ 		} else if it.restored != nil {
+ 			d.Data = it.restored
++			d.Resolved = true // the saved ranges remain valid before a child is created
+ 		}
+ 		out.Items = append(out.Items, d)
+ 	}
+@@ -756,8 +761,9 @@
+ 		base.ParseReqExtra[MultiReqExtra](meta.Req)
+ 		for _, x := range d.Items {
+ 			it := &multiItem{done: x.Done, downloaded: x.Downloaded, millis: x.Millis, tries: x.Tries, errText: x.LastError}
+-			// 还没建立连接就暂停的，没有进度可接，重新解析
+-			if !x.Done && x.Resolved && x.Data != nil && len(x.Data.Connections) > 0 {
++			// A previous save can contain ranges with Resolved=false when a restored
++			// item has not created its child yet. The ranges are the checkpoint.
++			if !x.Done && x.Data != nil && len(x.Data.Connections) > 0 {
+ 				it.restored = x.Data
+ 				it.resolved = false // newChild 恢复后置为 true
+ 			}
+diff --git a/internal/protocol/http/shandian_multi_test.go b/internal/protocol/http/shandian_multi_test.go
+--- a/internal/protocol/http/shandian_multi_test.go
++++ b/internal/protocol/http/shandian_multi_test.go
+@@ -487,6 +487,8 @@
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
++	// Older kernels could persist valid ranges with the flag cleared on a second save.
++	saved.(*multiData).Items[0].Resolved = false
+ 	encoded, _ := json.Marshal(saved)
+ 	data, restore := fm.Restore()
+ 	if err = json.Unmarshal(encoded, data); err != nil {
+@@ -495,6 +497,14 @@
+ 	restored := restore(m.Meta(), data).(*MultiFetcher)
+ 	restored.Setup(multiCtl())
+ 	m = restored
++	savedAgain, err := fm.Store(m)
++	if err != nil {
++		t.Fatal(err)
++	}
++	item := savedAgain.(*multiData).Items[0]
++	if !item.Resolved || item.Data == nil || len(item.Data.Connections) == 0 {
++		t.Fatal("saving before continue discarded the restored ranges")
++	}
+ 	if err = m.Patch(&base.Request{Extra: &MultiReqExtra{Files: []*MultiFile{{URL: srv.URL + "/wrong", Name: "video.bin"}}}}, nil); err == nil {
+ 		t.Fatal("accepted different resource")
+ 	}
+diff --git a/internal/protocol/http/fetcher.go b/internal/protocol/http/fetcher.go
+--- a/internal/protocol/http/fetcher.go
++++ b/internal/protocol/http/fetcher.go
+@@ -552,14 +552,15 @@
+ // stopPrefetchAndGetData stops the async prefetch and returns prefetched bytes
+ // It also copies prefetched data to the target file
+ func (f *Fetcher) stopPrefetchAndCopyData() int64 {
+-	// Signal prefetch to stop (safely)
+-	if f.prefetchStopCh != nil {
+-		select {
+-		case <-f.prefetchStopCh:
+-			// Already closed
+-		default:
+-			close(f.prefetchStopCh)
+-		}
++	// Restored connections can resume without a Resolve-time prefetch worker.
++	if f.prefetchStopCh == nil {
++		return 0
++	}
++	select {
++	case <-f.prefetchStopCh:
++		// Already closed
++	default:
++		close(f.prefetchStopCh)
+ 	}
+ 
+ 	// Wait for prefetch to finish (with timeout)
+diff --git a/internal/protocol/http/shandian_prefetch_resume_test.go b/internal/protocol/http/shandian_prefetch_resume_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/protocol/http/shandian_prefetch_resume_test.go
+@@ -0,0 +1,20 @@
++package http
++
++import (
++	"testing"
++	"time"
++)
++
++func TestRestoredHTTPConnectionWithoutPrefetchDoesNotWait(t *testing.T) {
++	f := &Fetcher{}
++	done := make(chan int64, 1)
++	go func() { done <- f.stopPrefetchAndCopyData() }()
++	select {
++	case bytes := <-done:
++		if bytes != 0 {
++			t.Fatalf("unexpected prefetched byte count: %d", bytes)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("resume waited for a prefetch worker that was never started")
++	}
++}

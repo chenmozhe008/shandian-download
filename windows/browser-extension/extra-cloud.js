@@ -311,9 +311,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   return true;
 });
 
-// Explicit one-time transfer of this login to the NAS configured in the native
-// client. Neither the webpage nor a URL parameter can choose another recipient.
-function nasGuangyaSession(expectedOrigin) {
+function readGuangyaBrowserSession(expectedOrigin) {
   if(expectedOrigin && (location.origin!==expectedOrigin || location.protocol!=="https:"))return null;
   const sessions=[];
   for(let i=0;i<localStorage.length;i++) {
@@ -325,20 +323,3 @@ function nasGuangyaSession(expectedOrigin) {
   }
   return sessions.find(session=>session.key==="credentials_aMe-8VSlkrbQXpUR") || (sessions.length===1?sessions[0]:null);
 }
-async function linkGuangyaToNas(tab) {
-  if(extraCloudSite(tab?.url)?.id!=="guangya")return {ok:false,error:"请先打开光鸭个人网盘并登录"};
-  const [value]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:"MAIN",func:nasGuangyaSession});
-  const session=value?.result;if(!session)return {ok:false,error:"请先在光鸭网页完成登录"};
-  let response;
-  try{const r=await fetch(APP.replace(/\/add$/,"/cloud-account/link"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({provider:"guangya",fields:session.fields})});response=await r.json()}
-  catch{return {ok:false,error:"请打开已配置 NAS 的闪电 NAS 版后重试，网页登录已保留"}}
-  if(!response.ok)return {ok:false,error:response.error || "NAS 尚未完成关联，网页登录已保留"};
-  await chrome.scripting.executeScript({target:{tabId:tab.id},world:"MAIN",func:(key,access)=>{
-    try{const current=JSON.parse(localStorage.getItem(key) || "null");if(current?.access_token===access)localStorage.removeItem(key)}catch{}
-  },args:[session.key,session.fields.access_token]});
-  return {ok:true};
-}
-chrome.runtime.onMessage.addListener((message,sender,reply)=>{
-  if(message.type!=="linkGuangyaToNas")return;
-  (async()=>{const tab=sender.tab || (message.tabId!=null?await chrome.tabs.get(message.tabId):null);return linkGuangyaToNas(tab)})().then(reply,()=>reply({ok:false,error:"NAS 关联失败，网页登录已保留"}));return true;
-});

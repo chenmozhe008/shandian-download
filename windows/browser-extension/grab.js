@@ -133,7 +133,10 @@
     }
     if (!panel) buildPanel();
     countEl.textContent = !found.size ? "没有找到下载链接" : sent.size ? `又找到 ${n} 个下载链接` : `找到 ${n} 个下载链接`;
-    hintEl.textContent = "要点击才显示的链接，点开后会自动加进来";
+    hintEl.textContent = !n
+      ? "这里只找磁力、种子和电驴。想找网页音频，请用扩展的「查找音视频和字幕」。如果还没有结果，开启播放侦测，回原网页点「播放」或「试听」，再回来查找。"
+      : "选好要找的链接后，再交给闪电全能下载。";
+    sendBtn.hidden = !n;
     sendBtn.textContent = "交给闪电全能下载";
     sendBtn.disabled = !n;
     sendBtn.style.setProperty("opacity", n ? "1" : ".5");
