@@ -13,8 +13,13 @@
 
 #[path = "../../../shared/browser_support.rs"]
 mod browser_support;
+#[path = "../../../shared/shell_reveal.rs"]
+mod shell_reveal;
+#[path = "../../../shared/upgrade_marker.rs"]
+mod upgrade_marker;
 use browser_support::browser_exe;
 mod extension_page;
+mod portable;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -25,7 +30,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 use windows::core::{Interface, HSTRING, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
@@ -48,7 +53,7 @@ use windows::Win32::UI::Shell::{
     SHCNF_IDLIST, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_YESNO, SW_SHOWNORMAL,
+    MessageBoxW, IDYES, MB_ICONINFORMATION, MB_YESNO, SW_SHOWNORMAL,
 };
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
 use winreg::RegKey;
@@ -61,12 +66,14 @@ const PORTABLE_CLEANUP_EXE: &str = "清除闪电数据.exe";
 const LOADER_DLL: &str = "WebView2Loader.dll";
 /// 装了哪些文件记在这里，卸载和升级都只认它
 const MANIFEST: &str = "install-manifest.txt";
+const UPGRADE_NOTE: &str = "upgrade-version.txt";
 /// 主程序的数据目录名（tauri identifier）
 const DATA_ID: &str = "com.shandian.windows";
 const VERSION: &str = env!("SD_VERSION");
 const EDITION: &str = env!("SD_EDITION");
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const WINDOW_WIDTH: f64 = 600.0;
+const EXTENSION_GUIDE_WIDTH: f64 = 550.0;
 const EXT_DIR: &str = "BrowserExtension";
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 /// 卸载界面运行时所在的临时目录前缀；清理时再核对一次，别删错地方
@@ -258,7 +265,18 @@ fn procs_under(dirs: &[PathBuf]) -> Vec<(u32, String)> {
     matching_procs(|_, path| path.is_some_and(|path| is_under(&path.to_lowercase(), dirs)))
 }
 
+fn process_image_path(h: HANDLE) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut n = buf.len() as u32;
+    unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n) }
+        .is_ok().then(|| String::from_utf16_lossy(&buf[..n as usize]))
+}
+
 fn matching_procs(matches: impl Fn(&str, Option<&str>) -> bool) -> Vec<(u32, String)> {
+    matching_procs_with_parent(|name, path, _| matches(name, path))
+}
+
+fn matching_procs_with_parent(matches: impl Fn(&str, Option<&str>, u32) -> bool) -> Vec<(u32, String)> {
     let mut out = Vec::new();
     unsafe {
         let me = GetCurrentProcessId();
@@ -275,20 +293,13 @@ fn matching_procs(matches: impl Fn(&str, Option<&str>) -> bool) -> Vec<(u32, Str
                 let end = e.szExeFile.iter().position(|&ch| ch == 0).unwrap_or(e.szExeFile.len());
                 let name = String::from_utf16_lossy(&e.szExeFile[..end]);
                 let path = if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, e.th32ProcessID) {
-                    let mut buf = [0u16; 1024];
-                    let mut n = buf.len() as u32;
-                    let got = QueryFullProcessImageNameW(
-                        h,
-                        PROCESS_NAME_WIN32,
-                        PWSTR(buf.as_mut_ptr()),
-                        &mut n,
-                    );
+                    let path = process_image_path(h);
                     let _ = CloseHandle(h);
-                    got.is_ok().then(|| String::from_utf16_lossy(&buf[..n as usize]))
+                    path
                 } else {
                     None
                 };
-                if matches(&name, path.as_deref()) {
+                if matches(&name, path.as_deref(), e.th32ParentProcessID) {
                     out.push((e.th32ProcessID, name));
                 }
             }
@@ -311,6 +322,77 @@ fn kill_procs(dirs: &[PathBuf]) {
     }
 }
 
+fn normalized_process_path(p: &Path) -> String {
+    lower(&fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+}
+
+fn portable_engine_matches(path: &str, bundled: &str, shared: &[String], owned: bool) -> bool {
+    path == bundled || (owned && shared.iter().any(|engine| engine == path))
+}
+
+fn stop_scoped_process(pid: u32, still_matches: impl Fn(&str) -> bool) -> Result<Option<HANDLE>, String> {
+    let failure = || "无法自动关闭这份便携版，请从托盘退出后重试。".to_string();
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+    let h = match unsafe { OpenProcess(access, false, pid) } {
+        Ok(handle) => handle,
+        Err(error) if error.code().0 == 0x8007_0057_u32 as i32 => return Ok(None), // 已退出
+        Err(_) => return Err(failure()),
+    };
+    if !process_image_path(h).is_some_and(|path| still_matches(&normalized_process_path(Path::new(&path)))) {
+        let _ = unsafe { CloseHandle(h) };
+        return Ok(None);
+    }
+    unsafe {
+        if WaitForSingleObject(h, 0) != WAIT_OBJECT_0 {
+            let _ = TerminateProcess(h, 0);
+        }
+        if WaitForSingleObject(h, 3000) == WAIT_OBJECT_0 {
+            return Ok(Some(h));
+        }
+        let _ = CloseHandle(h);
+    }
+    Err(failure())
+}
+
+fn close_selected_portable(dir: &Path, places: &Places) -> Result<(), String> {
+    let exe = normalized_process_path(&dir.join(APP_EXE));
+    let bundled = normalized_process_path(&dir.join("gopeed.exe"));
+    let shared = places.data_dirs().map(|data| normalized_process_path(&data.join("engine").join("gopeed.exe")));
+    let selected_app = |name: &str, path: Option<&str>| name.eq_ignore_ascii_case(APP_EXE)
+        && path.is_some_and(|path| normalized_process_path(Path::new(path)) == exe);
+    let mut stopped = Vec::new();
+    let result = (|| {
+        for (pid, _) in matching_procs(selected_app) {
+            if let Some(h) = stop_scoped_process(pid, |path| path == exe)? {
+                // Keep the handle while looking for its engine: Windows cannot
+                // reuse this PID for a different parent while the handle is open.
+                stopped.push((pid, h));
+            }
+        }
+        let owned = |name: &str, path: Option<&str>, parent: u32| name.eq_ignore_ascii_case("gopeed.exe")
+            && path.is_some_and(|path| portable_engine_matches(
+                &normalized_process_path(Path::new(path)), &bundled, &shared,
+                stopped.iter().any(|(pid, _)| *pid == parent),
+            ));
+        for (pid, _) in matching_procs_with_parent(owned) {
+            if let Some(h) = stop_scoped_process(pid, |path| {
+                path == bundled || (shared.iter().any(|p| p == path)
+                    && matching_procs_with_parent(owned).iter().any(|(p, _)| *p == pid))
+            })? {
+                let _ = unsafe { CloseHandle(h) };
+            }
+        }
+        if !matching_procs(selected_app).is_empty() || !matching_procs_with_parent(owned).is_empty() {
+            return Err("这份便携版仍在运行，请从托盘退出后重试。".into());
+        }
+        Ok(())
+    })();
+    for (_, h) in stopped {
+        let _ = unsafe { CloseHandle(h) };
+    }
+    result
+}
+
 /// 这次操作会占用文件的目录。卸载且要删数据时，yt-dlp、内核可能从数据目录里跑
 fn busy_dirs(places: &Places, dir: &Path, with_data: bool) -> Vec<PathBuf> {
     let mut dirs = vec![dir.to_path_buf()];
@@ -327,6 +409,9 @@ struct Mode {
     payload: Option<PathBuf>,
     /// 卸载：安装目录
     uninstall_dir: Option<PathBuf>,
+    /// 有值时从便携工具启动；true 表示从设置直达创建快捷方式。
+    portable_tools: Option<bool>,
+    portable: bool,
     /// 卸载的是「所有用户」那份
     machine: bool,
     /// 提权后重新启动时带来的安装选项，界面直接开始装
@@ -362,6 +447,7 @@ struct Info {
     size_mb: u64,
     /// 用户的数据目录在不在（卸载界面决定要不要给「同时删除」这个选项）
     has_data: bool,
+    portable: bool,
 }
 
 fn extension_version_from(text: &str) -> Option<String> {
@@ -397,7 +483,11 @@ fn setup_info(mode: State<'_, Mode>) -> Result<Info, String> {
     if let Some(dir) = &mode.uninstall_dir {
         let places = Places::get(mode.machine);
         return Ok(Info {
-            mode: "uninstall",
+            mode: match mode.portable_tools {
+                Some(true) => "portable-shortcuts",
+                Some(false) => "portable-tools",
+                None => "uninstall",
+            },
             version: VERSION,
             dir: dir.display().to_string(),
             installed_version: None,
@@ -413,6 +503,7 @@ fn setup_info(mode: State<'_, Mode>) -> Result<Info, String> {
             in_app_update: false,
             size_mb: 0,
             has_data: places.data_dirs().iter().any(|d| d.exists()),
+            portable: mode.portable,
         });
     }
     let payload = mode.payload.as_ref().ok_or("安装包不完整")?;
@@ -448,6 +539,7 @@ fn setup_info(mode: State<'_, Mode>) -> Result<Info, String> {
         in_app_update: mode.in_app_update,
         size_mb: bytes / 1024 / 1024 + 1,
         has_data: false,
+        portable: false,
     })
 }
 
@@ -670,6 +762,9 @@ fn do_install(opts: &InstallOpts, payload: &Path, app: &tauri::AppHandle) -> Res
     let places = Places::get(opts.machine);
     let target = app_dir_of(opts.dir.trim());
     let extension_from = extension_version_in(&target);
+    let previous_version = installed(&places)
+        .filter(|(_, dir)| requested_install_dir_matches(&target, dir))
+        .map(|(version, _)| version);
     emit(app, 2, "正在检查安装权限和安装数据…");
     let (mut zip, total) = prepare_install(&target, payload, places.needs_admin())?;
     // 只有所有预检成功之后才能关闭原程序，避免权限错误先打断下载。
@@ -727,6 +822,7 @@ fn do_install(opts: &InstallOpts, payload: &Path, app: &tauri::AppHandle) -> Res
     files.push(UNINSTALL_EXE.to_string());
 
     // 升级：新版本已经没有的旧文件才清掉
+    files.push(UPGRADE_NOTE.to_string());
     for rel in old_files.iter().filter(|o| !files.iter().any(|n| n.eq_ignore_ascii_case(o))) {
         if Path::new(rel).starts_with(EXT_DIR) { extension_changed = true; }
         if let Some(p) = safe_join(&target, rel) {
@@ -751,32 +847,91 @@ fn do_install(opts: &InstallOpts, payload: &Path, app: &tauri::AppHandle) -> Res
 
     emit(app, 96, "正在登记卸载信息…");
     write_uninstall_entry(&places, &target, total).map_err(|e| format!("写注册表失败：{e}"))?;
+    record_upgrade(&target, previous_version.as_deref(), VERSION);
     emit(app, 100, "安装完成");
     Ok(InstallResult { exe: exe.display().to_string(), extension_changed, extension_from, extension_to: extension_version_in(&target) })
+}
+
+fn record_upgrade(target: &Path, previous: Option<&str>, current: &str) {
+    let path = target.join(UPGRADE_NOTE);
+    if previous == Some(current) { return; }
+    let Some(previous) = previous.filter(|v| {
+        upgrade_marker::version(v).is_some_and(|old| upgrade_marker::version(current).is_some_and(|new| old < new))
+    }) else {
+        let _ = fs::remove_file(path);
+        return;
+    };
+    // Only carry forward a marker that ends at the version we just replaced.
+    // Keep the immediate predecessor separately so the app can honor a read marker.
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let mut note = format!("{previous}\n{current}\n");
+    if let Some((replaced, earlier)) = upgrade_marker::read(&existing, previous) {
+        note.push_str(earlier.unwrap_or(replaced));
+        note.push('\n');
+    }
+    let temp = path.with_extension("sdtmp");
+    if fs::write(&temp, note).is_ok() {
+        let _ = replace_file(&temp, &path);
+    }
+    let _ = fs::remove_file(temp);
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ExtInfo {
     dir: String,
-    /// 本机浏览器：(标识, 显示名, 是否有可接力的扩展)
-    browsers: Vec<(&'static str, &'static str, bool)>,
+    browsers: Vec<ExtBrowser>,
 }
 
-/// 浏览器的安装路径（Windows 登记的 App Paths）
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtBrowser {
+    key: &'static str,
+    name: &'static str,
+    has_extension: bool,
+    version_status: &'static str,
+    version_label: Option<String>,
+    replace_folder: bool,
+}
 
 /// dir 是安装目录：扩展就从那里加载，更新时原位替换，路径不变（和主程序 gateway::install 一致）
 #[tauri::command(async)]
 fn ext_info(dir: String) -> ExtInfo {
+    use browser_support::{extension_inventory, extension_revision, manifest_extension_version, ExtensionInventory::*};
+    let folder = Path::new(&dir).join(EXT_DIR);
+    let canonical_folder = fs::canonicalize(&folder).ok();
+    let expected = fs::read(folder.join("manifest.json")).ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|manifest| manifest_extension_version(&manifest))
+        .and_then(|(revision, _)| extension_revision(&revision));
     let browsers = [("chrome", "Chrome"), ("edge", "Edge")]
         .into_iter()
         .filter(|(k, _)| browser_exe(k).is_some())
-        .map(|(k, n)| (k, n, extension_page::available(k)))
-        .collect();
-    ExtInfo {
-        dir: Path::new(&dir).join(EXT_DIR).display().to_string(),
-        browsers,
-    }
+        .map(|(key, name)| {
+            let inventory = extension_inventory(key, extension_page::extension_id());
+            let mut browser = ExtBrowser { key, name, has_extension: false, version_status: "missing", version_label: None, replace_folder: false };
+            match inventory {
+                Enabled(profile) => {
+                    browser.has_extension = true;
+                    browser.version_status = "unverified";
+                    if let Some((revision, label)) = profile.version() {
+                        browser.version_label = label;
+                        if let Some((revision, expected)) = extension_revision(&revision).zip(expected) {
+                            browser.version_status = if revision < expected { "older" } else { "current" };
+                        }
+                    }
+                    if browser.version_status == "older" {
+                        let registered = profile.manifest.parent().and_then(|path| fs::canonicalize(path).ok());
+                        browser.replace_folder = canonical_folder.as_ref().zip(registered.as_ref()).is_none_or(|(a,b)| a != b);
+                    }
+                }
+                Unknown => browser.version_status = "unavailable",
+                Disabled => browser.version_status = "disabled",
+                Absent => {}
+            }
+            browser
+        }).collect();
+    ExtInfo { dir: folder.display().to_string(), browsers }
 }
 
 #[tauri::command]
@@ -791,13 +946,24 @@ async fn open_ext_page(browser: String) -> Result<bool, String> {
         .map_err(|err| err.to_string())?
 }
 
+/// 只有扩展指引的两个固定地址可写入剪贴板。
+#[tauri::command]
+fn copy_ext_address(window: tauri::WebviewWindow, browser: String) -> Result<(), String> {
+    let address = match browser.as_str() {
+        "chrome" => "chrome://extensions/",
+        "edge" => "edge://extensions/",
+        _ => return Err("请选择 Chrome 或 Edge".into()),
+    };
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    extension_page::copy_address(windows::Win32::Foundation::HWND(hwnd.0), address).map_err(|e| e.to_string())
+}
+
 /// 打开并选中扩展文件夹
 #[tauri::command]
-fn reveal_ext(dir: String) {
-    let dir = dir.replace('/', "\\");
-    let _ = std::process::Command::new("explorer")
-        .raw_arg(format!("/select,\"{dir}\""))
-        .spawn();
+async fn reveal_ext(dir: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || shell_reveal::reveal_directory(Path::new(&dir)))
+        .await
+        .map_err(|error| format!("无法完成文件夹定位：{error}"))?
 }
 
 fn no_access(p: &Path, e: &std::io::Error) -> String {
@@ -940,12 +1106,61 @@ async fn uninstall(
     remove_data: bool,
     app: tauri::AppHandle,
     mode: State<'_, Mode>,
-) -> Result<UninstallResult, String> {
+) -> Result<Option<UninstallResult>, String> {
     let dir = mode.uninstall_dir.clone().ok_or("不是卸载模式")?;
     let machine = mode.machine;
-    tauri::async_runtime::spawn_blocking(move || do_uninstall(&dir, machine, remove_data, &app))
+    let portable = mode.portable;
+    tauri::async_runtime::spawn_blocking(move || {
+        if portable {
+            do_portable_uninstall(&dir, remove_data, &app)
+        } else {
+            Ok(Some(do_uninstall(&dir, machine, remove_data, &app)))
+        }
+    })
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?
+}
+
+fn do_portable_uninstall(dir: &Path, remove_data: bool, app: &tauri::AppHandle) -> Result<Option<UninstallResult>, String> {
+    if !portable::is_portable_dir(dir) {
+        return Err("找不到这份便携版，未做任何改动。".into());
+    }
+    let places = Places::get(false);
+    if remove_data {
+        let owner = app.get_webview_window("main").and_then(|win| win.hwnd().ok()).map(|h| HWND(h.0 as _));
+        if !portable::confirm_clear_data(owner, true) {
+            return Ok(None);
+        }
+    }
+    emit(app, 5, "正在关闭这份便携版…");
+    close_selected_portable(dir, &places)?;
+    if remove_data {
+        emit(app, 25, "正在清理共享的闪电用户数据…");
+        clear_portable_data(&places)?;
+    }
+    emit(app, 85, "正在移除这份便携版的快捷方式和启动登记…");
+    portable::update_package_shortcuts(&places, dir, true)?;
+    portable::clear_package_registrations(&places, dir);
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    emit(app, 100, "请检查并回收解压文件夹");
+    Ok(Some(UninstallResult { left: 0, dir: dir.display().to_string() }))
+}
+
+#[tauri::command]
+async fn create_portable_shortcuts(mode: State<'_, Mode>) -> Result<(), String> {
+    let dir = mode.uninstall_dir.clone()
+        .filter(|dir| mode.portable_tools.is_some() && portable::is_portable_dir(dir))
+        .ok_or("找不到这份便携版的解压文件夹。")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        portable::update_package_shortcuts(&Places::get(false), &dir, false)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn reveal_portable_folder(mode: State<'_, Mode>) -> Result<(), String> {
+    let dir = mode.uninstall_dir.as_deref().filter(|dir| mode.portable && portable::is_portable_dir(dir))
+        .ok_or("找不到这份便携版的解压文件夹。")?;
+    portable::reveal_folder(dir)
 }
 
 fn do_uninstall(dir: &Path, machine: bool, remove_data: bool, app: &tauri::AppHandle) -> UninstallResult {
@@ -1079,7 +1294,7 @@ fn portable_cleanup_dirs(places: &Places) -> Result<[PathBuf; 2], String> {
     Ok(dirs)
 }
 
-fn clear_portable_data(places: &Places, dir: &Path) -> Result<(), String> {
+fn clear_portable_data(places: &Places) -> Result<(), String> {
     let dirs = portable_cleanup_dirs(places)?;
     if !matching_procs(|name, path| {
         name.eq_ignore_ascii_case(APP_EXE)
@@ -1119,8 +1334,6 @@ fn clear_portable_data(places: &Places, dir: &Path) -> Result<(), String> {
     for data in &dirs {
         remove_data_dir(data);
     }
-    clear_launch_registrations(places, dir);
-    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
     for data in &dirs {
         let entries = match fs::read_dir(data) {
             Ok(entries) => entries,
@@ -1141,19 +1354,11 @@ fn portable_cleanup_from_launcher() -> bool {
     if !exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case(PORTABLE_CLEANUP_EXE)) {
         return false;
     }
-    let Some(dir) = exe.parent().filter(|dir| dir.join(APP_EXE).is_file() && !dir.join(MANIFEST).exists()) else {
+    if !exe.parent().is_some_and(|dir| dir.join(APP_EXE).is_file() && !dir.join(MANIFEST).exists()) {
         message("请从完整解压的绿色版文件夹运行此工具。");
         return true;
-    };
-    let prompt = HSTRING::from("清除当前 Windows 用户的闪电设置、任务记录、账号信息和缓存？\n\n绿色版和安装版共用这些数据。清除后不可恢复，已下载的文件和程序文件会保留。\n\n请先从托盘退出闪电。");
-    let title = HSTRING::from("清除闪电数据");
-    let confirmed = unsafe { MessageBoxW(Some(HWND::default()), &prompt, &title, MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2) } == IDYES;
-    if confirmed {
-        match clear_portable_data(&Places::get(false), dir) {
-            Ok(()) => message("闪电用户数据已清除。若浏览器仍加载了闪电扩展，可在浏览器的扩展管理中移除。"),
-            Err(error) => message(&error),
-        }
     }
+    portable::confirm_data_cleanup();
     true
 }
 
@@ -1177,12 +1382,13 @@ fn open_folder(path: String) {
 
 /// 窗口随页面调整高度。启动时居中，之后保留窗口位置。
 #[tauri::command]
-fn fit_window(height: f64, center: bool, app: tauri::AppHandle) -> Result<(), String> {
+fn fit_window(height: f64, center: bool, extension_guide: Option<bool>, app: tauri::AppHandle) -> Result<(), String> {
     use tauri::LogicalSize;
     if ELEVATION_HANDOFF.load(std::sync::atomic::Ordering::SeqCst) { return Ok(()); }
     let win = app.get_webview_window("main").ok_or("找不到窗口")?;
     let visible = win.is_visible().unwrap_or(true);
-    let size = LogicalSize::new(WINDOW_WIDTH, height);
+    let width = if extension_guide.unwrap_or(false) { EXTENSION_GUIDE_WIDTH } else { WINDOW_WIDTH };
+    let size = LogicalSize::new(width, height);
     // 先放开限制再改大小，否则新高度会被上一页的限制卡住
     win.set_min_size(None::<LogicalSize<f64>>).map_err(|e| e.to_string())?;
     win.set_max_size(None::<LogicalSize<f64>>).map_err(|e| e.to_string())?;
@@ -1306,17 +1512,23 @@ fn message(text: &str) {
 }
 
 fn main() {
-    if portable_cleanup_from_launcher() {
-        return;
-    }
+    let (portable_dir, portable_tools) = match portable::launch() {
+        portable::Launch::Tools(dir, shortcuts_only) => (Some(dir), Some(shortcuts_only)),
+        portable::Launch::Uninstall(dir) => (Some(dir), None),
+        portable::Launch::Handled => return,
+        portable::Launch::Other => (None, None),
+    };
+    let fallback_dir = portable_tools.and(portable_dir.clone());
+    if portable_cleanup_from_launcher() { return; }
     let args: Vec<String> = std::env::args().collect();
     let value = |flag: &str| {
         args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(PathBuf::from)
     };
-    let mut machine = args.iter().any(|a| a == "--all-users");
+    let portable = portable_dir.is_some();
+    let mut machine = !portable && args.iter().any(|a| a == "--all-users");
     // 用户在安装目录里直接双击 uninstall.exe 是不带参数的，和系统设置调用一样对待
     let double_clicked = args.len() == 1 && is_installed_uninstaller();
-    if args.iter().any(|a| a == "--uninstall") || double_clicked {
+    if !portable && (args.iter().any(|a| a == "--uninstall") || double_clicked) {
         if double_clicked {
             machine = installed_for_all_users();
         }
@@ -1331,8 +1543,10 @@ fn main() {
         machine,
     });
     let mode = Mode {
-        payload: value("--payload"),
-        uninstall_dir: value("--uninstall-run"),
+        payload: (!portable).then(|| value("--payload")).flatten(),
+        uninstall_dir: portable_dir.or_else(|| value("--uninstall-run")),
+        portable_tools,
+        portable,
         machine,
         auto,
         in_app_update: args.iter().any(|arg| arg == "--in-app-update"),
@@ -1342,29 +1556,37 @@ fn main() {
         return;
     }
     if !webview2_ready() {
-        tell_webview2_missing();
+        if fallback_dir.as_deref().is_none_or(|dir| portable::native_tools_fallback(dir, portable_tools.unwrap_or(false))) {
+            tell_webview2_missing();
+        }
         return;
     }
-    let title = if mode.uninstall_dir.is_some() {
+    let title = if portable_tools.is_some() {
+        format!("{APP_NAME} · 便携版工具")
+    } else if portable {
+        format!("卸载{APP_NAME}便携版")
+    } else if mode.uninstall_dir.is_some() {
         format!("卸载{APP_NAME}")
     } else {
         format!("安装{APP_NAME}")
     };
-    // WebView 的缓存跟 exe 放一起（都在临时目录，退出后整个清掉）：
-    // 不然会在 %LOCALAPPDATA% 留下一个安装程序的文件夹
-    let data_dir = std::env::current_exe()
+    // 便携卸载不往解压路径写 WebView 缓存，也不和另一个便携卸载窗口共用缓存。
+    // 普通安装/卸载缓存仍放在临时 exe 旁边，随现有流程收尾。
+    let data_dir = if portable {
+        std::env::temp_dir().join(format!("shandian-portable-uninstall-webview-{}", std::process::id()))
+    } else { std::env::current_exe()
         .ok()
         // 提权的这份和普通权限那份不能共用：WebView2 不允许不同权限共享缓存目录
         .and_then(|p| p.parent().map(|d| d.join(if is_admin() { "webview-admin" } else { "webview" })))
-        .unwrap_or_else(|| std::env::temp_dir().join("shandian-setup-webview"));
+        .unwrap_or_else(|| std::env::temp_dir().join("shandian-setup-webview")) };
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(mode)
         .invoke_handler(tauri::generate_handler![
             setup_info, pick_dir, running_in, needs_admin, elevate_install, install, uninstall,
-            launch, open_folder, fit_window, ext_info, open_ext_page, reveal_ext, normalize_dir,
-            close_app
+            launch, open_folder, fit_window, ext_info, open_ext_page, copy_ext_address, reveal_ext, normalize_dir,
+            close_app, reveal_portable_folder, create_portable_shortcuts
         ])
         .setup(move |app| {
             #[cfg(debug_assertions)]
@@ -1430,7 +1652,13 @@ fn main() {
     let app = match app {
         Ok(a) => a,
         Err(e) => {
-            message(&format!("安装程序启动失败：{e}"));
+            if let Some(dir) = &fallback_dir {
+                if portable::native_tools_fallback(dir, portable_tools.unwrap_or(false)) {
+                    message(&format!("无法打开便携卸载窗口：{e}。未执行卸载，请查看包内的「使用说明.txt」。"));
+                }
+            } else {
+                message(&format!("安装程序启动失败：{e}"));
+            }
             return;
         }
     };
@@ -1440,6 +1668,106 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_uninstall_closes_only_the_selected_copy_on_windows() {
+        use std::process::{Child, Command, Stdio};
+
+        struct Fixture(Child);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        fn start(system_ping: &Path, exe: &Path) -> Fixture {
+            fs::copy(system_ping, exe).unwrap();
+            Fixture(Command::new(exe)
+                .args(["-n", "60", "127.0.0.1"])
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW).spawn().unwrap())
+        }
+        let sandbox = sandbox_dir().expect("set SHANDIAN_SETUP_SANDBOX for installer tests");
+        assert!(sandbox.is_absolute());
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = sandbox.join(format!("process-scope-{}-{now}", std::process::id()));
+        let dir = base.join("portable");
+        let other = base.join("portable-other");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let ping = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\PING.EXE");
+        let mut app = start(&ping, &dir.join(APP_EXE));
+        let mut engine = start(&ping, &dir.join("gopeed.exe"));
+        let mut other_app = start(&ping, &other.join(APP_EXE));
+        let mut other_engine = start(&ping, &other.join("gopeed.exe"));
+        for child in [&mut app, &mut engine, &mut other_app, &mut other_engine] {
+            assert!(child.0.try_wait().unwrap().is_none(), "fixture must be running before the test");
+        }
+        close_selected_portable(&dir, &Places::get(false)).unwrap();
+        assert!(app.0.try_wait().unwrap().is_some());
+        assert!(engine.0.try_wait().unwrap().is_some());
+        assert!(other_app.0.try_wait().unwrap().is_none());
+        assert!(other_engine.0.try_wait().unwrap().is_none());
+    }
+
+    #[test]
+    fn portable_uninstall_does_not_close_engines_of_other_copies() {
+        let bundled = r"c:\portable-a\gopeed.exe";
+        let shared = [r"c:\local\engine\gopeed.exe".into(), r"c:\roaming\engine\gopeed.exe".into()];
+        assert!(portable_engine_matches(bundled, bundled, &shared, false));
+        for engine in &shared {
+            assert!(portable_engine_matches(engine, bundled, &shared, true));
+            assert!(!portable_engine_matches(engine, bundled, &shared, false));
+        }
+        assert!(!portable_engine_matches(r"c:\portable-ab\gopeed.exe", bundled, &shared, true));
+        assert!(!portable_engine_matches(r"c:\portable-a\tools\gopeed.exe", bundled, &shared, true));
+    }
+
+    #[test]
+    fn reveal_ext_reports_invalid_missing_and_non_directory_paths() {
+        let reveal = |path: &Path| {
+            tauri::async_runtime::block_on(reveal_ext(path.to_string_lossy().into_owned()))
+        };
+        assert_eq!(reveal(Path::new(EXT_DIR)).unwrap_err(), "文件夹路径不是可定位的绝对路径。");
+
+        let base = std::env::temp_dir().join(format!("sd reveal 测试 {}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let dir = base.join(EXT_DIR);
+        let missing = reveal(&dir);
+
+        fs::write(&dir, []).unwrap();
+        let not_a_directory = reveal(&dir);
+        fs::remove_file(dir).unwrap();
+        fs::remove_dir(base).unwrap();
+
+        assert_eq!(missing.unwrap_err(), "此文件夹不存在。");
+        assert_eq!(not_a_directory.unwrap_err(), "此路径不是文件夹。");
+    }
+
+    #[test]
+    fn upgrade_marker_survives_same_version_repair() {
+        let dir = std::env::temp_dir().join(format!("sd-upgrade-note-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let marker = dir.join(UPGRADE_NOTE);
+        record_upgrade(&dir, None, "0.2.45");
+        assert!(!marker.exists());
+        record_upgrade(&dir, Some("0.2.45"), "0.2.46");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "0.2.45\n0.2.46\n");
+        record_upgrade(&dir, Some("0.2.46"), "0.2.47");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "0.2.46\n0.2.47\n0.2.45\n");
+        record_upgrade(&dir, Some("0.2.47"), "0.2.47");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "0.2.46\n0.2.47\n0.2.45\n");
+        record_upgrade(&dir, Some("0.2.47"), "0.2.48");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "0.2.47\n0.2.48\n0.2.45\n");
+        record_upgrade(&dir, Some("0.2.48"), "0.2.40");
+        assert!(!marker.exists());
+        fs::write(&marker, "0.2.41\n0.2.47\n").unwrap();
+        record_upgrade(&dir, Some("0.2.40"), "0.2.47");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "0.2.40\n0.2.47\n");
+        record_upgrade(&dir, None, "0.2.47");
+        assert!(!marker.exists());
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn upgrade_preflight_preserves_existing_files() {

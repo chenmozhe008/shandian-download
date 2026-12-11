@@ -3,7 +3,7 @@
 // 目录选择用 tauri-plugin-dialog 的 Windows 原生对话框，必须在阻塞线程上调，
 // 不能占住 async 运行时（否则整个窗口在选目录期间会假死）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
@@ -58,6 +58,85 @@ fn payload(s: &Settings, f: &Folders) -> SettingsPayload {
 pub fn get_settings(state: State<'_, AppState>) -> SettingsPayload {
     let s = state.settings.lock().unwrap().clone();
     payload(&s, &state.folders)
+}
+
+const PORTABLE_TOOL: &str = "便携版工具.exe";
+
+fn portable_tool_in(dir: &Path) -> Option<PathBuf> {
+    // 正式安装时有安装清单；便携工具只由便携 ZIP 放进程序同目录。
+    if dir.join("install-manifest.txt").symlink_metadata().is_ok() {
+        return None;
+    }
+    let tool = dir.join(PORTABLE_TOOL);
+    let metadata = tool.symlink_metadata().ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return None;
+        }
+    }
+    Some(tool)
+}
+
+fn current_portable_tool() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    portable_tool_in(std::env::current_exe().ok()?.parent()?)
+}
+
+#[tauri::command(async)]
+pub fn portable_tools_available(window: tauri::WebviewWindow) -> bool {
+    window.label() == "main" && current_portable_tool().is_some()
+}
+
+#[tauri::command(async)]
+pub fn open_portable_tool(window: tauri::WebviewWindow, action: &str) -> Result<(), String> {
+    let flag = match action {
+        "shortcuts" => "--portable-shortcuts",
+        "uninstall" => "--portable-uninstall",
+        _ => return Err("不支持的便携版操作".into()),
+    };
+    if window.label() != "main" {
+        return Err("请从闪电主窗口打开便携版工具".into());
+    }
+    let tool = current_portable_tool().ok_or("找不到便携版工具，请完整解压官方便携 ZIP")?;
+    // 只打开随包的工具。卸载/清数据的选择和确认由卸载界面处理。
+    std::process::Command::new(&tool)
+        .arg(flag)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("无法打开便携版工具（{error}）"))
+}
+
+#[cfg(test)]
+mod portable_tool_tests {
+    use super::*;
+
+    #[test]
+    fn portable_marker_requires_the_companion_and_excludes_an_installed_copy() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("shandian-portable-status-{}-{unique}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let tool = dir.join(PORTABLE_TOOL);
+        assert_eq!(portable_tool_in(&dir), None);
+        std::fs::create_dir(&tool).unwrap();
+        assert_eq!(portable_tool_in(&dir), None);
+        std::fs::remove_dir(&tool).unwrap();
+        std::fs::write(&tool, b"fixture, never started").unwrap();
+        assert_eq!(portable_tool_in(&dir), Some(tool.clone()));
+        let installed = dir.join("install-manifest.txt");
+        std::fs::write(&installed, b"fixture install manifest").unwrap();
+        assert_eq!(portable_tool_in(&dir), None);
+        std::fs::remove_file(installed).unwrap();
+        std::fs::remove_file(tool).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 }
 
 /// 保存设置并写进内核。返回一句提示（内核没在跑时设置会在下次启动时生效）。

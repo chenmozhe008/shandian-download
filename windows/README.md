@@ -25,9 +25,9 @@ Windows 客户端已在 Windows 10 和 Windows 11 测试，构建目标为 x64�
 
 ## AI 字幕服务
 
-在「设置 → 视频网站工具 → AI 字幕服务」选择本机 Ollama，或接入 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、小米 MiMo、Claude，以及其他 OpenAI 兼容服务。第三方服务使用自己的 API Key，可刷新账号模型列表，也可手动填写模型 ID。「测试连接」会通过当前第三方模型发送一条短测试请求，确认它能返回文字。字幕处理默认使用轻量文本模型，并在服务商支持时关闭思考或选用较低档位。
+在「设置 → 视频网站工具 → AI 字幕服务」选择本机 Ollama 或 llama.cpp，或接入 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、小米 MiMo、Claude，以及其他 OpenAI 兼容服务。第三方服务使用自己的 API Key，可刷新账号模型列表，也可手动填写模型 ID。「测试连接」会通过当前第三方模型发送一条短测试请求，确认它能返回文字。字幕处理默认使用轻量文本模型，并在服务商支持时关闭思考或选用较低档位。
 
-已有中文字幕时可润色，只有外语字幕时可翻译成中文。可对合集中的多个视频批量处理，原字幕可保留或恢复。选择第三方服务时，字幕文字会发送给该服务商，并可能按用量计费。
+在「生成字幕」可对单个视频或合集生成字幕、调整样式及导出带字幕视频。侧栏会统计生成中、排队、导出中和待导出的任务；合集卡片悬停后可直接继续已暂停的分集。生成时可选「生成后导出视频」，默认关闭。批量导出按 CPU 和可用内存并行，同名文件由用户选择覆盖、另存或跳过。生成后可在「复审详情」按句查看原因、重试或手动校正。选择第三方服务时，字幕文字会发送给该服务商，并可能按用量计费。
 
 ## 百度网盘续传
 
@@ -35,7 +35,7 @@ Windows 客户端已在 Windows 10 和 Windows 11 测试，构建目标为 x64�
 
 ## 在线更新
 
-启动约 8 秒后检查一次，运行期间每 5 分钟读取 GitHub 发布列表。只有发现更新版本时才请求安装包的校验信息，联网失败后会在下一轮重试。「设置 → 关于」也可手动检查。发现可安装的新版本后，同一版本只弹一次右下角提示。
+运行期间会定期读取 GitHub 发布列表。只有发现更新版本时才请求安装包的校验信息，联网失败后会在下一轮重试。「设置 → 关于」也可手动检查。发现可安装的新版本后，同一版本只弹一次右下角提示。
 
 查到可安装的新版后，先下载并核对安装包名称、大小和 SHA-256，再启动现有 NSIS 安装器，按原路径和范围升级。系统目录需要 Windows 管理员确认。新版启动后清理安装缓存，便携版仍可手动升级。
 
@@ -107,7 +107,7 @@ windows/
 | 位置 | 放什么 |
 |---|---|
 | `%APPDATA%\com.shandian.windows` | 用户配置：设置、任务列表、下载历史、更新记录。便携版的 `BrowserExtension` 也在这儿，浏览器记的是这个路径 |
-| `%LOCALAPPDATA%\com.shandian.windows` | 这台机器专用：`bin`（yt-dlp、ffmpeg）、`engine`（内核任务库、token）、`auth`（Cookie、PikPak、NAS 凭据）、`state`（恢复和接力记录）、`cache`（缩略图、处理临时文件）、`logs`，以及原位保留的 WebView 数据 |
+| `%LOCALAPPDATA%\com.shandian.windows` | 这台机器专用：`bin`（yt-dlp、ffmpeg）、`engine`（内核任务库、token）、`auth`（已配置的服务凭据）、`state`（恢复和接力记录）、`cache`（缩略图、处理临时文件）、`logs`，以及原位保留的 WebView 数据 |
 
 分类数据统一通过 `migrate::local_path` 访问。启动时先迁移再加载各模块；旧文件占用时回退旧路径，下次启动重试。分类目录已有文件时保留它，并把旧版本移入同类目录的 `legacy/`。`bin`、`engine`、`EBWebView*` 的位置保持不变。
 
@@ -133,11 +133,13 @@ windows/
 ./script/build_engine_windows.sh
 ```
 
-产物 `C:\ShandianBuild\gopeed-shandian-amd64.exe`（43 MB，静态链接，只依赖系统 DLL）。
+产物为 `gopeed-shandian-amd64.exe`。构建目录可通过脚本的环境变量配置。
 
 必须开 CGO。不开会回落成纯 Go uTP，BT 连接数会掉到个位数。脚本编完会检查二进制里有没有 `libutp`，没有直接报错。
 
 ### 2. 编外壳
+
+构建前在 `windows/src-tauri/resources/` 放入 `gopeed.exe` 和 `WebView2Loader.dll`，并将 `windows/browser-extension/` 复制为该目录下的 `BrowserExtension/`。这些本地构建文件不提交到仓库。
 
 ```bash
 cd windows/src-tauri
@@ -147,22 +149,13 @@ cargo build --release  # 发版
 
 用 `x86_64-pc-windows-gnu` 目标，复用编内核那套 MinGW，不需要 MSVC Build Tools（省 2–4 GB）。
 
-**target 目录要放到 `%TEMP%`，别放 C 盘工作目录。** 这台机器上 `C://ShandianBuild` 和仓库目录里
-每次文件写 / 删要 100–200 ms（`%TEMP%` 只要 1.3 ms），rustc 编完删中间 `.o` 时抢不到句柄，
-随机报 `failed to remove ...rcgu.o: 拒绝访问 (os error 5)`，`cargo build` 十几分钟都过不去，
-重试也没用。实测：
-
-```bash
-CARGO_TARGET_DIR="$TEMP/shandian-target" cargo build   # 42 秒编完
-```
-
-`-C save-temps`（让 rustc 不删中间文件）**没用**，它照样会去删。真正管用的只有换目录。
+如工作目录存在文件锁冲突，可把 `CARGO_TARGET_DIR` 指向一个可写的独立构建目录。
 
 ### 绿色包要放三个文件
 
 ```
 闪电全能下载.exe       ← target/release/shandian-windows.exe
-gopeed.exe             ← C://ShandianBuild//gopeed-shandian-amd64.exe
+gopeed.exe             ← 已构建的 Gopeed 内核
 WebView2Loader.dll     ← target/release/WebView2Loader.dll
 ```
 
@@ -171,14 +164,7 @@ WebView2Loader.dll     ← target/release/WebView2Loader.dll
 
 ### 3. 工具链放哪
 
-都在 `C:\ShandianBuild`，不进 C 盘用户目录：
-
-| 东西 | 路径 |
-|---|---|
-| Go | `C:\ShandianBuild\go` |
-| MinGW (MSYS2) | `C:\ShandianBuild\msys64\mingw64\bin` |
-| Rust | `C:\ShandianBuild\rustup` + `C:\ShandianBuild\cargo` |
-| 内核产物 | `C:\ShandianBuild\gopeed-shandian-amd64.exe` |
+在 PATH 中配置 Go、MinGW、Rust 和 Python。不要在源码或文档里写入个人的工具链路径。
 
 ### 4. 打安装包
 
@@ -196,15 +182,15 @@ python windows/installer/sign_nsis_release.py output/windows/0.1.74 --edition pl
 
 #### 便携版
 
-正式包构建完成后，运行 `python windows/installer/make_portable.py output/windows/<版本>` 生成便携版。完整解压后直接运行主程序。要清除当前 Windows 用户的闪电设置、任务记录、账号和缓存，从托盘退出闪电，再运行 ZIP 中的「清除闪电数据.exe」确认。便携版与安装版共用这些数据。默认下载目录保留，程序目录可在清理后手动删除。
+正式包构建完成后，运行 `python windows/installer/make_portable.py output/windows/<版本>` 生成便携版。完整解压后直接运行主程序。可在设置中打开便携版工具，也可以退出程序后运行 ZIP 中的「便携版工具.exe」，按提示选择是否一并清除当前用户的数据。便携版与安装版共用这些数据。默认下载目录保留，程序目录可在清理后手动删除。
 
 #### 历史本地打包入口
 
 ```bash
-bash windows/installer/build.sh        # 产物：C:\ShandianBuild\out\闪电全能下载_<版本>_x64-setup.exe
+bash windows/installer/build.sh
 ```
 
-此入口把 `C:\ShandianBuild\out\shandian-<版本>\` 封进旧版 Rust 自解包外壳，供本地开发使用。
+此入口把 `SHANDIAN_OUT` 指向的目录封入旧版 Rust 自解包外壳，仅供本地开发。
 
 - `installer/app`：界面和安装、卸载逻辑（Tauri）。安装时把自己复制成 `uninstall.exe`。依赖旁边的 `WebView2Loader.dll`
 - `installer/stub`：用户拿到的单文件外壳，只用标准库，把界面程序、dll、程序文件解到临时目录再启动，退出后清掉
@@ -222,9 +208,7 @@ bash windows/installer/build.sh        # 产物：C:\ShandianBuild\out\闪电全
 1. 环境变量 `SHANDIAN_ENGINE`
 2. `%LOCALAPPDATA%\com.shandian.windows\engine\gopeed.exe`
 3. 外壳 exe 同目录
-4. `C:\ShandianBuild\gopeed-shandian-amd64.exe`（开发期兜底）
-
-所以本地开发不用手动拷 exe，`cargo run` 就能起。
+本地开发可以设置 `SHANDIAN_ENGINE` 指向测试内核，或把内核放到主程序同目录。
 
 ## 几个踩过的坑
 

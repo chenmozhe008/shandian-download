@@ -333,7 +333,81 @@ pub struct VideoJob {
     pub polished: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SubtitleAction {
+    Polish,
+    Repolish,
+    Translate,
+    Generate,
+    Original,
+    Chinese,
+    English,
+    EnglishOriginal,
+    ChineseEnglish,
+    OriginalChinese,
+    OriginalEnglish,
+    EnglishChinese,
+}
+
+impl SubtitleAction {
+    pub(crate) fn generation(self) -> bool {
+        self == Self::Original || self.language().is_some()
+    }
+    pub(crate) fn language(self) -> Option<&'static str> {
+        match self {
+            Self::Chinese => Some("zh"),
+            Self::English => Some("en"),
+            Self::Generate => Some("zh-original"),
+            Self::EnglishOriginal => Some("en-original"),
+            Self::ChineseEnglish => Some("zh-en"),
+            Self::OriginalChinese => Some("original-zh"),
+            Self::OriginalEnglish => Some("original-en"),
+            Self::EnglishChinese => Some("en-zh"),
+            _ => None,
+        }
+    }
+    pub(crate) fn needs_original(self) -> bool {
+        matches!(self, Self::Original | Self::Generate | Self::EnglishOriginal | Self::OriginalChinese | Self::OriginalEnglish)
+    }
+    pub(crate) fn generated_label(self) -> &'static str {
+        match self {
+            Self::Chinese => "已生成中文字幕",
+            Self::English => "已生成英文字幕",
+            Self::Generate | Self::EnglishOriginal | Self::ChineseEnglish | Self::OriginalChinese | Self::OriginalEnglish | Self::EnglishChinese => "已生成双语字幕",
+            _ => "已生成原文字幕",
+        }
+    }
+    fn progress(self) -> &'static str {
+        match self {
+            Self::Generate | Self::Original | Self::Chinese | Self::English | Self::EnglishOriginal | Self::ChineseEnglish | Self::OriginalChinese | Self::OriginalEnglish | Self::EnglishChinese => "生成字幕中",
+            Self::Translate => "翻译字幕中",
+            Self::Polish | Self::Repolish => "润色字幕中",
+        }
+    }
+
+    fn failure(self) -> &'static str {
+        match self {
+            Self::Generate | Self::Original | Self::Chinese | Self::English | Self::EnglishOriginal | Self::ChineseEnglish | Self::OriginalChinese | Self::OriginalEnglish | Self::EnglishChinese => "生成字幕失败",
+            Self::Translate => "翻译字幕失败",
+            Self::Polish | Self::Repolish => "润色失败",
+        }
+    }
+}
+
 impl VideoJob {
+    fn processing_subtitles(&self) -> bool {
+        [SubtitleAction::Polish, SubtitleAction::Translate, SubtitleAction::Generate, SubtitleAction::Original]
+            .into_iter()
+            .any(|action| self.polish.starts_with(action.progress()))
+    }
+
+    pub(crate) fn subtitles_processed(&self) -> bool {
+        self.polished || ["字幕已润色", "字幕已整理", "已生成双语字幕", "字幕已翻译"]
+            .into_iter()
+            .any(|status| self.polish.starts_with(status))
+    }
+
     fn new(url: &str, dir: &Path, options: VideoOptions) -> Self {
         Self {
             id: format!("v{}-{:016x}", now_ms(), rand::random::<u64>()),
@@ -445,7 +519,7 @@ impl Videos {
                     j.speed = 0;
                 }
                 // 上次润色到一半就退出了：字幕还是原样
-                if j.polish.starts_with("润色字幕中") {
+                if j.processing_subtitles() {
                     j.polish.clear();
                 }
             }
@@ -622,7 +696,7 @@ impl Videos {
             job.options.polish == Some(true) && job.options.subtitle_ai_provider.as_deref() == Some(provider)
         };
         if !allowed || job.state != "done"
-            || !job.options.subtitles || job.no_subs || job.collided || job.polish.starts_with("润色字幕中") {
+            || !job.options.subtitles || job.no_subs || job.collided || job.processing_subtitles() {
             return;
         }
         if let Some(model) = crate::subtitle_ai::model(&self.local, &s.polish_model) {
@@ -632,33 +706,109 @@ impl Videos {
 
     /// 后台润色字幕，一次只跑一条（模型占满显存）。视频已经下完，失败也不影响它
     pub fn polish(self: &Arc<Self>, id: &str, model: Option<crate::subtitle_ai::Model>, bin_dir: &Path) {
-        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        self.process_subtitles(id, model, bin_dir, SubtitleAction::Polish);
+    }
+
+    pub(crate) fn process_subtitles(self: &Arc<Self>, id: &str, model: Option<crate::subtitle_ai::Model>, bin_dir: &Path, action: SubtitleAction) -> bool {
+        self.process_subtitles_with(id, model, bin_dir, action, None)
+    }
+
+    pub(crate) fn process_subtitles_with(
+        self: &Arc<Self>, id: &str, model: Option<crate::subtitle_ai::Model>, bin_dir: &Path, action: SubtitleAction,
+        generation: Option<crate::engine::DownloadSubtitleGeneration>,
+    ) -> bool {
+        let phase = action.progress();
+        let original = action == SubtitleAction::Original;
+        let generate = action.generation();
         let mut claimed = false;
         self.patch(id, |job| {
-            if !job.polish.starts_with("润色字幕中") {
-                job.polish = "润色字幕中…".into();
+            if !job.processing_subtitles() && !job.stage.starts_with("导出视频")
+                && (generation.is_none() || job.stage.is_empty()) {
+                job.polish = format!("{phase}…");
                 claimed = true;
             }
         });
-        if !claimed { return; }
+        if !claimed { return false; }
         let (me, id, bin) = (Arc::clone(self), id.to_string(), bin_dir.to_path_buf());
         std::thread::spawn(move || {
-            let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+            let _turn = crate::polish::SUBTITLE_WORKER.lock().unwrap_or_else(|e| e.into_inner());
             let Some(job) = me.find(&id) else { return };
             let video = PathBuf::from(&job.file_path);
             let before = if job.staged_names { crate::video_files::sidecars(&video) } else { Vec::new() };
-            let result = crate::polish::find_sub(&video)
-                .ok_or_else(|| "没找到中文字幕".to_string())
-                .and_then(|sub| {
+            if generate {
+                let standalone = generation.is_some();
+                let export_window = generation.as_ref().and_then(|request| request.export_window.clone());
+                let mut generated = None;
+                let progress = |stage: &str| me.patch(&id, |job| job.polish = format!("{phase} · {stage}"));
+                let result = if let Some(request) = generation {
+                    let look = request.look.unwrap_or_else(|| job.options.look());
+                    let preferred = crate::settings::Settings::load(&me.base).polish_model;
+                    let active = || video.is_file() && me.find(&id).is_some_and(|record|
+                        record.state == "done" && record.file_path == job.file_path && record.processing_subtitles());
+                    crate::engine::generate_styled_subtitle(&video, &bin, &me.local, &preferred, action, &look,
+                        request.source_language, request.proofread, request.force_transcribe, request.save_copy, active, &progress)
+                        .map(|output| {
+                            let skips = (output.review_skipped, output.proofread_skipped);
+                            if export_window.is_some() { generated = Some(output); }
+                            skips
+                        })
+                } else if job.polished || original && subtitle_file_label(&video).is_some() {
+                    Err("该视频已有字幕，请刷新任务后查看".into())
+                } else {
+                    let source = if action.needs_original() {
+                        crate::subtitle_transcribe::original_source(&video, &bin, &progress)
+                    } else {
+                        crate::subtitle_transcribe::source(&video, &bin, &progress)
+                    };
+                    source.and_then(|sub| {
+                        let Some(language) = action.language() else { return Ok((0, 0)); };
+                        let model = model.as_ref().ok_or("当前 AI 字幕服务不可用")?;
+                        let options = &job.options;
+                        let style = crate::engine::subtitle_style(options.sub_scale, options.sub_colorize, &options.sub_color_zh, &options.sub_color_en);
+                        let output = crate::polish::generate_languages(&video, &sub, model, language, &style,
+                            &|stage| progress(&stage.text("正在翻译")))?;
+                        if crate::polish::is_bilingual_language(language) { restyle_file(&output.path, &options.look())?; }
+                        Ok((output.review_skipped, 0))
+                    })
+                };
+                let text = match result {
+                    Ok((_review_skipped, proofread_skipped)) => {
+                        if !standalone && action == SubtitleAction::ChineseEnglish {
+                            progress("正在写入字幕…");
+                            embed_sub(&video, &bin);
+                            me.patch(&id, |job| job.polished = true);
+                        }
+                        let mut label = action.generated_label().to_owned();
+                        if proofread_skipped > 0 { label.push_str(&format!("，{proofread_skipped} 条未完成校对，已保留原文")); }
+                        label
+                    }
+                    Err(error) => format!("生成字幕失败：{error}"),
+                };
+                if !job.options.collection_member {
+                    let heading = text.split('：').next().unwrap_or(&text);
+                    crate::float::notify_task(format!("v:{id}"), heading.to_owned(), job.title.clone());
+                }
+                me.record_new_sidecars(&job, &video, &before);
+                me.patch(&id, |job| job.polish = text);
+                me.save();
+                if let (Some(window), Some(output)) = (export_window, generated) {
+                    if me.find(&id).is_some_and(|record| record.state == "done" && record.file_path == job.file_path) {
+                        crate::engine::notify_subtitle_auto_export(&window, &format!("v:{id}"), &output);
+                    }
+                }
+                return;
+            }
+            let result = crate::polish::find_sub(&video).ok_or_else(|| "没找到字幕".to_string()).and_then(|sub| {
                     let o = &job.options;
                     let opts = crate::polish::Options {
                         model: model.as_ref(),
-                        drop_en: matches!(normalize_sub_intent(&o.sub_langs), SubIntent::Zh),
+                        drop_en: !generate && matches!(normalize_sub_intent(&o.sub_langs), SubIntent::Zh),
                         title: job.title.clone(),
                         style: crate::engine::subtitle_style(o.sub_scale, o.sub_colorize, &o.sub_color_zh, &o.sub_color_en),
                     };
-                    crate::polish::run(&sub, &opts, &|a, b| {
-                        me.patch(&id, |j| j.polish = format!("润色字幕中 {}%", a * 100 / b.max(1)));
+                    crate::polish::run_with_source(&sub, &opts, generate, &|stage| {
+                        let label = if action == SubtitleAction::Translate { "正在翻译" } else { "正在润色" };
+                        me.patch(&id, |j| j.polish = format!("{phase} · {}", stage.text(label)));
                     })
                 });
             let text = match result {
@@ -670,29 +820,67 @@ impl Videos {
                     embed_sub(&video, &bin);
                     crate::mark(&format!("字幕润色：{} 行 → {} 句，保留原文 {} 句", r.before, r.after, r.kept));
                     me.patch(&id, |j| j.polished = true);
-                    match (r.refined, r.kept) {
-                        (false, _) => "字幕已整理".to_string(),
-                        (true, 0) => "字幕已润色".to_string(),
-                        (true, n) => format!("字幕已润色，{n} 句保留原文"),
+                    let done = match action {
+                        SubtitleAction::Translate => "字幕已翻译",
+                        _ if !r.refined => "字幕已整理",
+                        _ => "字幕已润色",
+                    };
+                    if r.review_skipped > 0 {
+                        format!("{done}，{} 条未完成复审，已保留初译", r.review_skipped)
+                    } else if r.kept > 0 && r.refined {
+                        format!("{done}，{} 句保留原文", r.kept)
+                    } else {
+                        done.to_string()
                     }
                 }
-                Err(e) => format!("润色失败：{e}"),
+                Err(e) => format!("{}：{e}", action.failure()),
             };
-            // 润色要好几分钟，做完在右下角提醒一下（失败只写「润色失败」，原因在任务行上看）
-            let heading = if text.starts_with("润色失败") { "润色失败".to_string() } else { text.clone() };
+            // 完成后提醒，失败原因保留在任务行。
+            let heading = text.split_once('：').map_or(text.as_str(), |(title, _)| title);
             if !job.options.collection_member {
-                crate::float::notify_task(format!("v:{id}"), heading, job.title.clone());
+                crate::float::notify_task(format!("v:{id}"), heading.to_string(), job.title.clone());
             }
             me.record_new_sidecars(&job, &video, &before);
             me.patch(&id, |j| j.polish = text);
             me.save();
         });
+        true
+    }
+
+    pub(crate) fn export_subtitled_video(
+        &self, id: &str, bin: &Path, choice: Option<crate::subtitle_transcribe::CaptionExportChoice>,
+        generated: Option<&Path>, source_language: Option<&str>, progress: impl Fn(&str),
+    ) -> Result<crate::subtitle_transcribe::CaptionExportResult, String> {
+        let mut source = None;
+        self.patch(id, |job| {
+            if job.state == "done" && job.stage.is_empty() && !job.processing_subtitles() && !job.options.audio_only {
+                source = Some(job.file_path.clone());
+                job.stage = "导出视频 · 正在准备".into();
+            }
+        });
+        let source = source.ok_or("视频尚未完成或正在处理，请稍后再试")?;
+        let active = || self.find(id).is_some_and(|job| job.file_path == source && job.state == "done"
+            && job.stage.starts_with("导出视频"));
+        let result = crate::engine::export_download_caption(Path::new(&source), bin, generated, source_language, choice, active, |stage| {
+            // Resource-wait notices must not clear the claim used by active().
+            self.patch(id, |job| if job.stage.starts_with("导出视频") {
+                job.stage = if stage.starts_with("导出视频") { stage.to_owned() } else { format!("导出视频 · {stage}") };
+            });
+            progress(stage);
+        });
+        self.patch(id, |job| {
+            if job.stage.starts_with("导出视频") { job.stage.clear(); }
+        });
+        result
     }
 
     /// 给已下载的视频重新获取字幕（当初没下到，或后来字幕文件丢了）：
     /// 先问站点现在有哪些字幕，按任务当初选的语言（没选过就按中文）下到视频旁边，
     /// 再走一遍和下载时一样的收尾（合并双语、套样式、嵌进视频）。站点没有字幕返回 Ok(false)
     pub fn fetch_subs(self: &Arc<Self>, id: &str, bin_dir: &Path) -> Result<bool, String> {
+        if self.find(id).is_some_and(|job| job.stage.starts_with("导出视频")) {
+            return Err("正在导出视频，请稍后再获取字幕".into());
+        }
         let mut active = self.fetching_subtitles.lock().unwrap();
         if !active.insert(id.to_string()) {
             return Err("正在获取这条视频的字幕".into());
@@ -733,7 +921,7 @@ impl Videos {
         let due = {
             let mut jobs = self.jobs.lock().unwrap();
             jobs.iter_mut().find(|job| {
-                job.state == "done" && job.stage.is_empty() && !job.polish.starts_with("润色字幕中")
+                job.state == "done" && job.stage.is_empty() && !job.processing_subtitles()
                     && job.subtitle_retry_at != 0 && job.subtitle_retry_at <= now_ms()
             }).map(|job| {
                 job.subtitle_retry_at = 0;
@@ -843,14 +1031,16 @@ impl Videos {
         Ok(true)
     }
 
-    /// 改已下载视频的字幕样式，改完重新嵌进视频，并记进任务的选项（下次打开窗口按它显示）
+    /// 改已下载视频的字幕样式，并记进任务的选项（下次打开窗口按它显示）。
     pub fn restyle(&self, id: &str, look: crate::engine::SubLook, bin_dir: &Path) -> Result<(), String> {
         let job = self.find(id).ok_or("任务不存在")?;
         let video = PathBuf::from(&job.file_path);
-        let before = if job.staged_names { crate::video_files::sidecars(&video) } else { Vec::new() };
-        restyle_matching_subtitle(&video, &look, !job.staged_names)?;
-        embed_sub(&video, bin_dir);
-        self.record_new_sidecars(&job, &video, &before);
+        if !restyle_numbered_export_copy(&video, &look)? {
+            let before = if job.staged_names { crate::video_files::sidecars(&video) } else { Vec::new() };
+            restyle_matching_subtitle(&video, &look, !job.staged_names)?;
+            embed_sub(&video, bin_dir);
+            self.record_new_sidecars(&job, &video, &before);
+        }
         self.patch(id, |j| {
             j.options.sub_format = "ass".into();
             j.options.sub_scale = look.scale;
@@ -1025,9 +1215,7 @@ impl Videos {
         if let Some(node) = find_node() {
             cmd.arg("--js-runtimes").arg(format!("node:{node}"));
         }
-        // NODE_OPTIONS 可能带受限 node shim（如 WorkBuddy 沙箱注入的
-        // --require node-language-shim.cjs），会让 yt-dlp 解签名时读文件被拒，
-        // 视频流全丢只剩音频。子进程用不上宿主的沙箱限制，直接摘掉。
+        // 不把宿主的 Node.js 配置传给下载子进程。
         cmd.env_remove("NODE_OPTIONS");
         if job.site == "YouTube" {
             cmd.args(["--continue", "--abort-on-unavailable-fragments"]);
@@ -1663,17 +1851,19 @@ impl Videos {
     /// 微信视频号：扩展解析出临时播放地址后直接下载，不走 yt-dlp
     pub fn start_wechat(self: &Arc<Self>, share: &str, playable: &str, title: &str, dir: &Path, force: bool) -> Result<String, String> {
         let key = crate::links::canonical_url(share);
-        let active = self.jobs.lock().unwrap().iter().any(|j| crate::links::canonical_url(&j.url) == key && j.state != "error");
+        let mut jobs = self.jobs.lock().unwrap();
+        let active = jobs.iter().any(|j| crate::links::canonical_url(&j.url) == key && j.state != "error");
         if active && !force {
             return Err("这个视频号链接已经在列表里了".into());
         }
-        self.jobs.lock().unwrap().retain(|j| crate::links::canonical_url(&j.url) != key || j.state != "error");
+        jobs.retain(|j| crate::links::canonical_url(&j.url) != key || j.state != "error");
         let mut job = VideoJob::new(share, dir, VideoOptions::default());
         job.title = if title.is_empty() { WECHAT_SITE.into() } else { title.to_string() };
         job.site = WECHAT_SITE.into();
         let id = job.id.clone();
         let (name, folder) = (job.title.clone(), dir.to_path_buf());
-        self.jobs.lock().unwrap().insert(0, job);
+        jobs.insert(0, job);
+        drop(jobs);
         self.save();
         let gen = self.next_gen(&id);
         let (me, id2, playable) = (Arc::clone(self), id.clone(), playable.to_string());
@@ -1688,7 +1878,15 @@ impl Videos {
                 });
                 true
             };
-            let result = crate::wechat::download(&playable, &name, &folder, &current);
+            let metadata = |title: &str, cover: Option<String>| {
+                if me.is_current(&id2, gen) {
+                    me.patch(&id2, |j| {
+                        j.title = title.to_owned();
+                        j.thumbnail_url = cover;
+                    });
+                }
+            };
+            let result = crate::wechat::download(&playable, &name, &folder, &metadata, &current);
             if !me.is_current(&id2, gen) {
                 return;
             }
@@ -2010,6 +2208,36 @@ pub fn site_name(url: &str) -> String {
 
 pub(crate) fn known_site_name(url: &str) -> Option<&'static str> {
     site_for_host(&site_host(url))
+}
+
+pub(crate) fn x_post_id(link: &str) -> Option<String> {
+    let url = url::Url::parse(link).ok()?;
+    if !matches!(url.scheme(), "https" | "http") || known_site_name(link) != Some("X")
+        || url.password().is_some() || !url.username().is_empty() || url.port().is_some() { return None; }
+    let mut parts = url.path_segments()?;
+    parts.next()?;
+    if parts.next()? != "status" { return None; }
+    let id = parts.next()?;
+    (!id.is_empty() && id.len() <= 22 && id.bytes().all(|byte| byte.is_ascii_digit())).then(|| id.to_owned())
+}
+
+pub(crate) async fn x_post_preview(link: &str) -> Option<(bool, String)> {
+    let id = x_post_id(link)?;
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none()).build().ok()?;
+    let value: serde_json::Value = client.get("https://cdn.syndication.twimg.com/tweet-result")
+        .query(&[("id", id.as_str()), ("token", "a")]).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+    if value["__typename"] != "Tweet" { return None; }
+    let video = |tweet: &serde_json::Value| !tweet["video"].is_null() ||
+        tweet["mediaDetails"].as_array().is_some_and(|items| items.iter().any(|item| {
+            matches!(item["type"].as_str(), Some("video" | "animated_gif"))
+        }));
+    let author = value["user"]["name"].as_str().unwrap_or_default().trim();
+    let text = value["text"].as_str().unwrap_or_default().split_whitespace()
+        .filter(|part| !part.starts_with("https://t.co/")).collect::<Vec<_>>().join(" ");
+    let title = [author, text.trim()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>()
+        .join(" · ").chars().take(100).collect();
+    Some((video(&value) || video(&value["quoted_tweet"]), title))
 }
 
 fn site_host(url: &str) -> String {
@@ -2435,6 +2663,11 @@ fn youtube_media_retry(error: &str) -> bool {
 /// 原文留着，出问题好排查；只是前面加一句人话，别让用户对着一整段 stack 发呆。
 fn friendly_error(raw: &str) -> String {
     let low = raw.to_lowercase();
+    if low.contains("[xinpianchang]") && low.contains("unable to download json metadata")
+        && (low.contains("http error 403") || low.contains("status 403"))
+    {
+        return format!("新片场拒绝了应用内解析（403）。若原网页可以正常播放，请用网页中的闪电下载按钮；未安装扩展可在设置中安装。\n\n原文：{raw}");
+    }
     if low.contains("sign in to confirm") || low.contains("not a bot") {
         return format!(
             "YouTube 要求确认是真人（出口 IP 没登录过会被拦）。解决办法二选一：\n\
@@ -2585,8 +2818,7 @@ pub fn save_cookies(base: &Path, link: &str, cookies: &[serde_json::Value]) -> O
 
 /// 找 Node.js 的路径。Windows 上常见安装位置 + PATH 里找
 fn find_node() -> Option<String> {
-    // 常见安装位置优先：PATH 里可能有沙箱/宿主注入的 shim node（.workbuddy、
-    // app.asar 下那种），它们的 fs 权限被锁，yt-dlp 拿去解签名会全挂。
+    // 优先使用标准安装位置，其次使用版本管理器或 PATH 中的 Node.js。
     for p in [
         "C:\\Program Files\\nodejs\\node.exe",
         "C:\\Program Files (x86)\\nodejs\\node.exe",
@@ -2612,7 +2844,7 @@ fn find_node() -> Option<String> {
     // PATH 里找（跳过沙箱 shim）
     if let Ok(path) = std::env::var("PATH") {
         for dir in path.split(';') {
-            if dir.contains(".workbuddy") || dir.contains("app.asar") {
+            if dir.contains("app.asar") {
                 continue;
             }
             let p = std::path::Path::new(dir).join("node.exe");
@@ -2794,6 +3026,21 @@ fn probe_metadata(local: &Path, bin_dir: &Path, url: &str, args: &[&str]) -> Opt
 }
 
 /// 新建下载框用：这个视频的字幕和清晰度。查不出来（超时、要登录、网络问题）返回 None，不下结论
+pub(crate) fn probe_youtube_subtitles(local: &Path, bin: &Path, url: &str) -> Option<serde_json::Value> {
+    if known_site_name(url) != Some("YouTube") || crate::links::LinkKind::of(url) != Some(crate::links::LinkKind::VideoSite) {
+        return None;
+    }
+    let args = ["--dump-single-json", "--skip-download", "--no-warnings", "--no-playlist",
+        "--ignore-no-formats-error", "--write-subs", "--write-auto-subs", "--sub-langs", "__none__",
+        "--extractor-args", "youtube:skip=hls,dash,translated_subs;player_skip=js", "--socket-timeout", "4", "--retries", "0"];
+    let bytes = probe_metadata(local, bin, url, &args)?;
+    let langs = sub_langs_in_info(&bytes)?;
+    // A lightweight extractor response can omit the captions. A negative result needs the full probe.
+    langs.iter().any(|lang| lang != "live_chat" && lang != "danmaku").then(|| {
+        serde_json::json!({"subs":true,"sub_zh":pick_zh(&langs).is_some(),"sub_en":pick_en(&langs).is_some()})
+    })
+}
+
 pub fn probe_video(local: &Path, bin_dir: &Path, url: &str, video: Option<&VideoOptions>) -> Option<VideoProbe> {
     let mut args = vec![
         "--dump-single-json", "--skip-download", "--no-warnings", "--no-playlist", "--ignore-no-formats-error",
@@ -2805,7 +3052,14 @@ pub fn probe_video(local: &Path, bin_dir: &Path, url: &str, video: Option<&Video
     let langs = sub_langs_in_info(&bytes)?;
     let info: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     Some(VideoProbe {
-        title: info["title"].as_str().unwrap_or_default().to_owned(),
+        title: if known_site_name(url) == Some("X") {
+            let author = info["uploader"].as_str().unwrap_or_default().trim();
+            let description = info["description"].as_str().or(info["title"].as_str()).unwrap_or_default();
+            let summary: String = description.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect();
+            if author.is_empty() || summary.starts_with(author) { summary } else { format!("{author} · {summary}") }
+        } else {
+            info["title"].as_str().unwrap_or_default().to_owned()
+        },
         subs: langs.iter().any(|l| l != "danmaku" && l != "live_chat"),
         sub_zh: pick_zh(&langs).is_some(),
         sub_en: pick_en(&langs).is_some(),
@@ -3211,13 +3465,25 @@ fn pick_sub_langs(intent: &SubIntent, available: &[String]) -> String {
 pub(crate) fn subtitle_file_label(video: &Path) -> Option<&'static str> {
     let prefix = format!("{}.", video.file_stem()?.to_str()?);
     let mut found = false;
+    let (mut raw, mut foreign) = (false, false);
     let (mut zh, mut en) = (false, false);
     for path in crate::video_files::sidecars(video) {
         let Some(tail) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix(&prefix)) else { continue };
-        if !crate::video_files::is_subtitle_tail(tail) { continue; }
-        found = true;
-        let (language, _) = tail.rsplit_once('.').unwrap_or(("", tail));
+        let language = if let Some((language, _)) = crate::video_files::numbered_ass_tail(tail) {
+            language
+        } else {
+            if !crate::video_files::is_subtitle_tail(tail) { continue; }
+            tail.rsplit_once('.').map_or("", |(language, _)| language)
+        };
         let lower = language.to_ascii_lowercase();
+        if matches!(lower.as_str(), "zh-original" | "en-original" | "original-zh" | "original-en") { return Some("双语字幕"); }
+        if lower == "en-zh" { return Some("英中字幕"); }
+        if lower == "und" {
+            raw = true;
+            continue;
+        }
+        found = true;
+        foreign |= crate::polish::is_source_lang(&path);
         zh |= lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") || lower == "ai-zh";
         en |= lower == "en" || lower.starts_with("en-") || lower.starts_with("en_") || lower == "zh-en";
     }
@@ -3225,7 +3491,9 @@ pub(crate) fn subtitle_file_label(video: &Path) -> Option<&'static str> {
         (true, true, _) => Some("中英字幕"),
         (true, false, _) => Some("中文字幕"),
         (false, true, _) => Some("英文字幕"),
+        (false, false, _) if foreign => Some("外语字幕"),
         (false, false, true) => Some("有字幕"),
+        _ if raw => Some("原文字幕"),
         _ => None,
     }
 }
@@ -3288,7 +3556,6 @@ pub(crate) fn restyle_subtitle(video: &Path, look: &crate::engine::SubLook) -> R
 }
 
 fn restyle_matching_subtitle(video: &Path, look: &crate::engine::SubLook, align_by_id: bool) -> Result<PathBuf, String> {
-    use std::io::Write;
     if align_by_id { align_subtitles(video)?; }
     let stem = video.file_stem().ok_or("视频文件名无效")?.to_string_lossy().to_lowercase();
     let prefix = format!("{stem}.");
@@ -3300,7 +3567,8 @@ fn restyle_matching_subtitle(video: &Path, look: &crate::engine::SubLook, align_
         let rest = name.strip_prefix(&prefix)?;
         let ext = p.extension()?.to_string_lossy().to_ascii_lowercase();
         if !["ass", "srt", "vtt"].contains(&ext.as_str()) { return None }
-        let lang = if rest.starts_with("zh-en.") { 0 } else if rest.starts_with("zh") { 1 } else { 2 };
+        let language = rest.rsplit_once('.').map_or("", |(language, _)| language);
+        let lang = if crate::polish::is_bilingual_language(language) { 0 } else if rest.starts_with("zh") { 1 } else { 2 };
         Some(((lang, ext != "ass"), p))
     }).collect();
     candidates.sort();
@@ -3309,6 +3577,17 @@ fn restyle_matching_subtitle(video: &Path, look: &crate::engine::SubLook, align_
         restyle_file(&sub, look)?;
         return Ok(sub);
     }
+    let target = sub.with_extension("ass");
+    let backup = crate::polish::backup_of(&sub);
+    if backup.exists() { return Err("原字幕已有留底，请检查后重试；未覆盖任何文件".into()) }
+    write_styled_subtitle(&sub, &target, look)?;
+    std::fs::rename(&sub, &backup).map_err(|e| format!("ASS 已生成，但原字幕留底失败：{e}"))?;
+    Ok(target)
+}
+
+/// Create a styled sidecar from an exact subtitle without altering the source.
+pub(crate) fn write_styled_subtitle(sub: &Path, target: &Path, look: &crate::engine::SubLook) -> Result<(), String> {
+    use std::io::Write;
     let cues: Vec<_> = crate::engine::parse_subs(&sub).into_iter().filter(|c| c.end > c.start).collect();
     if cues.is_empty() { return Err("字幕内容无法解析，未转换格式".into()) }
     let (mut text, _, _) = crate::engine::subtitle_style(1.0, false, "", "");
@@ -3316,24 +3595,33 @@ fn restyle_matching_subtitle(video: &Path, look: &crate::engine::SubLook, align_
         if c.end <= c.start { continue }
         text.push_str(&format!("Dialogue: 0,{},{},Default,,0,0,0,,{}\n", crate::engine::ass_time(c.start), crate::engine::ass_time(c.end), c.text.replace('\n', "\\N")));
     }
-    let target = sub.with_extension("ass");
-    let backup = crate::polish::backup_of(&sub);
-    if backup.exists() { return Err("原字幕已有留底，请检查后重试；未覆盖任何文件".into()) }
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&target).map_err(|e| format!("无法创建 ASS 字幕：{e}"))?;
     if let Err(e) = file.write_all(crate::engine::restyle_ass(&text, look).as_bytes()) {
         drop(file);
         let _ = std::fs::remove_file(&target);
         return Err(format!("无法写入 ASS 字幕：{e}"));
     }
-    drop(file);
-    std::fs::rename(&sub, &backup).map_err(|e| format!("ASS 已生成，但原字幕留底失败：{e}"))?;
-    Ok(target)
+    Ok(())
+}
+
+fn restyle_numbered_export_copy(video: &Path, look: &crate::engine::SubLook) -> Result<bool, String> {
+    let Some(caption) = crate::subtitle_transcribe::caption_for_export(video) else { return Ok(false); };
+    let numbered = caption.file_name().and_then(|name| {
+        let tail = name.to_str()?.strip_prefix(video.file_stem()?.to_str()?)?.strip_prefix('.')?;
+        crate::video_files::numbered_ass_tail(tail)
+    }).is_some();
+    if numbered { restyle_ass_only(&caption, look)?; }
+    Ok(numbered)
+}
+
+fn restyle_ass_only(sub: &Path, look: &crate::engine::SubLook) -> Result<(), String> {
+    let text = std::fs::read_to_string(sub).map_err(|e| format!("读不了字幕：{e}"))?;
+    std::fs::write(sub, crate::engine::restyle_ass(&text, look)).map_err(|e| format!("写不了字幕：{e}"))
 }
 
 /// 按样式重写一份 ass 字幕；润色留底也一起改，之后重新润色不会把样式改回去
 pub(crate) fn restyle_file(sub: &Path, look: &crate::engine::SubLook) -> Result<(), String> {
-    let text = std::fs::read_to_string(sub).map_err(|e| format!("读不了字幕：{e}"))?;
-    std::fs::write(sub, crate::engine::restyle_ass(&text, look)).map_err(|e| format!("写不了字幕：{e}"))?;
+    restyle_ass_only(sub, look)?;
     let backup = crate::polish::backup_of(sub);
     if let Ok(t) = std::fs::read_to_string(&backup) {
         let _ = std::fs::write(&backup, crate::engine::restyle_ass(&t, look));
@@ -3350,6 +3638,13 @@ pub(crate) fn embed_sub(video: &Path, bin_dir: &Path) {
     if !ff.exists() {
         return;
     }
+    let ext = video.extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
+    let (container, subtitle_codec) = match ext.as_str() {
+        "mp4" | "m4v" => ("mp4", "mov_text"),
+        "mov" => ("mov", "mov_text"),
+        "mkv" => ("matroska", "srt"),
+        _ => return,
+    };
     let Some(stem) = video.file_stem().map(|s| s.to_string_lossy().to_string()) else {
         return;
     };
@@ -3377,18 +3672,23 @@ pub(crate) fn embed_sub(video: &Path, bin_dir: &Path) {
         kb.cmp(&ka).then_with(|| a.cmp(b))
     });
     let sub = &cands[0];
+    let neutral = parent.join(format!(".sd-embed-{:016x}.srt", rand::random::<u64>()));
+    if crate::polish::plain_subtitle(sub, &neutral).is_err() {
+        let _ = std::fs::remove_file(&neutral);
+        return;
+    }
 
-    let tmp = parent.join(format!("{stem}.embed.tmp.mp4"));
+    let tmp = parent.join(format!("{stem}.embed.tmp.{ext}"));
     let _ = std::fs::remove_file(&tmp);
     let mut cmd = Command::new(&ff);
     cmd.args(["-y", "-loglevel", "error", "-i"]).arg(video);
-    cmd.arg("-i").arg(sub);
+    cmd.arg("-i").arg(&neutral);
     cmd.args([
         // 只留视频和音频，重新塞一条字幕：老文件里那些重复轨也一并不见了
         "-map", "0:v?", "-map", "0:a?", "-map", "1:0",
         // 元数据跟着原件走（标题、作者、原始网址），别在重封装时丢掉
         "-map_metadata", "0",
-        "-c:v", "copy", "-c:a", "copy", "-c:s", "mov_text",
+        "-c:v", "copy", "-c:a", "copy", "-c:s", subtitle_codec, "-f", container,
         "-metadata:s:s:0", "language=chi",
         // 不设为默认：旁边的 .ass 带着色，两条都开就叠着显示。视频拷走时可以手动打开这条
         "-disposition:s:0", "0",
@@ -3399,12 +3699,13 @@ pub(crate) fn embed_sub(video: &Path, bin_dir: &Path) {
     cmd.creation_flags(CREATE_NO_WINDOW);
 
     let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
+    let _ = std::fs::remove_file(&neutral);
     if !ok || !tmp.exists() {
         let _ = std::fs::remove_file(&tmp);
         return;
     }
     // 换文件：先把原件改成 .old，再换上新的；换失败就还原，绝不出现「两个都没了」
-    let bak = parent.join(format!("{stem}.old.mp4"));
+    let bak = parent.join(format!("{stem}.old.{ext}"));
     let _ = std::fs::remove_file(&bak);
     if std::fs::rename(video, &bak).is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -3421,6 +3722,18 @@ pub(crate) fn embed_sub(video: &Path, bin_dir: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn xpc_metadata_403_gets_guidance_without_reclassifying_other_failures() {
+        let raw = "[Xinpianchang] fixture: Unable to download JSON metadata: HTTP Error 403: Forbidden";
+        let message = super::friendly_error(raw);
+        assert!(message.starts_with("新片场拒绝了应用内解析（403）"));
+        assert!(message.ends_with(raw));
+        let other = "[Example] fixture: Unable to download JSON metadata: HTTP Error 403: Forbidden";
+        let media = "[Xinpianchang] fixture: Could not download the media file: HTTP Error 403: Forbidden";
+        assert_eq!(super::friendly_error(other), other);
+        assert_eq!(super::friendly_error(media), media);
+    }
+
     #[test]
     fn subtitle_wait_wakes_the_video_queue() {
         use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
@@ -3491,6 +3804,44 @@ mod tests {
         std::fs::write(&old,"conflict").unwrap();
         assert!(super::align_subtitles(&video).is_err());
         assert_eq!(std::fs::read_to_string(&old).unwrap(),"conflict");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn subtitle_style_updates_only_the_numbered_copy_selected_for_export() {
+        let dir = std::env::temp_dir().join(format!("sd-site-caption-style-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let video = dir.join("Site clip [fixture].mkv");
+        let seed = dir.join("fixture.srt");
+        let base = video.with_extension("zh-en.ass");
+        let older = video.with_extension("zh-en (2).ass");
+        let newest = video.with_extension("zh-en (10).ass");
+        let backup = crate::polish::backup_of(&newest);
+        let media = b"unmodified site video";
+        let original_backup = b"unmodified copy backup";
+        std::fs::write(&video, media).unwrap();
+        std::fs::write(&seed, b"1\n00:00:00,000 --> 00:00:00,900\nPrevious text.\n").unwrap();
+        let mut look = super::VideoOptions::default().look();
+        look.font = "Previous Font".into();
+        for dest in [&base, &older, &newest] { super::write_styled_subtitle(&seed, dest, &look).unwrap(); }
+        std::fs::write(&backup, original_backup).unwrap();
+        let base_before = std::fs::read(&base).unwrap();
+        let older_before = std::fs::read(&older).unwrap();
+        assert_eq!(crate::subtitle_transcribe::caption_for_export(&video), Some(newest.clone()));
+        let queue = super::Videos::new(&dir, &dir);
+        let mut job = super::VideoJob::new("https://www.youtube.com/watch?v=fixture", &dir, super::VideoOptions::default());
+        job.state = "done".into();
+        job.file_path = video.to_string_lossy().into_owned();
+        let id = job.id.clone();
+        *queue.jobs.lock().unwrap() = vec![job];
+        look.font = "New Style Font".into();
+        queue.restyle(&id, look, &dir).unwrap();
+        assert!(std::fs::read_to_string(newest).unwrap().contains("Style: Default,New Style Font,"));
+        assert_eq!(std::fs::read(base).unwrap(), base_before);
+        assert_eq!(std::fs::read(older).unwrap(), older_before);
+        assert_eq!(std::fs::read(backup).unwrap(), original_backup);
+        assert_eq!(std::fs::read(video).unwrap(), media);
+        assert_eq!(super::Videos::new(&dir, &dir).find(&id).unwrap().options.sub_font, "New Style Font");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

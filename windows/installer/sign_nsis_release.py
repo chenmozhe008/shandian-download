@@ -112,7 +112,7 @@ def package_signed_release(release, edition, destination, signtool, makensis, th
         subprocess.run([sys.executable, str(HERE / "make_payload.py"), str(payload), str(work / "payload.zip")], check=True)
         title = "Shandian NAS" if edition == "nas" else "Shandian"
         subprocess.run(
-            [str(makensis), "/WX", "/V3", f"/DAPP_VERSION={version}",
+            [str(makensis), "/INPUTCHARSET", "UTF8", "/WX", "/V3", f"/DAPP_VERSION={version}",
              "/DOUTPUT_NAME=signed-setup.exe", f"/DAPP_TITLE={title}", "bootstrap.nsi"],
             cwd=work,
             check=True,

@@ -19,11 +19,15 @@ for(const kind of ['阿里云盘','夸克网盘','UC 网盘','百度网盘','123
  assert.equal(applied.length,complete?1:0,kind);if(complete){assert.equal(applied[0].files.length,wanted.length);assert.equal(applied[0].token,job.token);if(kind==='百度网盘'){assert.equal(applied[0].files[0].md5,'abcdef1234567890abcdef1234567890');assert.equal(new URL(applied[0].files[0].url).searchParams.get('access_token'),'fake-token')}assert.equal(jobs.length,0)}
 }
  for(const root of ['.']) {
- const s=fs.readFileSync(root+'/ui/app.js','utf8');const immediate=s.includes('if (act === "resume" && (canBaiduWebResume(t) || needsCloudRefresh(t)))');
- const a=s.indexOf(immediate?'    if (act === "resume" && (canBaiduWebResume(t) || needsCloudRefresh(t)))':'    if (act === "resume" && String(t.meta'),b=s.indexOf('    if (act === "open")',a);
- assert.ok(a>=0&&b>a,'定位实际恢复入口，避免测试空代码');
- let dialogs=0;const c=vm.createContext({act:'resume',id:'original',t:{status:'error',kind:'阿里云盘',meta:{req:{url:'shandian-multi:folder'}}},cloudHomes:{阿里云盘:'home'},needsCloudRefresh:()=>true,canBaiduWebResume:()=>false,cloudResumeAttempts:new Set(),beginCloudRefresh:async()=>dialogs++});
- vm.runInContext('async function replay(){'+s.slice(a,b)+'}',c);await c.replay();assert.equal(dialogs,immediate?1:0);await c.replay();assert.equal(dialogs,immediate?2:1);
+ const s=fs.readFileSync(root+'/ui/app.js','utf8');
+ const resumeCase=s.split('\n').find(line=>line.includes('if (act === "resume" && (isLocalAliMulti(t)') && line.includes('return await beginCloudRefresh(t,true)'));
+ assert.ok(resumeCase,'定位当前实际恢复入口');
+ let dialogs=0;
+ const c=vm.createContext({act:'resume',t:{status:'error',kind:'阿里云盘'},
+   isLocalAliMulti:()=>false,isLocalQuarkBound:()=>false,needsCloudRefresh:()=>true,canBaiduWebResume:()=>false,
+   beginCloudRefresh:async(_task,fromContinue)=>{assert.equal(fromContinue,true);dialogs++;}});
+ vm.runInContext('async function replay(){'+resumeCase+'}',c);
+ await c.replay(); await c.replay(); assert.equal(dialogs,2);
  const defs = s.slice(s.indexOf('const cloudHomes ='), s.indexOf('const cloudResumeLinkProviders'));
  const check = vm.runInNewContext(defs+";needsCloudRefresh");
  const old = {id:"fixture",status:"error",kind:"百度网盘",meta:{req:{url:"https://d.pcs.baidu.com/file"}},shandianError:"connection 0 failed: retries=3, status=404"};
@@ -34,7 +38,7 @@ for(const kind of ['阿里云盘','夸克网盘','UC 网盘','百度网盘','123
  const after = s.indexOf('async function acceptCloudRefresh(', before);
  const calls = [];
  const baidu = vm.createContext({
-   URL, isLocalBaiduHttp:()=>false, cloudHomes:{百度网盘:'https://pan.baidu.com/disk/main'}, canBaiduWebResume:()=>true,
+   URL,isLocalAliMulti:()=>false,isLocalQuarkBound:()=>false,isLocalBaiduHttp:()=>false, cloudHomes:{百度网盘:'https://pan.baidu.com/disk/main'}, canBaiduWebResume:()=>true,
    ACTIVE:new Set(), toast(){}, askChoice(){assert.fail('继续下载应直接打开网盘')},
    invoke:async (action,args)=>{calls.push({action,args}); return 'b'.repeat(32);}
  });
@@ -48,7 +52,7 @@ for(const kind of ['阿里云盘','夸克网盘','UC 网盘','百度网盘','123
  assert.deepEqual(calls.map(call=>call.action), ['resume_task']);
  const prompts = [];
  const stale = vm.createContext({
-   URL, isLocalBaiduHttp:()=>true, cloudHomes:{百度网盘:"https://pan.baidu.com/disk/main"}, canBaiduWebResume:()=>false,
+   URL,isLocalAliMulti:()=>false,isLocalQuarkBound:()=>false,isLocalBaiduHttp:()=>true, cloudHomes:{百度网盘:"https://pan.baidu.com/disk/main"}, canBaiduWebResume:()=>false,
    needsCloudRefresh:check, askChoice:async options=>{prompts.push(options);return false;},
    invoke:()=>assert.fail("取消后不应修改原任务或打开网页")
  });
@@ -58,7 +62,7 @@ for(const kind of ['阿里云盘','夸克网盘','UC 网盘','百度网盘','123
  assert.match(prompts[0].desc,/字节为 0.*从头下载/);
  const bgCalls = [];
  const background = vm.createContext({
-   URL, cloudHomes:{百度网盘:"https://pan.baidu.com/disk/main"}, canBaiduWebResume:()=>false,
+   URL,isLocalAliMulti:()=>false,isLocalQuarkBound:()=>false,cloudHomes:{百度网盘:"https://pan.baidu.com/disk/main"}, canBaiduWebResume:()=>false,
    isLocalBaiduHttp:()=>true, pendingBaiduRenewals:new Set(), ACTIVE:new Set(), toast(){},
    needsCloudRefresh:check, askChoice:async()=>{assert.fail("已授权且进度有效时无需打开网页")},
    invoke:async (cmd,args)=>{bgCalls.push(cmd);assert.equal(args.id,old.id);return null;},

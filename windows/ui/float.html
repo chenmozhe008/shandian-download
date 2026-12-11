@@ -65,19 +65,15 @@
     overflow: hidden;
   }
 
-  /* 应用图标：主界面那张琥珀色圆角方块，用纯 CSS 画，免得为浮窗再带一个图片资源。
-     高度贴着右边三行文字，上下齐平，不再是一个小方块孤零零挂在左上 */
-  /* 直接吃主程序那张图标（琥珀渐变 + 白闪电箭头），
-     不再手画黑色闪电——两处图标不一致，看着像两个软件 */
+  /* 图标底色和下载按钮共用 --tint。 */
   .logo {
+    display: block;
     flex: none;
     width: 50px;
     height: 50px;
     border-radius: 13px;
     overflow: hidden;
   }
-  .logo img { width: 100%; height: 100%; display: block; }
-  .logo svg { width: 31px; height: 31px; }
 
   .body { flex: 1; min-width: 0; }
   .head {
@@ -86,6 +82,9 @@
     color: var(--title);
     margin: 0 0 5px;
     letter-spacing: 0.1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   /* 网址再长也不换行：末尾省略号，卡片宽度是固定的 */
   .name {
@@ -174,11 +173,57 @@
     animation: shrink 15s linear forwards;
   }
   @keyframes shrink { to { transform: scaleX(0); } }
+
+  /* 窗口刚跨屏、内容先按新 DPI 绘制时，仍给按钮和底部进度条各自留空间。 */
+  @media (max-width: 408px), (max-height: 115px) {
+    .card { inset: 5px 8px 8px; padding: 5px 10px 12px; gap: 8px; }
+    .logo { width: 34px; height: 34px; border-radius: 8px; }
+    .head { font-size: 13px; margin-bottom: 3px; }
+    .name { font-size: 12px; }
+    .meta { margin-top: 2px; font-size: 11px; }
+    .acts { width: 69px; gap: 4px; }
+    .acts button { height: 23px; padding: 0 3px; font-size: 12px; }
+    .bar { left: 10px; right: 10px; bottom: 4px; height: 3px; }
+  }
+  @media (max-height: 81px) {
+    .card { inset: 3px 6px 5px; padding: 4px 8px 10px; }
+    .logo { width: 29px; height: 29px; }
+    .meta { display: none; }
+    .acts { gap: 3px; }
+    .acts button { height: 19px; font-size: 11px; }
+    .bar { left: 8px; right: 8px; bottom: 3px; }
+  }
 </style>
 </head>
 <body>
   <div class="card">
-    <div class="logo"><img src="assets/logo.svg" alt=""></div>
+    <svg class="logo" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="logo-highlight" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#fff" stop-opacity=".2"/>
+          <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="logo-white" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#ffffff"/>
+          <stop offset="1" stop-color="#fff1e4"/>
+        </linearGradient>
+        <filter id="logo-sh" x="-20%" y="-20%" width="140%" height="140%">
+          <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity=".3"/>
+        </filter>
+        <filter id="logo-ash" x="-30%" y="-30%" width="160%" height="160%">
+          <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#000" flood-opacity=".26"/>
+        </filter>
+      </defs>
+      <g filter="url(#logo-sh)">
+        <rect class="logo-base" x="100" y="100" width="824" height="824" rx="185" style="fill:var(--tint)"/>
+        <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#logo-highlight)"/>
+        <g filter="url(#logo-ash)">
+          <path d="M560 196 L410 470 H520 L452 610 H330 L512 806 L694 610 H566 L640 452 H534 L652 196 Z" fill="url(#logo-white)"/>
+          <rect x="300" y="842" width="424" height="34" rx="17" fill="#fff"/>
+        </g>
+        <rect x="101" y="101" width="822" height="822" rx="184" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="2"/>
+      </g>
+    </svg>
     <div class="body">
       <div class="head" id="head">检测到下载链接</div>
       <div class="name" id="name"></div>

@@ -49,6 +49,21 @@ pub async fn user_task_control(id: &str) -> tokio::sync::OwnedMutexGuard<()> {
     control.epoch.fetch_add(1, Ordering::SeqCst);
     control.gate.clone().lock_owned().await
 }
+
+pub(crate) fn task_control_revision(id: &str, manual: bool) -> u64 {
+    let control = task_control(id);
+    if manual {
+        control.epoch.fetch_add(1, Ordering::SeqCst) + 1
+    } else {
+        control.epoch.load(Ordering::SeqCst)
+    }
+}
+
+pub(crate) async fn unchanged_task_control(id: &str, revision: u64) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    let control = task_control(id);
+    let gate = control.gate.clone().lock_owned().await;
+    (control.epoch.load(Ordering::SeqCst) == revision).then_some(gate)
+}
 pub fn init(app: tauri::AppHandle) {
     let _ = APP.set(app);
 }
@@ -62,8 +77,33 @@ fn public_providers() -> Vec<Value> {
 }
 
 #[tauri::command]
-pub async fn cloud_account_link(provider: String, origin: Option<String>) -> Result<Value, String> {
-    linking::start(provider, origin.unwrap_or_default()).await
+pub async fn cloud_account_link(window: tauri::WebviewWindow, provider: String, origin: Option<String>, change_account: Option<bool>, method: Option<String>, resume_task_id: Option<String>) -> Result<Value, String> {
+    let origin = origin.unwrap_or_default();
+    if let Some(id) = resume_task_id {
+        if provider != "ali" || !origin.is_empty() || method.as_deref() != Some("browser") {
+            return Err("此关联入口仅用于本机阿里云盘续传".into());
+        }
+        return linking::start_alipan_resume(id).await;
+    }
+    if !origin.starts_with("nas:") && matches!(provider.as_str(), "quark" | "ali") {
+        if method.as_deref() == Some("browser") {
+            return linking::start_manual_browser(provider, origin).await;
+        }
+        use tauri::Manager;
+        let state = window.app_handle().state::<AppState>();
+        linking::cancel_pending_browser_for_client(&state, &provider, &origin)?;
+        return crate::cloud_share_login::login(&window, &provider, change_account.unwrap_or(false)).await;
+    }
+    linking::start(provider, origin).await
+}
+
+#[tauri::command]
+pub fn cloud_account_browser_action(ticket: String, action: String, state: State<'_, AppState>) -> Result<Value, String> {
+    linking::manual_browser_action(&state, &ticket, &action)
+}
+
+pub(crate) async fn associate_local_quark(state: &AppState, cookie: String) -> Result<(), String> {
+    linking::associate_local_quark(state, cookie).await
 }
 
 #[tauri::command]
@@ -89,23 +129,7 @@ pub async fn cloud_account_remove(
     let origin = origin.unwrap_or_default();
     linking::invalidate(&state, &provider, &origin)?;
     if origin.starts_with("nas:") {
-        #[cfg(feature = "nas")]
-        {
-            let path = if provider == "pikpak" {
-                "pikpak".into()
-            } else {
-                format!(
-                    "cloud/accounts?provider={}",
-                    url::form_urlencoded::byte_serialize(provider.as_bytes()).collect::<String>()
-                )
-            };
-            crate::nas::cloud_rpc(&state.local, reqwest::Method::DELETE, &path, None).await?;
-            return Ok(());
-        }
-        #[cfg(not(feature = "nas"))]
-        {
-            return Err("当前版本未启用NAS".into());
-        }
+        return Err("当前版本仅支持本机".into());
     }
     let c = manager(&state);
     if provider == "pikpak" {
@@ -321,6 +345,51 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(p: &Path) -> T {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
+pub(crate) use sdk::private_write as write_private_state;
+
+pub(crate) async fn quark_share_cookie(state: &AppState) -> Result<String, String> {
+    let cloud = manager(state);
+    let storage = cloud.accounts.lock().unwrap().get("quark")
+        .filter(|account| account.storage_id > 0 && account.state != "expired")
+        .map(|account| account.storage_id)
+        .ok_or(sdk::ACCOUNT_EXPIRED)?;
+    let data = cloud.sdk().await?.call(
+        reqwest::Method::GET, &format!("/api/admin/storage/get?id={storage}"), None,
+    ).await?;
+    let fields = serde_json::from_str::<Value>(data["addition"].as_str().unwrap_or_default())
+        .unwrap_or_else(|_| data["addition"].clone());
+    fields["cookie"].as_str()
+        .filter(|value| !value.is_empty() && !value.contains(['\r', '\n']))
+        .map(str::to_owned)
+        .ok_or_else(|| sdk::ACCOUNT_EXPIRED.into())
+}
+
+/// 夸克换发 `__puus` 后把最新 Cookie 写回关联记录，重启后不用重新关联。
+pub(crate) async fn quark_update_cookie(state: &AppState, cookie: String) -> Result<(), String> {
+    if cookie.is_empty() || cookie.contains(['\r', '\n']) {
+        return Err("夸克 Cookie 无效".into());
+    }
+    let cloud = manager(state);
+    let storage = cloud.accounts.lock().unwrap().get("quark")
+        .filter(|account| account.storage_id > 0 && account.state != "expired")
+        .map(|account| account.storage_id)
+        .ok_or(sdk::ACCOUNT_EXPIRED)?;
+    let data = cloud.sdk().await?.call(
+        reqwest::Method::GET, &format!("/api/admin/storage/get?id={storage}"), None,
+    ).await?;
+    let mut fields = serde_json::from_str::<Value>(data["addition"].as_str().unwrap_or_default())
+        .unwrap_or_else(|_| data["addition"].clone());
+    if fields["cookie"].as_str() == Some(cookie.as_str()) {
+        return Ok(());
+    }
+    fields["cookie"] = json!(cookie);
+    let mut storage_data = data;
+    storage_data["addition"] = json!(fields.to_string());
+    cloud.sdk().await?.call(
+        reqwest::Method::POST, "/api/admin/storage/update", Some(&storage_data),
+    ).await.map(|_| ())
+}
+
 fn manager(state: &AppState) -> &'static Cloud {
     CLOUD.get_or_init(|| {
         let root = state.local.join("state/cloud");
@@ -656,20 +725,7 @@ pub async fn cloud_account_result(
         return Ok(result);
     }
     if origin.as_deref().unwrap_or("").starts_with("nas:") {
-        #[cfg(feature = "nas")]
-        {
-            return crate::nas::cloud_rpc(
-                &state.local,
-                reqwest::Method::GET,
-                &format!("cloud/account-result?provider={}", provider),
-                None,
-            )
-            .await;
-        }
-        #[cfg(not(feature = "nas"))]
-        {
-            return Err("当前版本未启用NAS".into());
-        }
+        return Err("当前版本仅支持本机".into());
     }
     if provider == "pikpak" {
         let sources = cloud_sources(Some(0), "https".into(), Some(false), state.clone()).await?;
@@ -1124,6 +1180,19 @@ pub fn cloud_device_cancel(id: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pause_invalidates_a_pending_download_address_refresh() {
+        tauri::async_runtime::block_on(async {
+            let id = "fixture-alipan-paused-during-renewal";
+            let revision = task_control_revision(id, true);
+            let pause = user_task_control(id).await;
+            drop(pause);
+            assert!(unchanged_task_control(id, revision).await.is_none());
+            let next = task_control_revision(id, true);
+            assert!(unchanged_task_control(id, next).await.is_some());
+        });
+    }
     fn source() -> Source {
         Source {
             id: "test".into(),

@@ -148,7 +148,6 @@
     } else bar.prepend(b);
   }
 
-  // 只响应应用生成的短期换链令牌，文件清单由本机网关核对。
   try {
     const page=new URL(location.href),token=page.searchParams.get("shandian-refresh");
     if(/^[a-f0-9]{32}$/.test(token || ""))chrome.runtime.sendMessage({type:"cloudRefreshBegin",token}).then(reply=>{

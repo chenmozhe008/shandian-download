@@ -16,6 +16,7 @@ pub const TRAY_ID: &str = "shandian-tray";
 /// 彻底退出：先停内核（Windows 上父进程没了，子进程会一直挂着），再退 App。
 /// 关窗口只是收进托盘，托盘「退出」和 Ctrl+Q 都走这里。
 pub fn quit(app: &AppHandle) {
+    crate::subtitle_jobs::stop_all();
     if let Some(state) = app.try_state::<AppState>() {
         state.baidu.stop();
         let _ = state.engine.lock().map(|mut e| e.stop());

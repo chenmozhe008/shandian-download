@@ -8,7 +8,7 @@ function open(){
   const element=()=>({style:{},children:[],append(...elements){this.children.push(...elements);},
     replaceChildren(){this.children=[];}});
   const nodes={},listeners=[];
-  for(const id of ['batch','batch-actions','results','select-all','download-selected','hint','site-batch-format-row','site-batch-format','site-batch-progress','site-batch-controls','site-batch-verify','site-batch-cancel','site-batch-select-label'])nodes[id]=element();
+  for(const id of ['batch','batch-actions','results','select-all','download-selected','hint','scan-media-fallback','site-batch-format-row','site-batch-format','site-batch-progress','site-batch-controls','site-batch-verify','site-batch-cancel','site-batch-select-label'])nodes[id]=element();
   nodes['site-batch-format'].value='mp3';
   const browser={permissions:{request:async()=>{permissionRequests++;return true;}},
     tabs:{query:async()=>[{id:7,url:'https://pixabay.com/music/'}],connect:(tabId,{name,frameId})=>{calls.push({type:'port',tabId,name,frameId});}},
