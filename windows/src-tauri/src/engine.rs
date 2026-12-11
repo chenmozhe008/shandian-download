@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{Emitter, State};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -273,11 +273,6 @@ fn locate_exe(engine_dir: &Path) -> PathBuf {
             }
         }
     }
-    // 开发期：直接指到 C:/ShandianBuild 的编译产物
-    let dev = PathBuf::from(r"C:\ShandianBuild\gopeed-shandian-amd64.exe");
-    if dev.exists() {
-        return dev;
-    }
     in_data
 }
 
@@ -426,6 +421,7 @@ pub fn start_resume_keeper(app: tauri::AppHandle) {
         let st = app.state::<AppState>();
         let state: &AppState = &st;
         let file = crate::migrate::local_path(&state.local, "resume-on-launch.json");
+        let mut bound_retries: std::collections::HashMap<String, BoundRetry> = std::collections::HashMap::new();
         let mut ready = false;
         for _ in 0..90 {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -454,6 +450,8 @@ pub fn start_resume_keeper(app: tauri::AppHandle) {
         loop {
             // 内核连不上时不覆盖，名单留给下次
             if let Ok(list) = collect_tasks(state).await {
+                crate::cloud_share::reconcile(&app, &list);
+                auto_refresh_bound_cloud(&app, &list, &mut bound_retries);
                 let ids: Vec<&str> = list
                     .iter()
                     .filter(|t| matches!(t.status.as_str(), "running" | "wait") && !t.id.starts_with("pp:") && !t.id.starts_with("xl:") && !t.id.starts_with("cloud:"))
@@ -476,6 +474,8 @@ pub fn start_resume_keeper(app: tauri::AppHandle) {
                     if raw.iter().any(|t| t.status == "error") {
                         crate::ghmirror::rescue(&api, &raw).await;
                     }
+                    let limited = state.settings.lock().unwrap().download_limit != 0;
+                    crate::ghmirror::check_slow_downloads(&app, &api, &raw, limited);
                 }
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
@@ -546,9 +546,14 @@ async fn collect_matching_tasks(state: &AppState, key: Option<&str>) -> Result<V
                     if let Some(got) = probe_res_cached(&key, &path) {
                         t.resolution = Some(got);
                     }
+                    t.subs = cached_subtitle_label(&path.to_string_lossy(), false).map(str::to_owned);
                 }
                 // 文件被手动删了/挪走了 → 标记失效，界面上变灰并写「文件已删除」
                 t.missing = file_missing(&path);
+                if is_video && !t.missing && standalone_kernel_video(t, &dir, &path) {
+                    t.subtitle_generate_local = true;
+                    t.subtitle_export_local = cached_caption_for_export(&path);
+                }
                 // 内核下的文件没有元数据，下完补一次来源链接（只补一次，见 tag_source）
                 if !t.missing {
                     let url = t.url();
@@ -583,6 +588,10 @@ async fn collect_matching_tasks(state: &AppState, key: Option<&str>) -> Result<V
                 task.resolution = probe_res_cached(&key, path);
             }
             task.missing = file_missing(path);
+            if !task.missing && completed_site_subtitle_video(&j, path) {
+                task.subtitle_generate_local = true;
+                task.subtitle_export_local = cached_caption_for_export(path);
+            }
             // 对不上就把真名写回去：下次直接命中，也顺带修好「打开文件夹」
             if real.as_deref().map_or(false, |r| r != recorded) {
                 state.videos.adopt_real_path(&j.id, path);
@@ -647,6 +656,124 @@ pub async fn resume_task(id: String, state: State<'_, AppState>) -> Result<(), S
         .resume(&id)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn resume_alipan_multi(id: String, refresh: bool, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    match continue_bound_multi(&id, &state, refresh, true, false).await {
+        Ok(()) => Ok(serde_json::json!({"state":"ready"})),
+        Err(error) if matches!(error.as_str(), crate::alipan_share::LOGIN | crate::alipan_share::RESUME_ACCOUNT) =>
+            Ok(serde_json::json!({"state":"needsLogin","message":error,"changeAccount":error == crate::alipan_share::RESUME_ACCOUNT})),
+        Err(error) => Err(error),
+    }
+}
+
+#[tauri::command]
+pub async fn resume_quark_multi(id: String, refresh: bool, state: State<'_, AppState>) -> Result<(), String> {
+    continue_bound_multi(&id, &state, refresh, true, true).await
+}
+
+pub(crate) async fn alipan_resume_owner(id: &str, state: &State<'_, AppState>) -> Result<[u8; 32], String> {
+    let (port, token) = endpoint(state);
+    let api = Api::new(port, token);
+    let task = api.list_tasks().await.map_err(|_| "暂时无法读取原下载任务")?
+        .into_iter().find(|task| task.id == id && matches!(task.status.as_str(), "pause" | "error") && crate::alipan_share::is_multi_task(task))
+        .ok_or("原任务已变更，请回到任务重新点击继续")?;
+    let stats = api.stats(id).await.map_err(|_| "暂时无法读取原任务的分段记录")?;
+    crate::alipan_share::resume_owner(&task, &stats).ok_or_else(|| "无法确认原任务的阿里云盘账号，请用客户端扫码。".into())
+}
+
+async fn continue_bound_multi(id: &str, state: &State<'_, AppState>, refresh: bool, manual: bool, quark: bool) -> Result<(), String> {
+    use crate::cloud_share::quark_resume;
+    let revision = crate::cloud::task_control_revision(id, manual);
+    let (port, token) = endpoint(state);
+    let api = Api::new(port, token);
+    let mut task = api.list_tasks().await.map_err(|e| e.to_string())?.into_iter()
+        .find(|task| task.id == id && if quark { quark_resume::is_bound(task) } else { crate::alipan_share::is_multi_task(task) })
+        .ok_or("找不到支持后台续传的原网盘任务")?;
+    if refresh && matches!(task.status.as_str(), "running" | "wait") {
+        let Some(_control) = crate::cloud::unchanged_task_control(id, revision).await else { return Ok(()); };
+        api.pause(id).await.map_err(|e| e.to_string())?;
+        task.status = "pause".into();
+    }
+    if task.status != "error" && !(manual && task.status == "pause") {
+        return Ok(());
+    }
+    let updates = if quark {
+        quark_resume::renew(&api, &task, state, manual).await
+    } else { crate::alipan_share::renew_multi(&api, &task, state, refresh, || {
+        if manual {
+            if let Some(app) = APP.get() {
+                let _ = app.emit("alipan-renewing", id);
+            }
+        }
+    }).await };
+    // A user pause or removal must win even if the provider is still issuing URLs.
+    let Some(_control) = crate::cloud::unchanged_task_control(id, revision).await else { return Ok(()); };
+    if let Some(updates) = updates? {
+        crate::cloud_resume::refresh(&api, id, &updates).await?;
+    } else if manual {
+        api.resume(id).await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 云端多文件任务（夸克/阿里）自动换链：只在任务真的报错（内核判定下不动了）时重取地址。
+/// 正在下的时候完全不打扰；重试后有新字节就清零，连续多次没有进展才停下等用户手动继续。
+struct BoundRetry {
+    attempts: u32,
+    next_at: std::time::Instant,
+    downloaded: u64,
+}
+
+/// 第 n 次重试之后等多久再试（秒）。第一次报错立刻试，之后逐步退避。
+const BOUND_RETRY_DELAYS: [u64; 6] = [20, 40, 60, 120, 180, 300];
+const BOUND_MAX_ATTEMPTS: u32 = BOUND_RETRY_DELAYS.len() as u32;
+
+fn auto_refresh_bound_cloud(
+    app: &tauri::AppHandle,
+    tasks: &[crate::api::Task],
+    retries: &mut std::collections::HashMap<String, BoundRetry>,
+) {
+    use tauri::Manager;
+    let now = std::time::Instant::now();
+    retries.retain(|id, _| tasks.iter().any(|task| task.id == *id));
+    for task in tasks.iter().filter(|task| !task.id.contains(':')) {
+        let quark = crate::cloud_share::quark_resume::is_bound(task);
+        if !quark && !crate::alipan_share::is_multi_task(task) {
+            continue;
+        }
+        if matches!(task.status.as_str(), "pause" | "done") {
+            retries.remove(&task.id);
+            continue;
+        }
+        let downloaded = task.downloaded();
+        let entry = retries.entry(task.id.clone()).or_insert(BoundRetry {
+            attempts: 0,
+            next_at: now,
+            downloaded,
+        });
+        // 换了地址、又下了新字节：算恢复，计数清零，下次再卡住重新从第一次开始。
+        if downloaded > entry.downloaded {
+            entry.downloaded = downloaded;
+            entry.attempts = 0;
+            entry.next_at = now;
+        }
+        if task.status != "error" || entry.attempts >= BOUND_MAX_ATTEMPTS || now < entry.next_at {
+            continue;
+        }
+        let wait = BOUND_RETRY_DELAYS[entry.attempts.min(BOUND_MAX_ATTEMPTS - 1) as usize];
+        entry.attempts += 1;
+        entry.next_at = now + Duration::from_secs(wait);
+        let (app, id) = (app.clone(), task.id.clone());
+        tauri::async_runtime::spawn(async move {
+            let _ = continue_bound_multi(&id, &app.state::<AppState>(), false, false, quark).await;
+        });
+        crate::app_log::record(
+            "cloud-share",
+            &format!("auto-refresh task={} attempt={} delay={wait}s", task.id, entry.attempts),
+        );
+    }
 }
 
 /// 删除任务。also_files=false 只删任务记录（进下载历史）；
@@ -777,6 +904,7 @@ pub async fn delete_task(
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
+    KernelSubtitleWork::cancel(&id);
     let result = recycle_kernel_files(&state, files).await;
     if result.is_err() {
         crate::trash::mark_files_kept(&state.base, &id);
@@ -1177,9 +1305,9 @@ pub(crate) fn subtitle_style(scale: f32, colorize: bool, color_zh: &str, color_e
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubLook {
-    /// 中文（第一行）字号倍率，1 = 画面高度的 4.2%
+    /// 主字幕（第一行）字号倍率，1 = 画面高度的 4.2%
     pub scale: f32,
-    /// 英文（第二行）字号倍率，和中文同一个基准；默认 0.86（比中文小一号）
+    /// 副字幕（第二行）字号倍率，和主字幕同一个基准；默认 0.86
     #[serde(default = "en_scale")]
     pub scale_en: f32,
     pub colorize: bool,
@@ -1801,6 +1929,62 @@ fn resolve_task_file(task: &crate::api::Task, dir: &Path) -> Option<(PathBuf, bo
     Some((dir.join(name), vid))
 }
 
+fn downloaded_subtitle_video(path: &Path) -> bool {
+    path.is_absolute()
+        && path.extension().is_some_and(|ext| {
+            crate::subtitle_transcribe::VIDEO_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known))
+        })
+        && crate::video_files::regular(path).is_ok_and(|metadata| metadata.len() > 0)
+}
+
+fn standalone_kernel_video(task: &crate::api::Task, dir: &Path, path: &Path) -> bool {
+    // Reuse the task's resolved source, but don't accept an outside path
+    // or a collection's representative video as a standalone source.
+    task.status == "done" && !task.id.contains(':')
+        && !task.url().starts_with("shandian-multi:") && task.content_folder().is_none()
+        && task.files().len() <= 1 && path.parent() == Some(dir)
+        && path.strip_prefix(dir).is_ok_and(|relative| {
+            let mut components = relative.components();
+            matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
+        })
+        && downloaded_subtitle_video(path)
+}
+
+fn completed_site_subtitle_video(job: &crate::videos::VideoJob, path: &Path) -> bool {
+    // Collection episodes have their own v: task ID and local file. They use
+    // the same eligibility as standalone site videos, never the parent row.
+    job.state == "done" && !job.options.audio_only && !job.collided && downloaded_subtitle_video(path)
+}
+
+async fn completed_kernel_subtitle_video(id: &str, state: &State<'_, AppState>) -> Result<PathBuf, String> {
+    if id.contains(':') { return Err("这条任务没有可处理的本地视频".into()); }
+    let (port, token) = endpoint(state);
+    let tasks = Api::new(port, token).list_tasks().await.map_err(|e| e.to_string())?;
+    let task = tasks.iter().find(|task| task.id == id && task.status == "done")
+        .ok_or("找不到已下载的视频任务")?;
+    let dir = task_dir(task, state);
+    let (path, is_video) = resolve_task_file(task, &dir).ok_or("找不到已下载的视频文件")?;
+    if !is_video || !standalone_kernel_video(task, &dir, &path) {
+        return Err("这条任务没有可处理的独立本地视频".into());
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+pub async fn detect_task_subtitle_language(id: String, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let path = if let Some(vid) = id.strip_prefix("v:") {
+        let job = state.videos.find(vid).ok_or("找不到已下载的视频任务")?;
+        let path = PathBuf::from(&job.file_path);
+        if !completed_site_subtitle_video(&job, &path) { return Err("这条任务没有可处理的独立本地视频".into()); }
+        path
+    } else {
+        completed_kernel_subtitle_video(&id, &state).await?
+    };
+    let bin = state.tools.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::subtitle_transcribe::detect_language(&path, &bin))
+        .await.map_err(|_| "语言检测未完成".into())
+}
+
 /// 打开这条任务下到的文件（Mac 版 DownloadStore.open）：
 /// 用系统默认程序打开；文件不在就退化成 reveal（定位到所在文件夹）。
 #[tauri::command]
@@ -2181,24 +2365,529 @@ pub async fn ollama_models() -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(crate::polish::models).await.map_err(|e| e.to_string())
 }
 
+// Kernel tasks don't have a VideoJob stage. Reserve the task for generation
+// or export and let task removal stop publication even when it leaves the video.
+type KernelSubtitleFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
+struct KernelSubtitleWork {
+    id: String,
+    active: KernelSubtitleFlag,
+}
+
+impl KernelSubtitleWork {
+    fn pending() -> &'static Mutex<std::collections::HashMap<String, KernelSubtitleFlag>> {
+        static PENDING: OnceLock<Mutex<std::collections::HashMap<String, KernelSubtitleFlag>>> = OnceLock::new();
+        PENDING.get_or_init(Default::default)
+    }
+
+    fn begin(id: &str) -> Result<Self, String> {
+        let mut pending = Self::pending().lock().unwrap_or_else(|error| error.into_inner());
+        if pending.contains_key(id) { return Err("这条视频的字幕正在处理，请稍后重试".into()); }
+        let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        pending.insert(id.to_owned(), active.clone());
+        Ok(Self { id: id.to_owned(), active })
+    }
+
+    fn active(&self) -> bool {
+        self.active.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn cancel(id: &str) {
+        if let Some(active) = Self::pending().lock().unwrap_or_else(|error| error.into_inner()).get(id) {
+            active.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for KernelSubtitleWork {
+    fn drop(&mut self) {
+        Self::pending().lock().unwrap_or_else(|error| error.into_inner()).remove(&self.id);
+    }
+}
+
+pub(crate) struct DownloadSubtitleGeneration {
+    pub(crate) look: Option<SubLook>,
+    pub(crate) source_language: Option<String>,
+    pub(crate) proofread: bool,
+    pub(crate) force_transcribe: bool,
+    pub(crate) save_copy: bool,
+    pub(crate) export_window: Option<tauri::WebviewWindow>,
+}
+
+pub(crate) fn notify_subtitle_auto_export(window: &tauri::WebviewWindow, id: &str, generated: &LocalSubtitleGeneration) {
+    let _ = window.emit("task-subtitle-auto-export", serde_json::json!({
+        "id": id, "path": generated.path, "sourceLanguage": generated.source_language,
+    }));
+}
+
 /// 润色这个视频的字幕。Ollama 没开时只修结构（去重复、拼整句、标点归位）
 #[tauri::command]
-pub async fn polish_task(id: String, state: State<'_, AppState>) -> Result<bool, String> {
-    let vid = id.strip_prefix("v:").ok_or("只有视频网站的任务有字幕")?.to_string();
+pub async fn polish_task(
+    window: tauri::WebviewWindow, id: String, action: Option<crate::videos::SubtitleAction>,
+    look: Option<SubLook>, source_language: Option<String>, proofread: Option<bool>, force_transcribe: Option<bool>,
+    save_copy: Option<bool>, auto_export: Option<bool>, state: State<'_, AppState>,
+) -> Result<bool, String> {
+    use crate::videos::{subtitle_file_label, SubtitleAction};
+    // The standalone menu sends proofread explicitly, including false. Keep
+    // legacy generation calls (for example the collection drawer) unchanged.
+    if let Some(action) = action.filter(|action| action.generation() && (proofread.is_some() || source_language.is_some() || force_transcribe == Some(true) || save_copy == Some(true) || auto_export == Some(true))) {
+        let request = DownloadSubtitleGeneration {
+            look, source_language, proofread: proofread.unwrap_or(false),
+            force_transcribe: force_transcribe.unwrap_or(false), save_copy: save_copy.unwrap_or(false),
+            export_window: auto_export.unwrap_or(false).then(|| window.clone()),
+        };
+        if let Some(vid) = id.strip_prefix("v:") {
+            let job = state.videos.find(vid).ok_or("任务不存在")?;
+            if !completed_site_subtitle_video(&job, Path::new(&job.file_path)) {
+                return Err("这条任务没有可处理的独立本地视频".into());
+            }
+            if !state.videos.process_subtitles_with(vid, None, &state.tools.dir, action, Some(request)) {
+                return Err("这集字幕正在处理".into());
+            }
+            return Ok(true);
+        }
+        let work = KernelSubtitleWork::begin(&id)?;
+        let path = completed_kernel_subtitle_video(&id, &state).await?;
+        let bin = state.tools.dir.clone();
+        let local = state.local.clone();
+        let preferred = state.settings.lock().unwrap().polish_model.clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            use tauri::Emitter;
+            let report = |message: &str| {
+                let _ = window.emit("subtitle-processing-progress", serde_json::json!({"id": id, "message": message}));
+            };
+            let look = request.look.unwrap_or_else(|| crate::videos::VideoOptions::default().look());
+            let result = generate_styled_subtitle(&path, &bin, &local, &preferred, action, &look,
+                request.source_language, request.proofread, request.force_transcribe, request.save_copy, || work.active() && downloaded_subtitle_video(&path), &report)?;
+            if result.proofread_skipped > 0 {
+                report(&format!("{} 条未完成校对，已保留原文", result.proofread_skipped));
+            }
+            // The export command must be able to claim this same download ID.
+            let export = work.active() && downloaded_subtitle_video(&path);
+            drop(work);
+            if export {
+                if let Some(window) = request.export_window {
+                    notify_subtitle_auto_export(&window, &id, &result);
+                }
+            }
+            Ok(true)
+        }).await.map_err(|_| "字幕处理未完成".to_owned())?;
+    }
+    let original = action == Some(SubtitleAction::Original);
+    let generate = action.is_some_and(SubtitleAction::generation);
+    let Some(vid) = id.strip_prefix("v:").map(str::to_owned) else {
+        if !generate { return Err("该任务没有可润色的字幕".into()); }
+        let (port, token) = endpoint(&state);
+        let tasks = Api::new(port, token).list_tasks().await.map_err(|e| e.to_string())?;
+        let task = tasks.iter().find(|task| task.id == id && task.status == "done")
+            .ok_or("找不到已下载的视频任务")?;
+        let (path, video) = resolve_task_file(task, &task_dir(task, &state))
+            .ok_or("找不到已下载的视频文件")?;
+        if !video || !path.is_file() { return Err("该任务没有可处理的视频".into()); }
+        let bin = state.tools.dir.clone();
+        let local = state.local.clone();
+        let preferred = state.settings.lock().unwrap().polish_model.clone();
+        let action = action.ok_or("请选择字幕语言")?;
+        let report = move |message: &str| {
+            use tauri::Emitter;
+            let _ = window.emit("subtitle-processing-progress", serde_json::json!({"id": id, "message": message}));
+        };
+        return tauri::async_runtime::spawn_blocking(move || {
+            let result = generate_video_subtitle(&path, &bin, &local, &preferred, action, look.as_ref(), false, &report)?;
+            if action == SubtitleAction::ChineseEnglish {
+                crate::videos::embed_sub(&path, &bin);
+            }
+            Ok(true)
+        }).await.map_err(|_| "字幕处理未完成".to_owned())?;
+    };
     let job = state.videos.find(&vid).ok_or("任务不存在")?;
-    if job.file_path.is_empty() || crate::polish::find_sub(Path::new(&job.file_path)).is_none() {
-        return Err("这个视频没有中文字幕文件".into());
+    let path = Path::new(&job.file_path);
+    if job.state != "done" || !path.is_file() || job.options.audio_only {
+        return Err("找不到已下载的视频".into());
+    }
+    let label = subtitle_file_label(path);
+    if original {
+        if label.is_some() {
+            return Err("该视频已有字幕，请刷新任务后查看".into());
+        }
+        if !state.videos.process_subtitles(&vid, None, &state.tools.dir, SubtitleAction::Original) {
+            return Err("这集字幕正在处理".into());
+        }
+        return Ok(true);
+    }
+    if generate {
+        if job.subtitles_processed() {
+            return Err("该视频已有字幕，请刷新任务后查看".into());
+        }
+    } else if crate::polish::find_sub(path).is_none() {
+        return Err("没有找到可处理的字幕，可先获取字幕".into());
+    }
+    if matches!(action, Some(SubtitleAction::Polish | SubtitleAction::Translate)) && job.subtitles_processed() {
+        return Err("这集字幕已处理，可选择「重新润色字幕」".into());
+    }
+    let foreign_only = matches!(label, Some("英文字幕" | "外语字幕"));
+    if action == Some(SubtitleAction::Translate) && !foreign_only {
+        return Err("字幕状态已变化，请刷新任务后查看".into());
     }
     let local = state.local.clone();
     let preferred = state.settings.lock().unwrap().polish_model.clone();
-    let model = tauri::async_runtime::spawn_blocking(move || crate::subtitle_ai::model(&local, &preferred))
-        .await.map_err(|_| "AI 字幕检测未完成")?;
+    let (remote, model) = tauri::async_runtime::spawn_blocking(move || {
+        let remote = crate::subtitle_ai::selected_provider(&local) != "ollama";
+        (remote, crate::subtitle_ai::model(&local, &preferred))
+    }).await.map_err(|_| "AI 字幕检测未完成")?;
     let refined = model.is_some();
-    if !refined && crate::videos::subtitle_file_label(Path::new(&job.file_path)) == Some("英文字幕") {
-        return Err("视频已有英文字幕。翻译成中文需要先在「设置 → 视频网站工具」配置可用的 AI 字幕服务。".into());
+    if (generate || remote) && !refined {
+        return Err("当前 AI 字幕服务不可用，请在「设置 → 视频工具与字幕」测试连接".into());
     }
-    state.videos.polish(&vid, model, &state.tools.dir);
+    if !refined && foreign_only {
+        return Err("翻译需要可用的 AI 字幕服务，请在「设置 → 视频工具与字幕」检查连接".into());
+    }
+    if !state.videos.process_subtitles(&vid, model, &state.tools.dir, action.unwrap_or(SubtitleAction::Polish)) {
+        return Err("这集字幕正在处理".into());
+    }
     Ok(refined)
+}
+
+fn generate_video_subtitle(
+    path: &Path, bin: &Path, local: &Path, preferred: &str,
+    action: crate::videos::SubtitleAction, look: Option<&SubLook>, use_original: bool, report: impl Fn(&str),
+) -> Result<crate::polish::GeneratedSubtitle, String> {
+    report("等待字幕处理…");
+    let _turn = crate::polish::SUBTITLE_WORKER.lock().unwrap_or_else(|err| err.into_inner());
+    let model = subtitle_task_model(local, preferred, action.language().is_some(), &report)?;
+    let source = if use_original || action.needs_original() {
+        crate::subtitle_transcribe::original_source(path, bin, &report)?
+    } else {
+        crate::subtitle_transcribe::source(path, bin, &report)?
+    };
+    finish_subtitle_translation(path, source, model.as_ref(), action, look, &report)
+}
+
+fn subtitle_task_model(local: &Path, preferred: &str, needed: bool, report: &impl Fn(&str))
+    -> Result<Option<crate::subtitle_ai::Model>, String>
+{
+    if !needed { return Ok(None); }
+    report("正在连接 AI 字幕服务…");
+    crate::subtitle_ai::model(local, preferred).map(Some)
+        .ok_or_else(|| "当前 AI 字幕服务不可用，请在设置中测试连接".into())
+}
+
+fn finish_subtitle_translation(
+    output_video: &Path, source: PathBuf, model: Option<&crate::subtitle_ai::Model>,
+    action: crate::videos::SubtitleAction, look: Option<&SubLook>, report: &impl Fn(&str),
+) -> Result<crate::polish::GeneratedSubtitle, String> {
+    let (Some(language), Some(model)) = (action.language(), model) else {
+        return Ok(crate::polish::GeneratedSubtitle {path:source,review_skipped:0,pending_review:None});
+    };
+    let style = subtitle_style(1.0, false, "", "");
+    let result = crate::polish::generate_languages(output_video, &source, model, language, &style, &|stage| {
+        report(&stage.text("正在翻译"));
+    })?;
+    if let Some(look) = look.filter(|_| crate::polish::is_bilingual_language(language)) {
+        crate::videos::restyle_file(&result.path, look)?;
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn pick_subtitle_video(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let formats: Vec<_> = crate::subtitle_transcribe::VIDEO_EXTENSIONS.iter().chain(crate::subtitle_transcribe::AUDIO_EXTENSIONS).copied().collect();
+    let dialog = app.dialog().file().set_parent(&window).set_title("选择要生成字幕的音视频")
+        .add_filter("音视频文件", &formats);
+    let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
+        .await.map_err(|_| "无法打开音视频选择窗口")?;
+    Ok(picked.map(|p| p.to_string()))
+}
+
+/// Read the card metadata independently of audio language detection.
+#[tauri::command]
+pub async fn local_subtitle_file_sizes(paths: Vec<String>) -> Result<Vec<Option<u64>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        paths.into_iter().map(|path| {
+            let path = PathBuf::from(path);
+            crate::subtitle_transcribe::local_media(&path)
+                .then(|| crate::video_files::regular(&path).ok().map(|metadata| metadata.len()))
+                .flatten()
+        }).collect()
+    }).await.map_err(|_| "无法读取音视频大小".to_owned())
+}
+
+#[derive(Serialize)]
+pub struct LocalSubtitleFolder {
+    folder: PathBuf,
+    videos: Vec<PathBuf>,
+    warning: Option<String>,
+}
+
+fn local_subtitle_folder(folder: PathBuf) -> LocalSubtitleFolder {
+    use std::os::windows::fs::MetadataExt;
+    let mut videos = Vec::new();
+    let mut unreadable = 0;
+    let mut warning = None;
+    let mut seen = 0;
+    let mut pending = vec![folder.clone()];
+    'scan: while let Some(dir) = pending.pop() {
+        if !dir.is_absolute() || crate::video_files::check_stage(&dir).is_err() {
+            unreadable += 1;
+            continue;
+        }
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(_) => { unreadable += 1; continue; }
+        };
+        for entry in entries {
+            seen += 1;
+            if seen > 20_000 {
+                videos.clear();
+                warning = Some("目录过大，请分开拖入较小的文件夹（单个合集最多 500 个视频）".into());
+                break 'scan;
+            }
+            let Ok(entry) = entry else { unreadable += 1; continue; };
+            let path = entry.path();
+            let Ok(info) = std::fs::symlink_metadata(&path) else { unreadable += 1; continue; };
+            if info.file_attributes() & 0x400 != 0 { continue; }
+            if info.is_dir() && !entry.file_name().to_string_lossy().starts_with(".sd-sub-") {
+                pending.push(path);
+            } else if info.is_file() && crate::thumbs::is_video(&path.to_string_lossy()) {
+                videos.push(path);
+                if videos.len() > 500 {
+                    videos.clear();
+                    warning = Some("目录过大，请分开拖入较小的文件夹（单个合集最多 500 个视频）".into());
+                    break 'scan;
+                }
+            }
+        }
+    }
+    if warning.is_none() && unreadable > 0 {
+        warning = Some(format!("有 {unreadable} 项无法读取，已跳过"));
+    }
+    videos.sort();
+    LocalSubtitleFolder { folder, videos, warning }
+}
+
+#[cfg(test)]
+#[test]
+fn local_subtitle_folder_finds_nested_videos_without_importing_other_files() {
+    let folder = std::env::temp_dir().join(format!("subtitle-folder-test-{:016x}", rand::random::<u64>()));
+    std::fs::create_dir(&folder).unwrap();
+    let sub = folder.join("第 2 课");
+    let staging = folder.join(".sd-sub-test");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::create_dir(&staging).unwrap();
+    let videos = [folder.join("第一课.MP4"), sub.join("第二课.mkv")];
+    for path in videos.iter().cloned().chain([folder.join("对白.wav"), folder.join("说明.txt"), staging.join("partial.mp4")]) {
+        std::fs::write(path, b"fixture").unwrap();
+    }
+    let result = local_subtitle_folder(folder.clone());
+    assert_eq!(result.folder, folder);
+    assert_eq!(result.warning, None);
+    assert_eq!(result.videos.len(), 2);
+    assert!(videos.iter().all(|path| result.videos.contains(path)));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[tauri::command]
+pub async fn scan_local_subtitle_folders(paths: Vec<String>) -> Result<Vec<LocalSubtitleFolder>, String> {
+    if paths.len() > 32 { return Err("一次最多拖入 32 个文件夹，请分批拖入".into()); }
+    tauri::async_runtime::spawn_blocking(move || paths.into_iter().map(|path| local_subtitle_folder(PathBuf::from(path))).collect())
+        .await.map_err(|_| "未能读取拖入的文件夹".to_owned())
+}
+
+#[tauri::command]
+pub async fn local_subtitle_cover(path: String, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let video = PathBuf::from(&path);
+    if !crate::thumbs::is_video(&path) { return Ok(None); }
+    let base = state.local.clone();
+    let bin = state.tools.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !crate::subtitle_transcribe::local_media(&video) { return None; }
+        crate::thumbs::cached_frame(&base, &bin, "subtitle-local", &video)
+    }).await.map_err(|_| "视频封面未读取".to_owned())
+}
+
+#[tauri::command]
+pub fn local_subtitle_capacity() -> usize {
+    // One extra job can be in the online phase without holding a Whisper slot.
+    crate::subtitle_cpu::plan().workers + 1
+}
+
+#[tauri::command]
+pub async fn detect_local_subtitle_language(path: String, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let path = PathBuf::from(path);
+    if !crate::subtitle_transcribe::local_media(&path) { return Err("请选择可读取的本地音视频文件".into()); }
+    let bin = state.tools.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::subtitle_transcribe::detect_language(&path, &bin))
+        .await.map_err(|_| "语言检测未完成".into())
+}
+
+#[tauri::command]
+pub async fn style_local_subtitle(media: String, path: String, look: SubLook) -> Result<String, String> {
+    let media = PathBuf::from(media);
+    let path = PathBuf::from(path);
+    check_local_subtitle_file(&media, &path)?;
+    tauri::async_runtime::spawn_blocking(move || apply_local_subtitle_style(path, &look)
+        .map(|path| path.to_string_lossy().into_owned()))
+        .await.map_err(|_| "字幕样式未更新".to_owned())?
+}
+
+fn check_local_subtitle_file(media: &Path, path: &Path) -> Result<(), String> {
+    if !crate::subtitle_transcribe::local_media(&media) || !path.is_file() || path.parent() != media.parent()
+        || !media.file_stem().and_then(|stem| stem.to_str()).zip(path.file_stem().and_then(|stem| stem.to_str()))
+            .is_some_and(|(media, subtitle)| subtitle == media || subtitle.strip_prefix(media).is_some_and(|tail| tail.starts_with('.'))) {
+        return Err("找不到此任务的字幕文件".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn export_local_subtitled_video(
+    window: tauri::WebviewWindow, id: String, media: String, subtitle: String, source_language: Option<String>,
+    choice: Option<crate::subtitle_transcribe::CaptionExportChoice>, state: State<'_, AppState>,
+) -> Result<crate::subtitle_transcribe::CaptionExportResult, String> {
+    let video = PathBuf::from(&media);
+    let subtitle = PathBuf::from(subtitle);
+    check_local_subtitle_file(&video, &subtitle)?;
+    if !crate::thumbs::is_video(&media) { return Err("只有视频可以导出带字幕的视频文件".into()); }
+    let bin = state.tools.dir.clone();
+    let run = crate::subtitle_jobs::RunGuard::claim(None)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        run.scoped(|| crate::subtitle_transcribe::export_with_caption(
+            &video, &subtitle, &bin, source_language.as_deref(), choice, || run.active(), |message| {
+                if run.active() {
+                    let _ = window.emit("local-subtitle-export-progress", serde_json::json!({"id":id,"message":message}));
+                }
+            }))
+    }).await.map_err(|_| "导出任务中断".to_owned())?
+}
+
+fn apply_local_subtitle_style(path: PathBuf, look: &SubLook) -> Result<PathBuf, String> {
+    match path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("ass") => { crate::videos::restyle_file(&path, look)?; Ok(path) }
+        Some("srt" | "vtt") => {
+            let target = path.with_extension("ass");
+            crate::videos::write_styled_subtitle(&path, &target, look)?;
+            Ok(target)
+        }
+        _ => Err("该字幕格式不支持样式设置".into()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSubtitleGeneration {
+    path: PathBuf,
+    pub(crate) review_skipped: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_key: Option<String>,
+    pub(crate) proofread_skipped: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    proofread_details: Vec<crate::polish::ProofreadSkipRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_language: Option<String>,
+}
+
+#[tauri::command]
+pub async fn generate_local_subtitle(
+    window: tauri::WebviewWindow, id: String, path: String, action: crate::videos::SubtitleAction, look: SubLook,
+    source_language: Option<String>, proofread: Option<bool>, force_transcribe: Option<bool>, save_copy: Option<bool>,
+    run_token: Option<u32>, state: State<'_, AppState>,
+) -> Result<LocalSubtitleGeneration, String> {
+    use tauri::Emitter;
+    let run = crate::subtitle_jobs::RunGuard::claim(run_token)?;
+    let video = PathBuf::from(&path);
+    if !action.generation() || !crate::subtitle_transcribe::local_media(&video) {
+        return Err("请选择可读取的本地音视频文件和字幕语言".into());
+    }
+    let bin = state.tools.dir.clone();
+    let local = state.local.clone();
+    let preferred = state.settings.lock().unwrap().polish_model.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let report = |message: &str| {
+            if run.active() {
+                let _ = window.emit("local-subtitle-progress",
+                    serde_json::json!({"id": id, "runToken": run_token, "message": message}));
+            }
+        };
+        let result = run.scoped(|| generate_styled_subtitle(&video, &bin, &local, &preferred, action, &look,
+            source_language, proofread.unwrap_or(false), force_transcribe.unwrap_or(false), save_copy.unwrap_or(false),
+            || run.active(), &report));
+        // A completed publication takes precedence over a late pause request.
+        if result.is_err() && !run.active() { Err(crate::subtitle_jobs::CANCELLED.into()) } else { result }
+    }).await.map_err(|_| "字幕处理未完成".to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn local_subtitle_review_details(key: String, output: String, state: State<'_, AppState>) -> Result<Vec<crate::review_details::ReviewRow>, String> {
+    let local=state.local.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::review_details::details(&local,&key,Path::new(&output)))
+        .await.map_err(|_| "未能读取复审详情".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn retry_local_subtitle_review(key: String, output: String, number: Option<usize>, state: State<'_, AppState>) -> Result<crate::review_details::ReviewRetryResult,String> {
+    let local=state.local.clone();
+    let preferred=state.settings.lock().unwrap().polish_model.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::review_details::retry(&local,&key,Path::new(&output),&preferred,number))
+        .await.map_err(|_| "未能完成复审重试".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn edit_local_subtitle_review(key: String, output: String, number: usize, zh: Option<String>, en: Option<String>, state: State<'_, AppState>) -> Result<crate::review_details::ReviewRetryResult,String> {
+    let local=state.local.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::review_details::edit(&local,&key,Path::new(&output),number,zh.as_deref(),en.as_deref()))
+        .await.map_err(|_| "未能保存校正".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn discard_local_subtitle_review(key: String, output: String, state: State<'_, AppState>) -> Result<(),String> {
+    let local=state.local.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::review_details::discard(&local,&key,Path::new(&output)))
+        .await.map_err(|_| "未能清理复审记录".to_string())?
+}
+
+pub(crate) fn generate_styled_subtitle(
+    video: &Path, bin: &Path, local: &Path, preferred: &str, action: crate::videos::SubtitleAction, look: &SubLook,
+    source_language: Option<String>, proofread: bool, force_transcribe: bool, save_copy: bool, active: impl Fn() -> bool, report: &impl Fn(&str),
+) -> Result<LocalSubtitleGeneration, String> {
+    use crate::subtitle_transcribe as subtitles;
+    let check_active = || if active() { Ok(()) } else { Err("任务已移除或视频已移走，已取消生成字幕".to_owned()) };
+    check_active()?;
+    let tag = action.language().unwrap_or("original");
+    let source_language = source_language.as_deref().and_then(subtitles::normalized_language).or_else(|| {
+        // Metadata-only here: a failed/unavailable language sample must not
+        // run Whisper twice or permanently name the output "und".
+        if subtitles::caption_needs_source_language(tag) { subtitles::container_language(video, bin) } else { None }
+    });
+    let mut output = subtitles::LocalCaption::new(video, tag, source_language, save_copy)?;
+    let model = subtitle_task_model(local, preferred, action.language().is_some() || proofread, report)?;
+    let source = if force_transcribe {
+        subtitles::local_transcribed_source(video, bin, output.work(), report)?
+    } else {
+        subtitles::local_original_source(video, bin, output.work(), report)?
+    };
+    check_active()?;
+    output.resolve_source(source.language)?;
+    let source_language = output.source_language().map(str::to_owned);
+    let mut source_path = source.path;
+    let mut proofread_skipped = 0;
+    let mut proofread_details = Vec::new();
+    if proofread {
+        let model = model.as_ref().ok_or("原文校对需要可用的 AI 字幕服务")?;
+        let _turn = crate::polish::subtitle_model_lane(model, || report("等待 AI 校对原文…"))?;
+        check_active()?;
+        let checked = crate::polish::proofread_local_source(video, &source_path, &output.work().join("proofread.srt"), model, &|done, total| {
+            report(&format!("正在校对原文 {done}/{total} 条"));
+        })?;
+        proofread_skipped = checked.skipped;
+        proofread_details = checked.details;
+        source_path = checked.path;
+    }
+    check_active()?;
+    let generated = finish_subtitle_translation(output.staged_video(), source_path, model.as_ref(), action, None, report)?;
+    check_active()?;
+    let result = output.publish(generated, look, check_active, report)?;
+    let review_key=result.pending_review.and_then(|pending| crate::review_details::save(local,&result.path,pending).ok());
+    Ok(LocalSubtitleGeneration { path: result.path, review_skipped: result.review_skipped, review_key, proofread_skipped, proofread_details, source_language })
 }
 
 /// 电脑上装的字体（字幕样式里选）。用 GDI 枚举字体族，中文系统上中文字体给的是中文名（微软雅黑、黑体…），
@@ -2230,6 +2919,44 @@ pub fn system_fonts() -> Vec<String> {
     cjk
 }
 
+// Automatic export uses the newly saved subtitle, including a numbered copy.
+pub(crate) fn export_download_caption(
+    video: &Path, bin: &Path, generated: Option<&Path>, source_language: Option<&str>,
+    choice: Option<crate::subtitle_transcribe::CaptionExportChoice>,
+    active: impl Fn() -> bool, progress: impl Fn(&str),
+) -> Result<crate::subtitle_transcribe::CaptionExportResult, String> {
+    if let Some(caption) = generated {
+        check_local_subtitle_file(video, caption)?;
+        crate::subtitle_transcribe::export_with_caption(video, caption, bin, source_language, choice, active, progress)
+    } else {
+        crate::subtitle_transcribe::export(video, bin, choice, active, progress)
+    }
+}
+
+#[tauri::command]
+pub async fn export_subtitled_video(
+    window: tauri::WebviewWindow, id: String, choice: Option<crate::subtitle_transcribe::CaptionExportChoice>,
+    generated_caption: Option<PathBuf>, source_language: Option<String>, state: State<'_, AppState>,
+) -> Result<crate::subtitle_transcribe::CaptionExportResult, String> {
+    let bin = state.tools.dir.clone();
+    let task_id = id.clone();
+    let progress = move |message: &str| {
+        let _ = window.emit("task-subtitle-export-progress", serde_json::json!({"id": task_id, "message": message}));
+    };
+    if let Some(vid) = id.strip_prefix("v:").map(str::to_owned) {
+        let videos = state.videos.clone();
+        return tauri::async_runtime::spawn_blocking(move ||
+            videos.export_subtitled_video(&vid, &bin, choice, generated_caption.as_deref(), source_language.as_deref(), progress))
+            .await.map_err(|_| "导出任务中断".to_owned())?;
+    }
+    let work = KernelSubtitleWork::begin(&id)?;
+    let path = completed_kernel_subtitle_video(&id, &state).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        export_download_caption(&path, &bin, generated_caption.as_deref(), source_language.as_deref(), choice,
+            || work.active(), progress)
+    }).await.map_err(|_| "导出任务中断".to_owned())?
+}
+
 /// 已下载视频现在的字幕样式（「字幕样式」窗口打开时按它显示）
 #[tauri::command]
 pub fn subtitle_look(id: String, state: State<'_, AppState>) -> Result<SubLook, String> {
@@ -2247,19 +2974,41 @@ pub async fn subtitle_fetch(id: String, state: State<'_, AppState>) -> Result<bo
     tauri::async_runtime::spawn_blocking(move || videos.fetch_subs(&vid, &bin)).await.map_err(|e| e.to_string())?
 }
 
-/// 改已下载视频的字幕样式，改完重新嵌进视频
+/// 调整已下载视频的字幕样式。普通下载只改外挂字幕。
 #[tauri::command]
 pub async fn subtitle_restyle(id: String, look: SubLook, state: State<'_, AppState>) -> Result<(), String> {
-    let vid = id.strip_prefix("v:").ok_or("只有视频网站的任务有字幕")?.to_string();
-    let videos = state.videos.clone();
-    let bin = state.tools.dir.clone();
-    tauri::async_runtime::spawn_blocking(move || videos.restyle(&vid, look, &bin)).await.map_err(|e| e.to_string())?
+    if let Some(vid) = id.strip_prefix("v:").map(str::to_owned) {
+        let videos = state.videos.clone();
+        let bin = state.tools.dir.clone();
+        return tauri::async_runtime::spawn_blocking(move || videos.restyle(&vid, look, &bin))
+            .await.map_err(|e| e.to_string())?;
+    }
+    let work = KernelSubtitleWork::begin(&id)?;
+    let path = completed_kernel_subtitle_video(&id, &state).await?;
+    tauri::async_runtime::spawn_blocking(move || restyle_completed_kernel_caption(&path, &look, || work.active()))
+        .await.map_err(|_| "字幕样式调整中断".to_owned())?
+}
+
+fn restyle_completed_kernel_caption(video: &Path, look: &SubLook, active: impl FnOnce() -> bool) -> Result<(), String> {
+    let caption = crate::subtitle_transcribe::caption_for_export(video).ok_or("找不到可调整样式的外挂字幕")?;
+    if !active() || !downloaded_subtitle_video(video) {
+        return Err("任务已移除或视频不再可读，已取消调整字幕样式".into());
+    }
+    check_local_subtitle_file(video, &caption)?;
+    apply_local_subtitle_style(caption, look).map(|_| ())
 }
 
 #[tauri::command]
 pub fn polish_restore(id: String, state: State<'_, AppState>) -> Result<(), String> {
     let vid = id.strip_prefix("v:").ok_or("只有视频网站的任务有字幕")?;
     state.videos.polish_restore(vid, &state.tools.dir)
+}
+
+#[tauri::command]
+pub async fn probe_youtube_subtitles(url: String, state: State<'_, AppState>) -> Result<Option<serde_json::Value>, String> {
+    let (local, bin) = (state.local.clone(), state.tools.dir.clone());
+    tauri::async_runtime::spawn_blocking(move || crate::videos::probe_youtube_subtitles(&local, &bin, &url))
+        .await.map_err(|_| "字幕查询中断".to_owned())
 }
 
 /// 这个视频的字幕和清晰度（新建下载框在后台查）
@@ -2477,8 +3226,20 @@ pub async fn thumb_get(
     let Some((path, is_vid)) = resolve_task_file(task, &dir) else {
         return Ok(None);
     };
-    // 豆瓣和截帧都只对视频有意义
     if !is_vid {
+        if task.status == "done" && path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif")
+        }) {
+            let image = tauri::async_runtime::spawn_blocking(move || {
+                if std::fs::metadata(&path).is_ok_and(|m| m.len() <= 2 << 20) {
+                    crate::thumbs::from_torrent(&base, &id, &path)
+                        .or_else(|| crate::thumbs::ffmpeg(&bin).and_then(|f| crate::thumbs::frame(&base, &id, &path, &f)))
+                } else {
+                    crate::thumbs::ffmpeg(&bin).and_then(|ffmpeg| crate::thumbs::frame(&base, &id, &path, &ffmpeg))
+                }
+            }).await.map_err(|e| e.to_string())?;
+            return Ok(image.map(done));
+        }
         return Ok(None);
     }
     // allow_frame=false 是下载刚开始、文件还截不了帧的时候：海报只要片名，这时就能查
@@ -2799,6 +3560,9 @@ async fn add_link_inner(
         return Err("请在「新建下载」中确认百度网盘分享下载".into());
     }
     if crate::feishu::document_url(url).is_some() { return Err("请在新建下载中选择飞书附件".into()); }
+    if crate::wechat::is_share(url) || crate::wechat::is_preview_page(url) {
+        return Err("请从新建下载解析视频号链接，再下载视频文件".into());
+    }
     // Dropbox、Google Drive 的公开分享链接先换成直接下载的地址
     let direct = crate::links::cloud_direct(url);
     let url = direct.as_str();
@@ -2949,6 +3713,7 @@ async fn add_link_inner(
 // ---------------- 多文件任务 ----------------
 
 struct PendingMulti {
+    quark_resume: Option<crate::cloud_share::quark_resume::Binding>,
     folder: String,
     dir: PathBuf,
     files: Vec<crate::api::MultiFile>,
@@ -2980,6 +3745,10 @@ fn multi_existing(root: &Path, files: &[crate::api::MultiFile]) -> Vec<PathBuf> 
 /// 网盘文件夹：一条任务下载多个文件。整组只问一次重名；有冲突时返回空 id，等 multi_conflict
 #[tauri::command]
 pub async fn add_multi(name: String, dir: Option<String>, files: Vec<crate::api::MultiFile>, state: State<'_, AppState>) -> Result<String, String> {
+    add_multi_bound(name, dir, files, state, None).await
+}
+
+pub(crate) async fn add_multi_bound(name: String, dir: Option<String>, files: Vec<crate::api::MultiFile>, state: State<'_, AppState>, quark_resume: Option<crate::cloud_share::quark_resume::Binding>) -> Result<String, String> {
     let first = files.first().ok_or("没有要下载的文件")?;
     let kind = crate::links::LinkKind::of(&first.url).unwrap_or(crate::links::LinkKind::Http);
     let override_dir = dir.unwrap_or_default();
@@ -3003,7 +3772,7 @@ pub async fn add_multi(name: String, dir: Option<String>, files: Vec<crate::api:
     if !existing.is_empty() {
         let token = format!("{:x}", rand::random::<u64>());
         let total = files.len();
-        pending_multi().lock().unwrap().insert(token.clone(), PendingMulti { folder: folder.clone(), dir: dir.clone(), files });
+        pending_multi().lock().unwrap().insert(token.clone(), PendingMulti { folder: folder.clone(), dir: dir.clone(), files, quark_resume });
         if let Some(app) = APP.get() {
             use tauri::{Emitter, Manager};
             if let Some(w) = app.get_webview_window("main") {
@@ -3014,8 +3783,14 @@ pub async fn add_multi(name: String, dir: Option<String>, files: Vec<crate::api:
         }
         return Ok(String::new());
     }
-    let (port, tok) = endpoint(&state);
-    Api::new(port, tok).add_multi(&folder, &dir.to_string_lossy(), &files).await.map_err(|e| e.to_string())
+    submit_bound_multi(&state, &folder, &dir, &files, quark_resume.as_ref()).await
+}
+
+async fn submit_bound_multi(state: &State<'_, AppState>, folder: &str, dir: &Path, files: &[crate::api::MultiFile], binding: Option<&crate::cloud_share::quark_resume::Binding>) -> Result<String, String> {
+    use crate::cloud_share::quark_resume;
+    let token = binding.map(|data| quark_resume::save(state, data)).transpose()?;
+    let (port, tok) = endpoint(state);
+    Api::new(port, tok).add_multi_labeled(folder, &dir.to_string_lossy(), files, token.as_deref().map(|value| (quark_resume::LABEL, value))).await.map_err(|e| e.to_string())
 }
 
 /// skip：跳过已有的文件；recycle：已有的进回收站后重新下；saveas：另建一个文件夹
@@ -3034,8 +3809,7 @@ pub async fn multi_conflict(token: String, action: String, state: State<'_, AppS
         "saveas" => p.folder = unique_name(&p.dir, &p.folder),
         _ => return Ok(()),
     }
-    let (port, tok) = endpoint(&state);
-    Api::new(port, tok).add_multi(&p.folder, &p.dir.to_string_lossy(), &p.files).await.map_err(|e| e.to_string())?;
+    submit_bound_multi(&state, &p.folder, &p.dir, &p.files, p.quark_resume.as_ref()).await?;
     Ok(())
 }
 
@@ -3226,14 +4000,6 @@ async fn completed_drawer_file(id: &str, index: usize, state: &State<'_, AppStat
     let dir = task_dir(task, state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let path = dir.join(&relative);
-        #[cfg(feature = "nas")]
-        let (dir, path) = if let Some(saved_dir) = nas_dir {
-            let saved = saved_dir.to_string_lossy().replace('\\', "/");
-            let full = format!("{}/{}", saved.trim_end_matches('/'), relative.to_string_lossy().replace('\\', "/"));
-            let root = crate::nas::download_unc_path(&local, &saved)?;
-            let file = crate::nas::download_unc_path(&local, &full)?;
-            (PathBuf::from(root), PathBuf::from(file))
-        } else { (dir, path) };
         if !path.is_file() { return Err("文件不在原位置，或当前无法访问".into()); }
         Ok((dir, path))
     }).await.map_err(|error| error.to_string())?
@@ -3640,6 +4406,20 @@ fn cached_subtitle_label(video: &str, align_by_id: bool) -> Option<&'static str>
     v
 }
 
+fn cached_caption_for_export(video: &Path) -> bool {
+    use std::collections::HashMap;
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (std::time::SystemTime, bool)>>> = OnceLock::new();
+    let Some(dir) = video.parent() else { return false };
+    let Ok(mtime) = std::fs::metadata(dir).and_then(|m| m.modified()) else { return false };
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(&(checked, available)) = cache.lock().unwrap().get(video) {
+        if checked == mtime { return available; }
+    }
+    let available = crate::subtitle_transcribe::caption_for_export(video).is_some();
+    cache.lock().unwrap().insert(video.to_path_buf(), (mtime, available));
+    available
+}
+
 fn video_to_task(j: &crate::videos::VideoJob) -> crate::api::Task {
     use crate::api::{Progress, Request, Resource, Task, TaskMeta};
     let status = match j.state.as_str() {
@@ -3664,6 +4444,8 @@ fn video_to_task(j: &crate::videos::VideoJob) -> crate::api::Task {
         file_state: None,
         subtitle_state: if status != "done" { None } else if j.subs_failed { Some("failed".into()) }
             else if has_sub { Some("available".into()) } else if j.no_subs { Some("none".into()) } else { None },
+        subtitle_generate_local: false,
+        subtitle_export_local: false,
         progress: Some(Progress {
             downloaded: j.downloaded,
             speed: if status == "running" { j.speed } else { 0 },
@@ -3677,7 +4459,11 @@ fn video_to_task(j: &crate::videos::VideoJob) -> crate::api::Task {
                 size: j.total,
                 files: vec![],
             }),
-            req: Some(Request { url: j.url.clone(), labels: Default::default(), extra: Default::default() }),
+            req: Some(Request {
+                url: j.url.clone(),
+                labels: if j.options.audio_only { [("audioOnly".into(), "true".into())].into() } else { Default::default() },
+                extra: Default::default(),
+            }),
             opts: None,
         }),
         shandian_error: if j.error.is_empty() { None } else { Some(j.error.clone()) },
@@ -3711,6 +4497,173 @@ mod tests {
         std::fs::write(dir.join("a(1).mp4"), b"").unwrap();
         assert_eq!(unique_name(&dir, "a.mp4"), "a(2).mp4");
         assert_eq!(unique_name(&dir, "a(1).mp4"), "a(2).mp4");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn standalone_download_subtitle_capabilities_follow_the_files() {
+        let dir = std::env::temp_dir().join(format!("sd-download-caption-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let video = dir.join("已下载.mp4");
+        std::fs::write(&video, b"synthetic video").unwrap();
+        let mut task: crate::api::Task = serde_json::from_value(serde_json::json!({
+            "id": "download-1", "status": "done", "name": "已下载.mp4",
+            "meta": {"req": {"url": "https://example.invalid/download", "labels": {"shandian.source": "天翼云盘"}}}
+        })).unwrap();
+        assert_eq!(resolve_task_file(&task, &dir), Some((video.clone(), true)));
+        assert!(standalone_kernel_video(&task, &dir, &video));
+        assert!(!standalone_kernel_video(&task, &dir.join("elsewhere"), &video));
+
+        let empty = video.with_extension("en.ass");
+        let backup = video.with_extension("en.srt.bak");
+        std::fs::write(&empty, b"").unwrap();
+        std::fs::write(&backup, b"backup").unwrap();
+        assert!(crate::subtitle_transcribe::caption_for_export(&video).is_none());
+        let caption = video.with_extension("en.srt");
+        std::fs::write(&caption, b"1\n00:00:00,000 --> 00:00:00,800\nHello.\n").unwrap();
+        assert_eq!(crate::subtitle_transcribe::caption_for_export(&video), Some(caption.clone()));
+        assert!(cached_caption_for_export(&video));
+        std::fs::remove_file(&caption).unwrap();
+        assert!(crate::subtitle_transcribe::caption_for_export(&video).is_none());
+
+        task.status = "running".into();
+        assert!(!standalone_kernel_video(&task, &dir, &video));
+        task.status = "done".into();
+        task.id = "nas:download-1".into();
+        assert!(!standalone_kernel_video(&task, &dir, &video));
+        task.id = "download-1".into();
+        task.meta.as_mut().unwrap().req.as_mut().unwrap().url = "shandian-multi:合集".into();
+        assert!(!standalone_kernel_video(&task, &dir, &video));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collection_episode_subtitle_eligibility_requires_real_finished_video() {
+        let dir = std::env::temp_dir().join(format!("sd-episode-caption-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let video = dir.join("第 2 集.mkv");
+        let mut job: crate::videos::VideoJob = serde_json::from_value(serde_json::json!({
+            "id": "fixture-episode", "url": "https://example.invalid/watch/2", "title": "第 2 集",
+            "site": "fixture", "dir": dir, "filePath": video, "downloaded": 16, "total": 16,
+            "speed": 0, "state": "done", "error": "", "stage": "", "created": 1,
+        })).unwrap();
+        job.options.collection_member = true;
+        assert_eq!(video_to_task(&job).id, "v:fixture-episode");
+        assert!(!completed_site_subtitle_video(&job, &video));
+        std::fs::write(&video, b"synthetic video").unwrap();
+        assert!(completed_site_subtitle_video(&job, &video));
+        assert!(!cached_caption_for_export(&video));
+        assert!(!completed_site_subtitle_video(&job, Path::new("第 2 集.mkv")));
+        job.state = "running".into();
+        assert!(!completed_site_subtitle_video(&job, &video));
+        job.state = "done".into();
+        job.options.audio_only = true;
+        assert!(!completed_site_subtitle_video(&job, &video));
+        job.options.audio_only = false;
+        job.collided = true;
+        assert!(!completed_site_subtitle_video(&job, &video));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn completed_kernel_caption_restyle_keeps_media_and_original_srt() {
+        let dir = std::env::temp_dir().join(format!("sd-kernel-caption-style-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let video = dir.join("local.mkv");
+        let original = video.with_extension("en.srt");
+        let styled = video.with_extension("en.ass");
+        let media_bytes = b"original kernel video";
+        let original_cues = b"1\n00:00:00,000 --> 00:00:00,800\nKeep these words.\n";
+        std::fs::write(&video, media_bytes).unwrap();
+        let look = crate::videos::VideoOptions::default().look();
+        assert!(restyle_completed_kernel_caption(&video, &look, || true).is_err());
+        std::fs::write(&original, original_cues).unwrap();
+        assert!(restyle_completed_kernel_caption(&video, &look, || false).is_err());
+        assert!(!styled.exists());
+        restyle_completed_kernel_caption(&video, &SubLook {font: "Arial".into(), ..look.clone()}, || true).unwrap();
+        assert!(std::fs::read_to_string(&styled).unwrap().contains("Style: Default,Arial"));
+        restyle_completed_kernel_caption(&video, &SubLook {font: "Microsoft YaHei".into(), ..look}, || true).unwrap();
+        let restyled = std::fs::read_to_string(&styled).unwrap();
+        assert!(restyled.contains("Style: Default,Microsoft YaHei") && restyled.contains("Keep these words."));
+        assert_eq!(std::fs::read(&video).unwrap(), media_bytes);
+        assert_eq!(std::fs::read(&original).unwrap(), original_cues);
+        for file in [video, original, styled] { std::fs::remove_file(file).unwrap(); }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn standalone_download_subtitle_work_is_exclusive_and_cancelable() {
+        let id = "synthetic-claim";
+        let work = KernelSubtitleWork::begin(id).unwrap();
+        assert!(work.active());
+        assert!(KernelSubtitleWork::begin(id).is_err());
+        KernelSubtitleWork::cancel(id);
+        assert!(!work.active());
+        assert!(KernelSubtitleWork::begin(id).is_err());
+        drop(work);
+        assert!(KernelSubtitleWork::begin(id).unwrap().active());
+    }
+
+    #[test]
+    #[ignore = "runs existing FFmpeg on a generated one-second fixture"]
+    fn standalone_download_subtitle_generates_and_exports_fixture() {
+        use crate::subtitle_transcribe as captions;
+        let bin = PathBuf::from(std::env::var_os("SHANDIAN_TEST_MEDIA_TOOLS").expect("local FFmpeg tools directory"));
+        let dir = std::env::temp_dir().join(format!("sd-download-caption-flow-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let video = dir.join("下载 样片.mkv");
+        let embedded = dir.join("embedded.srt");
+        std::fs::write(&embedded, b"1\n00:00:00,000 --> 00:00:00,800\nHello.\n").unwrap();
+        assert!(std::process::Command::new(bin.join("ffmpeg.exe"))
+            .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=160x120:d=1",
+                "-f", "lavfi", "-i", "sine=frequency=600:duration=1", "-i"]).arg(&embedded)
+            .args(["-c:v", "libx264", "-c:a", "aac", "-c:s", "srt", "-metadata:s:a:0", "language=eng",
+                "-metadata:s:s:0", "language=eng"]).arg(&video).status().unwrap().success());
+        let before = std::fs::read(&video).unwrap();
+        let language = captions::detect_language(&video, &bin);
+        assert_eq!(language.as_deref(), Some("en"));
+        let stages = std::cell::RefCell::new(Vec::new());
+        let report = |message: &str| stages.borrow_mut().push(message.to_owned());
+        let output = generate_styled_subtitle(&video, &bin, &dir, "", crate::videos::SubtitleAction::Original,
+            &crate::videos::VideoOptions::default().look(), language.clone(), false, false, false, || true, &report).unwrap();
+        assert_eq!(output.path, video.with_extension("en.ass"));
+        assert!(std::fs::read_to_string(&output.path).unwrap().contains("Hello."));
+        assert!(stages.borrow().iter().any(|stage| stage.contains("应用字幕样式")));
+        assert_eq!(captions::caption_for_export(&video), Some(output.path.clone()));
+        let exported = captions::export(&video, &bin, None, || true, &report).unwrap();
+        assert!(matches!(exported, captions::CaptionExportResult::Done { path } if path == video.with_extension("en.mp4")));
+        assert!(matches!(captions::export(&video, &bin, None, || true, |_| {}).unwrap(),
+            captions::CaptionExportResult::Conflict { revision: Some(_), .. }));
+        let original_caption = std::fs::read(&output.path).unwrap();
+        let regenerated = generate_styled_subtitle(&video, &bin, &dir, "", crate::videos::SubtitleAction::Original,
+            &crate::videos::VideoOptions::default().look(), language, false, false, true, || true, &report).unwrap();
+        assert_eq!(regenerated.path, video.with_extension("en (1).ass"));
+        check_local_subtitle_file(&video, &regenerated.path).unwrap();
+        let restyled = apply_local_subtitle_style(regenerated.path, &SubLook {
+            font: "Microsoft YaHei".into(),
+            ..crate::videos::VideoOptions::default().look()
+        }).unwrap();
+        assert!(std::fs::read_to_string(&restyled).unwrap().contains("Microsoft YaHei"));
+        let regenerated_export = captions::export_with_caption(&video, &restyled, &bin, None,
+            Some(captions::CaptionExportChoice::Copy), || true, &report).unwrap();
+        assert!(matches!(regenerated_export, captions::CaptionExportResult::Done { path }
+            if path == video.with_extension("en (1).mp4")));
+        assert_eq!(std::fs::read(&output.path).unwrap(), original_caption);
+
+        // Use an FFmpeg-only fixture installation so the audio-only route
+        // can be distinguished without downloading or starting a model.
+        let fixture_tools = dir.join("no-whisper");
+        std::fs::create_dir(&fixture_tools).unwrap();
+        std::fs::copy(bin.join("ffmpeg.exe"), fixture_tools.join("ffmpeg.exe")).unwrap();
+        let legacy = video.with_extension("und.srt");
+        std::fs::copy(&embedded, &legacy).unwrap();
+        let cached = captions::local_original_source(&video, &fixture_tools, &dir, |_| {}).unwrap();
+        assert_eq!(cached.path, legacy);
+        let error = captions::local_transcribed_source(&video, &fixture_tools, &dir, |_| {}).err().unwrap();
+        assert!(error.contains("从音轨重新转写需要先"));
+        assert!(legacy.is_file(), "never delete an existing subtitle");
+        assert!(video.with_extension("en.ass").is_file(), "never replace an existing subtitle");
+        assert_eq!(std::fs::read(&video).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3852,6 +4805,32 @@ mod restyle_tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires a local speech test WAV, Whisper tools and the local Ollama service"]
+    fn live_audio_detects_transcribes_translates_and_restyles() {
+        let media = PathBuf::from(std::env::var_os("SHANDIAN_TEST_SPEECH").expect("isolated English test WAV"));
+        let bin = PathBuf::from(std::env::var_os("SHANDIAN_TEST_MEDIA_TOOLS").expect("local tools directory"));
+        let model = std::env::var("SHANDIAN_TEST_OLLAMA_MODEL").expect("local translation model");
+        let before = std::fs::read(&media).unwrap();
+        assert_eq!(crate::subtitle_transcribe::detect_language(&media, &bin).as_deref(), Some("en"));
+        let stages = std::cell::RefCell::new(Vec::new());
+        let output = generate_video_subtitle(&media, &bin, media.parent().unwrap(), &model,
+            crate::videos::SubtitleAction::Generate, None, true, |message| stages.borrow_mut().push(message.to_owned())).unwrap();
+        assert!(stages.borrow().iter().any(|message| message == "正在翻译 100%"));
+        assert!(stages.borrow().iter().any(|message| message == "正在整理术语…"));
+        assert!(stages.borrow().iter().any(|message| message == "正在复审译文 100%"));
+        assert_eq!(output.review_skipped, 0, "the live model must complete translation review");
+        let look = SubLook {scale: 1.0, scale_en: 0.86, colorize: false, color_zh: "#FFFFFF".into(), color_en: "#FFFFFF".into(),
+            shadow: true, shadow_size: 0.8, boxed: false, font: "Arial".into(), shadow_alpha: 50.0, box_alpha: 62.0, outline: 1.5, margin: 3.0};
+        let final_path = apply_local_subtitle_style(output.path, &look).unwrap();
+        let text = std::fs::read_to_string(&final_path).unwrap();
+        assert!(text.contains("Style: Default,Arial") && text.contains("\\N") && text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
+        apply_local_subtitle_style(final_path.clone(), &SubLook {font:"Microsoft YaHei".into(), ..look}).unwrap();
+        assert!(std::fs::read_to_string(final_path).unwrap().contains("Style: Default,Microsoft YaHei"));
+        assert_eq!(std::fs::read(media).unwrap(), before);
+        println!("English audio detected, transcribed, translated and written to a restyled bilingual ASS");
+    }
+
+    #[test]
     fn restyle_rewrites_style_and_both_lines() {
         let src = r#"[Script Info]
 PlayResY: 288
@@ -3951,7 +4930,25 @@ pub(crate) async fn cloud_refresh_apply(token:String,files:Vec<CloudRefreshFile>
  match job.target {
      CloudRefreshTarget::Engine { api, raw_id } => {
          let files: Vec<_> = files.iter().map(|f| f.file.clone()).collect();
-         crate::cloud_resume::refresh(&api, &raw_id, &files).await?;
+         let identity_matches = job.files.iter().all(|entry| {
+             let Some(expected) = entry["providerId"].as_str() else { return true; };
+             files.iter().find(|file| entry["name"].as_str() == Some(file.name.as_str()))
+                 .and_then(|file| crate::alipan_share::signed_file_id(&file.url)).as_deref() == Some(expected)
+         });
+         let result = if identity_matches {
+             crate::cloud_resume::refresh(&api, &raw_id, &files).await
+         } else {
+             Err("阿里云盘返回的文件编号与原任务不一致，已保留原进度".into())
+         };
+         if let Err(reason) = &result {
+             if job.kind == "阿里云盘" {
+                 refresh_intents().lock().map_err(|_|"状态不可用")?.remove(&token);
+                 if let Some(app) = APP.get() {
+                     let _ = app.emit("cloud-refresh-status", serde_json::json!({"id":job.id,"message":reason,"terminal":true}));
+                 }
+             }
+         }
+         result?;
      }
      CloudRefreshTarget::Baidu => {
          let id = job.id.strip_prefix("bd:").ok_or("找不到原百度下载任务")?;

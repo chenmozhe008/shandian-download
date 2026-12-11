@@ -2,6 +2,9 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 class Element {
   constructor(tag='div'){this.tagName=tag.toUpperCase();this.listeners={};this.children=[];this.style={};this.dataset={};this.textContent='';this.value='';this.hidden=false;this.disabled=false;this.checked=false;this.classList={add(){},remove(){},toggle(){}};}
+  setAttribute(name,value){(this.attrs??={})[name]=value;}
+  hasAttribute(name){return Object.hasOwn(this.attrs??{},name);}
+  removeAttribute(name){if(this.attrs)delete this.attrs[name];}
   addEventListener(type,callback){(this.listeners[type] ||= []).push(callback);}
   async fire(type){for(const callback of this.listeners[type] || [])await callback({target:this});}
   click(){return this.fire('click');}
@@ -10,6 +13,9 @@ class Element {
   get innerHTML(){return this.html;}
   get lastElementChild(){return this.children.at(-1);}
   appendChild(child){this.children.push(child);return child;}
+  append(...children){this.children.push(...children);}
+  replaceChildren(...children){this.children=[...children];}
+  select(){this.selected=true;}
   insertBefore(child,before){this.children.splice(this.children.indexOf(before),0,child);return child;}
   getBoundingClientRect(){return {height:this.height ?? 320};}
 }
@@ -22,12 +28,12 @@ function installer(html,handler){
   const pages=[...elements.values()].filter(element=>element.id.startsWith('p-'));
   const documentEvents={};
   const document={getElementById:get,createElement:tag=>new Element(tag),addEventListener:(event,fn)=>{documentEvents[event]=fn;},querySelectorAll:selector=>selector==='.page'?pages:[],querySelector:selector=>selector==='.page:not([hidden])'?pages.find(page=>!page.hidden):null};
-  const context=vm.createContext({document,navigator:{clipboard:{writeText:async value=>copied.push(value)}},window:{__TAURI__:{core:{invoke:(command,args)=>{calls.push({command,args});return handler(command,args,get);}},event:{listen(){}}}},console});
+  const context=vm.createContext({document,navigator:{clipboard:{writeText:async value=>copied.push(value)}},window:{__TAURI__:{core:{invoke:(command,args)=>{calls.push({command,args});return handler(command,args,get);}},event:{listen(){}}}},console,setTimeout,clearTimeout});
   const script=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)].map(match=>match[1]).find(script=>script.includes('const { invoke }'));
   new vm.Script(script);vm.runInContext(script,context);
   return {context,get,calls,copied,pages,documentEvents};
 }
-const defaults={mode:'install',version:'0.1.30',edition:'nas',installedVersion:null,installedEdition:null,versionCmp:null,extensionVersion:'1.15.50',installedExtensionVersion:null,dir:'C:\Users\Fixture\Programs\闪电全能下载',machine:false,userDir:'C:\Users\Fixture\Programs\闪电全能下载',machineDir:'C:\Program Files\闪电全能下载',sizeMb:420,auto:null};
+const defaults={mode:'install',version:'0.1.30',edition:'nas',installedVersion:null,installedEdition:null,versionCmp:null,extensionVersion:'1.15.50',installedExtensionVersion:null,dir:String.raw`C:\Users\Fixture\Programs\闪电全能下载`,machine:false,userDir:String.raw`C:\Users\Fixture\Programs\闪电全能下载`,machineDir:String.raw`C:\Program Files\闪电全能下载`,sizeMb:420,auto:null};
 async function fresh(html){
   let release;
   const f=installer(html,(command,args)=>{
@@ -43,7 +49,7 @@ async function fresh(html){
 }
 async function upgrade(html,automatic,needsAdmin){
   let release;
-  const info={...defaults,installedVersion:'0.1.29',installedEdition:'nas',versionCmp:'upgrade',machine:true,dir:defaults.machineDir,auto:automatic?{dir:'D:\Wrong\闪电全能下载',desktop:false,machine:false}:null};
+  const info={...defaults,installedVersion:'0.1.29',installedEdition:'nas',versionCmp:'upgrade',machine:true,dir:defaults.machineDir,auto:automatic?{dir:String.raw`D:\Wrong\闪电全能下载`,desktop:false,machine:false}:null};
   const f=installer(html,(command,args,get)=>{
     if(command==='setup_info')return new Promise(resolve=>{release=resolve;});
     if(command==='fit_window')return Promise.resolve();
@@ -119,13 +125,16 @@ async function extensionGuide(html){
   f.get('r-open').checked=true;
   await f.get('r-foot').lastElementChild.click();
   assert.equal(f.get('p-ext').hidden,false);
-  assert.equal(f.get('e-foot').children[0].textContent,'复制 Chrome 地址');
-  assert.equal(f.get('e-foot').children[1].textContent,'复制 Edge 地址');
-  assert.equal(f.get('e-foot').lastElementChild.focused,true);
+  assert.equal(f.get('e-copy-address').textContent,'复制 Chrome 地址');
+  assert.equal(f.get('e-browsers').children[1].textContent,'Edge');
+  assert.equal(f.get('e-open').hidden,true);
+  assert.equal(f.get('e-title').focused,true);
   assert.equal(f.calls.some(call=>call.command==='launch'),false,'指南出现前不打开主窗口');
   f.documentEvents.keydown({key:'Enter',target:f.get('e-dir'),preventDefault(){}});
   await flush();
-  assert.deepEqual(f.calls.filter(call=>['launch','close_app'].includes(call.command)).map(call=>call.command),['launch','close_app'],'指南回车先启动主程序再结束安装');
+  assert.equal(f.calls.some(call=>call.command==='launch'),false,'扩展指引内回车不会跳过当前步骤');
+  await f.get('e-foot').lastElementChild.click();
+  assert.deepEqual(f.calls.filter(call=>['launch','close_app'].includes(call.command)).map(call=>call.command),['launch','close_app'],'明确点击完成才启动主程序并结束安装');
 }
 async function completionResponsiveness(html){
   const start=kind=>{
@@ -178,14 +187,14 @@ async function completionResponsiveness(html){
       b.documentEvents.keydown({key:'Escape',target:button});
       assert.equal(b.calls.filter(call=>call.command==='close_app').length,1);
     }
-    discover.release({dir:defaults.userDir,browsers:[['edge','Edge',true]]});
+    discover.release({dir:defaults.userDir,browsers:[{key:'edge',name:'Edge',hasExtension:true}]});
     await guide;
     if(closeWhileLoading) {
       assert.equal(b.get('p-ext').hidden,true,'关闭后不再渲染迟到的浏览器结果');
       assert.equal(fits().length,priorFitCount);
     } else {
       assert.equal(b.get('p-ext').hidden,false);
-      assert.equal(b.get('e-foot').children[0].textContent,'打开 Edge 扩展页');
+      assert.equal(b.get('e-open').textContent,'打开 Edge 扩展页');
       assert.deepEqual(fits().slice(priorFitCount).map(call=>[call.args.height,call.args.center]),[[305,false]],'扩展引导整体只调整一次高度');
     }
   }
@@ -210,45 +219,35 @@ async function positionOnlyOnFirstReadyPage(html){
 }
 async function extensionManager(html){
   let complete;
-  const f=installer(html,(command)=>{
+  const f=installer(html,(command,args)=>{
     if(command==='setup_info')return Promise.resolve(defaults);
     if(command==='fit_window')return Promise.resolve();
-    if(command==='ext_info')return Promise.resolve({dir:defaults.machineDir,browsers:[['chrome','Chrome',false],['edge','Edge',true]]});
     if(command==='open_ext_page')return new Promise(resolve=>{complete=resolve;});
+    if(command==='copy_ext_address') { f.copied.push(args.browser+'://extensions/'); return Promise.resolve(); }
     throw Error(command);
   });
+  const browsers=[{key:'chrome',name:'Chrome',hasExtension:false},{key:'edge',name:'Edge',hasExtension:true}];
   await flush();
-  f.context.showExtGuide(true,()=>{},await f.context.readExtInfo(defaults.machineDir));
-  assert.equal(f.get('e-foot').children[0].textContent,'复制 Chrome 地址');
-  const edge=f.get('e-foot').children[1];
+  f.context.showExtGuide(()=>{}, {dir:defaults.machineDir,browsers});
+  assert.equal(f.get('e-browsers').children[0].textContent,'Chrome');
+  const edge=f.get('e-open');
   assert.equal(edge.textContent,'打开 Edge 扩展页');
   const pending=edge.click();
   assert.equal(edge.disabled,true);
   assert.equal(edge.textContent,'正在打开…');
   complete(true);await pending;
-  assert.match(f.get('e-note').textContent,/已交给 Edge/);
+  assert.equal(edge.textContent,'已打开Edge扩展页');
+  assert.deepEqual(f.copied,[],'已确认打开时不自动复制');
   assert.equal(edge.disabled,false);
   const fallback=edge.click();complete(false);await fallback;
   assert.equal(f.copied.at(-1),'edge://extensions/');
-  assert.match(f.get('e-note').textContent,/已复制地址/);
-  const initial=installer(html,command=>{
-    if(command==='setup_info')return Promise.resolve(defaults);
-    if(command==='fit_window')return Promise.resolve();
-    if(command==='ext_info')return Promise.resolve({dir:defaults.machineDir,browsers:[['chrome','Chrome',true],['edge','Edge',false]]});
-    if(command==='open_ext_page')return Promise.resolve(true);
-    throw Error(command);
-  });
-  await flush();
-  initial.context.showExtGuide(false,()=>{},await initial.context.readExtInfo(defaults.machineDir));
-  const chrome=initial.get('e-foot').children[0];
-  assert.equal(chrome.textContent,'打开 Chrome 扩展页');
-  await chrome.click();
-  assert.match(initial.get('e-note').textContent,/已交给 Chrome/);
-  const firstEdge=initial.get('e-foot').children[1];
-  assert.equal(firstEdge.textContent,'复制 Edge 地址');
-  await firstEdge.click();
-  assert.deepEqual(initial.copied,['edge://extensions/']);
-  assert.equal(initial.calls.filter(call=>call.command==='open_ext_page').length,1);
+  assert.match(f.get('e-browser-note').textContent,/已复制/);
+  await f.get('e-browsers').children[0].click();
+  assert.equal(f.get('e-open').hidden,true);
+  assert.equal(f.get('e-copy-address').textContent,'复制 Chrome 地址');
+  await f.get('e-copy-address').click();
+  assert.equal(f.copied.at(-1),'chrome://extensions/');
+  assert.equal(f.calls.filter(call=>call.command==='open_ext_page').length,2,'未加载扩展的浏览器不尝试直接打开');
 }
 (async()=>{
   for(const root of ['.']){

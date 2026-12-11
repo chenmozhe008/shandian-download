@@ -74,6 +74,12 @@ pub struct Task {
     /// 已完成视频的字幕检查结果：available / none / failed。
     #[serde(default, rename = "subtitleState", skip_serializing_if = "Option::is_none")]
     pub subtitle_state: Option<String>,
+    /// Standalone completed local video that can use the shared generation flow.
+    #[serde(default, skip_deserializing, rename = "subtitleGenerateLocal", skip_serializing_if = "std::ops::Not::not")]
+    pub subtitle_generate_local: bool,
+    /// A real, exportable sidecar is present beside that video.
+    #[serde(default, skip_deserializing, rename = "subtitleExportLocal", skip_serializing_if = "std::ops::Not::not")]
+    pub subtitle_export_local: bool,
     /// 分辨率标签（"1080P" 这类）。内核不返回：视频任务取 yt-dlp 的 %(height)s，
     /// 内核任务从资源名/文件名里提取；没有就不输出（前端按 null/缺省处理）。
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -118,7 +124,7 @@ fn de_created<'de, D: serde::Deserializer<'de>>(
 
 /// RFC3339 → 毫秒。没引时间库，历法换算手算：把 1、2 月当作上一年的 13、14 月，
 /// 算出 1970-01-01 起的天数（Howard Hinnant 的 civil calendar 算法）。
-fn rfc3339_ms(s: &str) -> Option<u64> {
+pub(crate) fn rfc3339_ms(s: &str) -> Option<u64> {
     // 形如 2026-10-30T06:08:54.4263726+08:00 或 …Z
     let b = s.as_bytes();
     if b.len() < 20
@@ -566,6 +572,10 @@ impl Api {
 
     /// 多文件任务（内核补丁）：一个文件夹一条任务，每个文件有自己的链接
     pub async fn add_multi(&self, folder: &str, path: &str, files: &[MultiFile]) -> Result<String> {
+        self.add_multi_labeled(folder, path, files, None).await
+    }
+
+    pub(crate) async fn add_multi_labeled(&self, folder: &str, path: &str, files: &[MultiFile], label: Option<(&str, &str)>) -> Result<String> {
         let list: Vec<Value> = files
             .iter()
             .map(|f| {
@@ -573,8 +583,10 @@ impl Api {
                 json!({ "url": f.url, "name": f.name, "header": header })
             })
             .collect();
+        let mut labels = json!({ "shandian.source": list.first().and_then(|f|request_label(f["url"].as_str().unwrap_or(""), &json!({"header":f["header"]}))).unwrap_or_else(||"网盘".into()) });
+        if let Some((key, value)) = label { labels[key] = json!(value); }
         let body = json!({
-            "req": { "url": format!("shandian-multi:{folder}"), "extra": { "files": list }, "labels": { "shandian.source": list.first().and_then(|f|request_label(f["url"].as_str().unwrap_or(""), &json!({"header":f["header"]}))).unwrap_or_else(||"网盘".into()) } },
+            "req": { "url": format!("shandian-multi:{folder}"), "extra": { "files": list }, "labels": labels },
             "opts": { "path": path },
         });
         self.call(reqwest::Method::POST, "tasks", Some(&body)).await
@@ -583,6 +595,13 @@ impl Api {
     /// 换下载地址（GitHub 换加速站）。内核保留已下的进度，请求头沿用原来的
     pub async fn patch_url(&self, id: &str, url: &str) -> Result<()> {
         let body = json!({ "req": { "url": url } });
+        self.call_ok(reqwest::Method::PATCH, &format!("tasks/{id}"), Some(&body)).await
+    }
+
+    /// Ask the kernel to switch the active URL while retaining its existing range state.
+    /// The command is passed in opts.extra so older kernels never patch a running URL.
+    pub async fn switch_running_http(&self, id: &str, expected: &str, url: &str, size: u64) -> Result<()> {
+        let body = json!({"opts":{"extra":{"shandianRunningRoute":{"expected":expected,"url":url,"size":size}}}});
         self.call_ok(reqwest::Method::PATCH, &format!("tasks/{id}"), Some(&body)).await
     }
 
@@ -701,16 +720,16 @@ mod label_tests {
         for (url, label) in [
             ("https://dl-pc-sz-cf.pds.uc.cn/example.mp4", "UC 网盘"),
             ("https://dl.drive.quark.cn/example.mp4", "夸克网盘"),
-            ("https://pan.quark.cn/s/Example9e8e6#/list/share", "夸克网盘"),
-            ("https://drive.uc.cn/s/Example81d8c0?public=1#/list/share", "UC 网盘"),
-            ("https://pan.baidu.com/s/1Examplea5a8a0000000000", "百度网盘"),
-            ("https://www.alipan.com/s/Examplec45f/folder/example", "阿里云盘"),
+            ("https://pan.quark.cn/s/FixtureLabel3", "夸克网盘"),
+            ("https://drive.uc.cn/s/FixtureLabel4", "UC 网盘"),
+            ("https://pan.baidu.com/s/FixtureLabel5", "百度网盘"),
+            ("https://www.alipan.com/s/FixtureLabel6/folder/example", "阿里云盘"),
             ("https://cn-beijing-data.aliyundrive.net/example.mp4", "阿里云盘"),
             ("https://example.org/example.mp4", "直链"),
             ("https://mpvideo.qpic.cn/lesson.mp4", "微信公众号"),
-            ("https://www.bilibili.com/video/BV123", "B 站"),
+            ("https://www.bilibili.com/video/BV1FiXtUrE51", "B 站"),
             ("https://b23.tv/short", "B 站"),
-            ("https://www.youtube.com/watch?v=abc", "YouTube"),
+            ("https://www.youtube.com/watch", "YouTube"),
             ("https://youtu.be/abc", "YouTube"),
             ("https://player.vimeo.com/video/123", "Vimeo"),
             ("https://www.douyin.com/video/123", "抖音"),
@@ -724,10 +743,10 @@ mod label_tests {
             ("https://twitter.com/user/status/123", "X"),
             ("https://www.xinpianchang.com/a123", "新片场"),
             ("https://movie.douban.com/trailer/123", "豆瓣"),
-            ("https://channels.weixin.qq.com/finder-preview/pages/sph?id=abc", "微信视频号"),
-            ("https://mp.weixin.qq.com/s/article", "微信公众号"),
-            ("https://cdn.pixabay.com/download/audio/a.mp3?filename=ambient.mp3", "Pixabay"),
-            ("https://s1.aigei.com/src/aud/wav/a.wav?download/test.wav", "爱给"),
+            ("https://channels.weixin.qq.com/finder-preview/pages/sph", "微信视频号"),
+            ("https://mp.weixin.qq.com/s/FixtureLabel27", "微信公众号"),
+            ("https://cdn.pixabay.com/download/audio/a.mp3", "Pixabay"),
+            ("https://s1.aigei.com/src/aud/wav/a.wav", "爱给"),
             ("https://www.vjshi.com/watch/46062590.html", "光厂"),
             ("https://mp4.vjshi.com/2026-10-22/clip.mp4", "光厂"),
             ("https://vjshi.com.evil.example/clip.mp4", "直链"),

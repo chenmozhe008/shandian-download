@@ -41,8 +41,17 @@ fn pending() -> &'static Mutex<Vec<FloatItem>> {
 
 /// 弹窗。内容为空就直接不弹（避免复制一段没有链接的文字也闪一下）
 pub fn show(app: &tauri::AppHandle, links: Vec<String>) {
+    show_with_titles(app, links, std::collections::HashMap::new());
+}
+
+pub fn show_with_titles(app: &tauri::AppHandle, links: Vec<String>, titles: std::collections::HashMap<String, String>) {
     crate::mark(&format!("浮窗：进入 show（{} 个链接）", links.len()));
-    let items = decorate(app, &links);
+    let mut items = decorate(app, &links);
+    for item in &mut items {
+        if let Some(title) = titles.get(&item.url).filter(|t| !t.is_empty()) {
+            item.title = title.clone();
+        }
+    }
     if items.is_empty() {
         crate::mark("浮窗：decorate 后为空，跳过");
         return;
@@ -54,8 +63,7 @@ pub fn show(app: &tauri::AppHandle, links: Vec<String>) {
     // 已经存在就复用：先刷内容再亮出来，避免重复建窗口导致闪烁
     if let Some(w) = app.get_webview_window(FLOAT_ID) {
         let _ = w.emit("float-data", ());
-        place(&w);
-        let _ = w.show();
+        let _ = show_placed(&w);
         return;
     }
 
@@ -83,9 +91,7 @@ pub fn show(app: &tauri::AppHandle, links: Vec<String>) {
                 crate::theme::apply_view(&w, &pref);
                 // 关键：先关掉可激活属性再显示，否则 show() 会把焦点从用户正在用的程序抢过来
                 let _ = w.set_focusable(false);
-                let shown = w.show();
-                // 先显示再定位：隐藏状态下的 set_position 在 Windows 上偶尔会被忽略
-                place(&w);
+                let shown = show_placed(&w);
                 round_corners(&w, crate::theme::is_dark(&pref));
                 crate::mark(&format!("浮窗：显示结果 {shown:?}"));
             }
@@ -105,7 +111,29 @@ pub fn hide(app: &tauri::AppHandle) {
     }
 }
 
-/// 放到主屏右下角、任务栏上方。另一张卡片亮着时叠在它上面。用 primary_monitor 而不是当前窗口所在的屏幕：窗口刚建出来还没定位过
+/// 单次按目标屏的工作区和缩放计算物理尺寸，避免窗口仍在另一块屏幕时按旧 DPI 换算。
+fn card_bounds(
+    area: tauri::PhysicalRect<i32, u32>,
+    scale: f64,
+    width: f64,
+    height: f64,
+    lift: u32,
+) -> (tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>) {
+    let size = tauri::PhysicalSize::new(
+        ((width * scale).round() as u32).clamp(1, area.size.width.max(1)),
+        ((height * scale).round() as u32).clamp(1, area.size.height.max(1)),
+    );
+    let left = i64::from(area.position.x);
+    let top = i64::from(area.position.y);
+    let right = left + i64::from(area.size.width);
+    let bottom = top + i64::from(area.size.height);
+    let x = (right - i64::from(size.width) - (MARGIN_X * scale).round() as i64).max(left);
+    let y = (bottom - i64::from(size.height) - (MARGIN_Y * scale).round() as i64
+        - i64::from(lift)).max(top);
+    (tauri::PhysicalPosition::new(x as i32, y as i32), size)
+}
+
+/// 放到主屏右下角、任务栏上方。另一张卡片亮着时叠在它上面。
 fn place(w: &WebviewWindow) {
     let monitor = w
         .primary_monitor()
@@ -116,33 +144,66 @@ fn place(w: &WebviewWindow) {
         crate::mark("浮窗：拿不到显示器信息，用默认位置");
         return;
     };
-    let scale = monitor.scale_factor();
-    let size = monitor.size();
-    let pos = monitor.position();
-    let _ = (size, pos);
     let is_done = w.label() == DONE_ID;
     let (card_w, card_h) = if is_done { (DONE_W, DONE_H) } else { (FLOAT_W, FLOAT_H) };
     let other = w.app_handle().get_webview_window(if is_done { FLOAT_ID } else { DONE_ID });
     let lift = other
         .filter(|o| o.is_visible().unwrap_or(false))
         .and_then(|o| o.outer_size().ok())
-        .map_or(0.0, |s| s.height as f64);
-    let area = monitor.work_area();
-    let w_px = card_w * scale;
-    let h_px = card_h * scale;
-    let x = area.position.x as f64 + area.size.width as f64 - w_px - MARGIN_X * scale;
-    let y = area.position.y as f64 + area.size.height as f64 - h_px - MARGIN_Y * scale - lift;
-    // 尺寸和位置一起设：隐藏状态创建出来的窗口，位置有时不会被记住
-    let _ = w.set_size(tauri::LogicalSize::new(card_w, card_h));
-    let r = w.set_position(tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32));
-    crate::mark(&format!(
-        "浮窗：定位到 ({}, {}) 尺寸 {}x{} scale={scale} 结果={:?}",
-        x.round(),
-        y.round(),
-        w_px.round(),
-        h_px.round(),
-        r.err()
-    ));
+        .map_or(0, |s| s.height);
+    let scale = monitor.scale_factor();
+    let (pos, size) = card_bounds(*monitor.work_area(), scale, card_w, card_h, lift);
+    if w.outer_position().ok() != Some(pos) {
+        if let Err(error) = w.set_position(pos) {
+            crate::mark(&format!("浮窗：定位失败 {error}"));
+        }
+    }
+    // 按物理像素赋值，不让 Tauri 在窗口跨屏过程中再按“当前屏”的缩放换算一遍。
+    if w.inner_size().ok() != Some(size) {
+        if let Err(error) = w.set_size(size) {
+            crate::mark(&format!("浮窗：设置尺寸失败 {error}"));
+        }
+    }
+}
+
+fn show_placed(w: &WebviewWindow) -> tauri::Result<()> {
+    place(w);
+    let result = w.show();
+    if result.is_ok() {
+        // 部分 Windows 环境会忽略隐藏窗口的定位；显示后只纠正偏差。
+        place(w);
+    }
+    result
+}
+
+#[cfg(test)]
+mod dpi_tests {
+    use super::*;
+    use tauri::{PhysicalPosition, PhysicalRect, PhysicalSize};
+
+    #[test]
+    fn clipboard_uses_destination_dpi_for_bounds_and_bottom_right_gap() {
+        let area = PhysicalRect {
+            position: PhysicalPosition::new(-2560, 24),
+            size: PhysicalSize::new(2560, 1376),
+        };
+        assert_eq!(card_bounds(area, 1.0, FLOAT_W, FLOAT_H, 0),
+            (PhysicalPosition::new(-504, 1250), PhysicalSize::new(488, 138)));
+        assert_eq!(card_bounds(area, 1.5, FLOAT_W, FLOAT_H, 144),
+            (PhysicalPosition::new(-756, 1031), PhysicalSize::new(732, 207)));
+        assert_eq!(card_bounds(area, 2.0, FLOAT_W, FLOAT_H, 0),
+            (PhysicalPosition::new(-1008, 1100), PhysicalSize::new(976, 276)));
+    }
+
+    #[test]
+    fn card_stack_never_starts_above_the_target_work_area() {
+        let area = PhysicalRect {
+            position: PhysicalPosition::new(160, -500),
+            size: PhysicalSize::new(420, 300),
+        };
+        assert_eq!(card_bounds(area, 1.5, DONE_W, DONE_H, 240),
+            (PhysicalPosition::new(160, -500), PhysicalSize::new(420, 144)));
+    }
 }
 
 /// 让无边框窗口看起来像一张圆角卡片。
@@ -189,7 +250,8 @@ fn decorate(app: &tauri::AppHandle, links: &[String]) -> Vec<FloatItem> {
     links
         .iter()
         .map(|url| {
-            let kind = crate::links::LinkKind::of(url);
+            let wechat = crate::wechat::is_share(url);
+            let kind = if wechat { Some(crate::links::LinkKind::VideoSite) } else { crate::links::LinkKind::of(url) };
             let (label, dir) = match kind {
                 Some(k) => {
                     let d = settings.default_dir(k, &state.folders);
@@ -198,7 +260,7 @@ fn decorate(app: &tauri::AppHandle, links: &[String]) -> Vec<FloatItem> {
                 None => ("下载", String::new()),
             };
             FloatItem {
-                title: crate::links::pretty_title(url),
+                title: if wechat { "视频号分享链接".into() } else { crate::links::pretty_title(url) },
                 url: url.clone(),
                 kind: crate::api::download_label(url).unwrap_or_else(|| label.to_string()),
                 dir,
@@ -240,9 +302,7 @@ pub fn float_action(app: tauri::AppHandle, action: String) -> Result<(), String>
     let urls: Vec<String> = items.into_iter().map(|i| i.url).collect();
     // 交给主界面去投任务：目录策略、确认框、列表刷新都在那边，浮窗不重复实现一遍
     if let Some(main) = app.get_webview_window("main") {
-        let _ = main.show();
-        let _ = main.unminimize();
-        let _ = main.set_focus();
+        crate::tray::reveal(&app);
         let _ = main.emit("float-download", urls);
     }
     Ok(())
@@ -267,10 +327,24 @@ fn done_now() -> &'static Mutex<Option<DoneItem>> {
 const ACCOUNT_NOTICE_PREFIX: &str = "__cloud_account__:";
 const UPDATE_NOTICE_PREFIX: &str = "__windows_update__:";
 
-pub fn notify_update(app: &tauri::AppHandle, version: &str) {
+pub fn sync_update_notice(app: &tauri::AppHandle, version: Option<&str>, show: bool) {
     let handle = app.clone();
-    let version = version.to_owned();
+    let version = version.map(str::to_owned);
     let _ = app.run_on_main_thread(move || {
+        let existing = done_now().lock().unwrap().as_ref()
+            .and_then(|d| d.id.strip_prefix(UPDATE_NOTICE_PREFIX).map(str::to_owned));
+        if existing == version && !show {
+            return;
+        }
+        let Some(version) = version else {
+            if existing.is_some() {
+                done_close(handle);
+            }
+            return;
+        };
+        if !show && existing.is_none() {
+            return;
+        }
         show_done(
             &handle, format!("{UPDATE_NOTICE_PREFIX}{version}"),
             format!("闪电全能下载 {version}"), Some("发现新版本".into()),
@@ -356,6 +430,11 @@ pub fn notify_task(id: String, heading: String, title: String) {
 
 /// 弹完成卡片。上一张还亮着时换成新的，并记上「另有 n 项」
 fn show_done(app: &tauri::AppHandle, id: String, title: String, heading: Option<String>) {
+    if crate::update::is_installing() && !id.starts_with(UPDATE_NOTICE_PREFIX)
+        && done_now().lock().unwrap().as_ref().is_some_and(|d| d.id.starts_with(UPDATE_NOTICE_PREFIX))
+    {
+        return;
+    }
     let visible = app.get_webview_window(DONE_ID).map_or(false, |w| w.is_visible().unwrap_or(false));
     {
         let mut now = done_now().lock().unwrap();
@@ -364,8 +443,7 @@ fn show_done(app: &tauri::AppHandle, id: String, title: String, heading: Option<
     }
     if let Some(w) = app.get_webview_window(DONE_ID) {
         let _ = w.emit("done-data", ());
-        let _ = w.show();
-        place(&w);
+        let _ = show_placed(&w);
         return;
     }
     let pref = crate::theme::preference(app);
@@ -389,8 +467,7 @@ fn show_done(app: &tauri::AppHandle, id: String, title: String, heading: Option<
                 crate::theme::apply_view(&w, &pref);
                 let _ = w.set_focusable(false);
                 if done_now().lock().unwrap().is_some() {
-                    let _ = w.show();
-                    place(&w);
+                    let _ = show_placed(&w);
                 }
                 round_corners(&w, crate::theme::is_dark(&pref));
             }

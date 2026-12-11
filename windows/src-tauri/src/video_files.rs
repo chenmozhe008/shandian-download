@@ -56,6 +56,22 @@ pub(crate) fn is_subtitle_tail(tail: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Parse only the filename suffix produced for a regenerated ASS sidecar.
+pub(crate) fn numbered_ass_tail(tail: &str) -> Option<(&str, u16)> {
+    let (tag, ext) = tail.rsplit_once('.')?;
+    if !ext.eq_ignore_ascii_case("ass") { return None; }
+    let (language, suffix) = tag.rsplit_once(" (")?;
+    let digits = suffix.strip_suffix(')')?;
+    if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    let index = digits.parse::<u16>().ok().filter(|n| (1..1000).contains(n))?;
+    let is_code = |code: &str| (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphabetic());
+    let is_primary = |code: &str| code.eq_ignore_ascii_case("zh") || code.eq_ignore_ascii_case("en");
+    let valid = language.split_once('-').map_or_else(|| is_code(language), |(a, b)| {
+        is_code(a) && is_code(b) && (is_primary(a) || is_primary(b))
+    });
+    valid.then_some((language, index))
+}
+
 pub(crate) fn sidecars(media: &Path) -> Vec<PathBuf> {
     let Some((dir, stem)) = media
         .parent()
@@ -75,7 +91,7 @@ pub(crate) fn sidecars(media: &Path) -> Vec<PathBuf> {
                 .into_iter()
                 .find_map(|suffix| tail.strip_suffix(suffix))
                 .unwrap_or(tail);
-            if !is_subtitle_tail(inner) {
+            if !is_subtitle_tail(inner) && numbered_ass_tail(inner).is_none() {
                 return None;
             }
             let path = entry.path();

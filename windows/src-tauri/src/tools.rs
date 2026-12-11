@@ -300,7 +300,7 @@ impl Tools {
     }
 }
 
-fn emit(app: &tauri::AppHandle, p: ToolProgress) {
+pub(super) fn emit(app: &tauri::AppHandle, p: ToolProgress) {
     let _ = app.emit("tool-progress", p);
 }
 

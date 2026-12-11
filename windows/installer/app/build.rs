@@ -9,10 +9,7 @@ fn main() {
     let v: serde_json::Value = serde_json::from_str(&text).expect("tauri.conf.json 格式不对");
     println!("cargo:rustc-env=SD_VERSION={}", v["version"].as_str().unwrap_or("0.0.0"));
 
-    // 普通版 / NAS 版：build.sh 通过 SHANDIAN_EDITION=nas 指定
-    println!("cargo:rerun-if-env-changed=SHANDIAN_EDITION");
-    let edition = if std::env::var("SHANDIAN_EDITION").as_deref() == Ok("nas") { "nas" } else { "plain" };
-    println!("cargo:rustc-env=SD_EDITION={edition}");
+    println!("cargo:rustc-env=SD_EDITION=plain");
 
     println!("cargo:rerun-if-changed=../app.manifest");
     let attrs = tauri_build::Attributes::new().windows_attributes(

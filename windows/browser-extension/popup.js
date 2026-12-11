@@ -514,7 +514,14 @@ function showDetectedMedia(tab, capture, hint) {
       selectWaveform(rows.findLast(row => row.play) || null);
     }
     updateSelection();
-    if (!submitting) hint.textContent = active && !rows.length ? "回到网页播放要下载的素材，再打开扩展勾选。" : "";
+    if (!submitting) {
+      if (active && !rows.length) {
+        if (!hint.querySelector(".aigei-play-icon")) hint.innerHTML =
+          '点击网页上的播放按钮 <svg class="aigei-play-icon" viewBox="0 0 24 24" role="img" aria-label="播放"><circle cx="12" cy="12" r="12" fill="#5a88cc"/><path d="M9 6.7v10.6l9-5.3z" fill="#fff"/></svg> 试听，再回扩展查看、试听、勾选下载。';
+      } else {
+        hint.textContent = "";
+      }
+    }
   }
 
   selectAll.onchange = () => {
@@ -578,7 +585,10 @@ async function main() {
   try { url = new URL(tab?.url || ""); } catch (_) {}
   const host = url?.hostname || "";
   const onChannelPage = host === "channels.weixin.qq.com" && url.pathname.startsWith("/finder-preview/pages/sph");
-  const onVideoSite = VIDEO_SITES.some((d) => host === d || host.endsWith("." + d)) || ShSources.socialVideo(url) ||
+  const xPage = /(^|\.)(x\.com|twitter\.com)$/.test(host);
+  const xVideo = xPage && /^\/[^/]+\/status\/\d+/.test(url.pathname)
+    ? await chrome.runtime.sendMessage({type:"xPostVideo", tabId:tab.id}).catch(() => null) : null;
+  const onVideoSite = (xPage ? xVideo?.video === true : VIDEO_SITES.some((d) => host === d || host.endsWith("." + d))) || ShSources.socialVideo(url) ||
     (host === "movie.douban.com" && /^\/trailer\/\d+\/?$/.test(url.pathname)) || onChannelPage;
   const isWebPage = url && ["http:", "https:"].includes(url.protocol);
   const yuanbao = host === "yuanbao.tencent.com";
@@ -623,12 +633,12 @@ async function main() {
     try{context=await chrome.runtime.sendMessage({type:"cloudAccountLinkContext",tabId:tab.id});}
     catch{}
   }
-  const activeAssociation = !!(context?.ok && !context.inactive && ["local", "nas"].includes(context.target));
+  const activeAssociation = !!(context?.ok && !context.inactive && context.target === "local");
   const pikpakManualLink = accountSite?.id === "pikpak";
   if (activeAssociation || pikpakManualLink) {
     const btn=page.querySelector("#dl"),hint=page.querySelector("#hint");
     let busy=false;
-    const target=context?.target || "local",targetLabel=target==="nas"?"NAS":"本机";
+    const target=context?.target || "local",targetLabel="本机";
     btn.title=context?.targetLabel || targetLabel;
     document.body.classList.toggle("account-mode",activeAssociation);
     if(activeAssociation){document.body.classList.toggle("show-settings",false);document.getElementById("tab-dl").classList.toggle("on",true);document.getElementById("tab-set").classList.toggle("on",false);}
@@ -659,7 +669,7 @@ async function main() {
       button.disabled = true; button.textContent = "正在获取…";
       try {
         const result = await chrome.runtime.sendMessage({type:cloudDownload,tabId:tab.id});
-        button.textContent = result?.ok ? (baiduShare ? "已交给闪电" : `已交给闪电（${result.sent}）`) : label;
+        button.textContent = result?.ok ? (result.pending || baiduShare ? "请在闪电中确认" : `已交给闪电（${result.sent}）`) : label;
         page.querySelector("#hint").textContent = result?.ok
           ? result.needCode ? "请在闪电的新建下载窗口填写提取码。" : "请在应用中确认文件和保存位置，或查看下载进度。"
           : result?.error || "获取失败，请刷新网盘页面后重试。";
@@ -675,7 +685,7 @@ async function main() {
     page.querySelector("#dl").style.display = "none";
     page.querySelector("#hint").textContent = "浏览器设置等页面无法提取视频。";
   } else {
-    page.querySelector("#title").textContent = tab.title || tab.url;
+    page.querySelector("#title").textContent = xVideo?.title || tab.title || tab.url;
     const btn = page.querySelector("#dl");
     // 普通网页不放视频按钮，只留抓取
     if (!onVideoSite && !onWeChat) btn.hidden = true;
@@ -741,7 +751,7 @@ async function main() {
     const results = document.getElementById("media-results");
     const hint = document.getElementById("media-hint");
     const scanLabel = "查找音视频和字幕";
-    const captureHint = `回到网页播放，再点「${scanLabel}」。侦测会在 5 分钟后停止。`;
+    const captureHint = `回到原网页点想抓取的素材旁的「播放」或「试听」，再点「${scanLabel}」。侦测只对本页生效，5 分钟后停止。`;
     const hasDownloadAction = feishu || onVideoSite || onWeChat || yuanbao;
     const hasSiteCatalog = /^(www\.)?pixabay\.com$/.test(host) || host === "docs.qingque.cn";
     if (hasDownloadAction) {
@@ -785,14 +795,25 @@ async function main() {
       }
       finally { capture.disabled = false; setCaptureState(capturing); }
     };
+    const scanMediaFallback = document.getElementById("scan-media-fallback");
+    const clearLinkFallback = () => {
+      if (scanMediaFallback.hidden) return;
+      scanMediaFallback.hidden = true;
+      page.querySelector("#hint").textContent = "";
+    };
     scan.onclick = async () => {
+      clearLinkFallback();
       scan.disabled = true; scan.textContent = "正在查找…"; results.replaceChildren();
+      hint.textContent = "正在查找音视频和字幕…";
       try {
         const response = await chrome.runtime.sendMessage({ type: "scanMedia", tabId: tab.id });
         const items = response?.items || [];
-        hint.textContent = items.length ? `找到 ${items.length} 项，点击添加。${items.some(item => ["m3u8", "mpd"].includes(item.ext)) ? "部分分片流需登录或受版权保护，可能无法下载。" : ""}` : "暂未找到音视频或字幕。可开启侦测后播放，再回来查找。";
+        const active = response?.captureActive ?? capturing;
+        hint.textContent = items.length ? `找到 ${items.length} 项，点击添加。${items.some(item => ["m3u8", "mpd"].includes(item.ext)) ? "部分分片流需登录或受版权保护，可能无法下载。" : ""}`
+          : active ? "侦测已开启。请回到原网页点播放器上的「播放」或「试听」，再回来查找。"
+          : "暂未找到音视频或字幕。先点「开始播放侦测」，回原网页点播放器上的「播放」或「试听」，再回来查找。";
         searched = true;
-        if (!capture.disabled) setCaptureState(response?.captureActive ?? capturing);
+        if (!capture.disabled) setCaptureState(active);
         for (const item of items) {
           const button = document.createElement("button"); button.className = "result";
           button.textContent = [item.label, item.ext?.toUpperCase()].filter(Boolean).join(" · ");
@@ -808,6 +829,12 @@ async function main() {
         }
       } catch (_) { hint.textContent = "读取页面失败，请刷新页面后重试。"; }
       finally { scan.disabled = false; scan.textContent = scanLabel; }
+    };
+    scanMediaFallback.onclick = () => {
+      if (tools.contains(more)) tools.open = true;
+      if (scan.disabled) clearLinkFallback();
+      else scan.click();
+      hint.focus();
     };
     chrome.runtime.sendMessage({ type: "captureStatus", tabId: tab.id }).then((status) => {
       if (!searched && !capture.disabled && status?.active) {

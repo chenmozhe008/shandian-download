@@ -25,18 +25,20 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::AppState;
+use crate::{extension_health, AppState};
+
+#[path = "../../shared/extension_page_bridge.rs"]
+mod extension_page_bridge;
+use extension_page_bridge::EXTENSION_ORIGIN as EXT_ORIGIN;
 
 pub const PORT: u16 = 6800;
-
-/// manifest.json 里的 key 固定了扩展 ID，Chrome 和 Edge 都是这个。
-/// 网页伪造不了 Origin 头，所以它够当凭证——扩展交任务不需要再让用户填密钥。
-const EXT_ORIGIN: &str = "chrome-extension://pggchniffhkcgigajlapkboikmgdipel";
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// 扩展最近一次连上来的时间戳（毫秒），0 = 从没连过。设置页显示「已连接」用它。
 static LAST_SEEN: AtomicU64 = AtomicU64::new(0);
 static BROWSER: Mutex<String> = Mutex::new(String::new());
+static BROWSER_CONTACTS: Mutex<[extension_health::Contact; 2]> =
+    Mutex::new([extension_health::Contact::new(), extension_health::Contact::new()]);
 /// 等确认框拍板的链接（url → 投进来的时刻）。开着「新建下载前确认」时扩展交来的
 /// 任务先发 ext-add 给主窗口弹确认框，这期间扩展轮询 /extension/status 必须回
 /// "pending"——回 none 会让它以为投丢了，交回浏览器重下。
@@ -120,12 +122,72 @@ pub fn rpc_info(state: tauri::State<'_, crate::AppState>) -> serde_json::Value {
 #[tauri::command]
 pub fn extension_status() -> ExtStatus {
     let last = LAST_SEEN.load(Ordering::SeqCst);
-    let connected = last > 0 && now_ms().saturating_sub(last) < 11 * 60 * 1000;
+    let connected = extension_health::recent(now_ms(), last);
     ExtStatus {
         port: PORT,
         connected,
         browser: BROWSER.lock().map(|s| s.clone()).unwrap_or_default(),
         last_seen: last,
+    }
+}
+
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserExtensionStatus {
+    browser: &'static str,
+    state: &'static str,
+    version: Option<String>,
+    bundled_version: Option<String>,
+}
+
+#[tauri::command(async)]
+pub fn extension_browser_status() -> Vec<BrowserExtensionStatus> {
+    let contacts = BROWSER_CONTACTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let manifest = bundled()
+        .and_then(|dir| std::fs::read(dir.join("manifest.json")).ok())
+        .and_then(|data| serde_json::from_slice::<Value>(&data).ok());
+    let bundled_version = manifest.as_ref().and_then(|manifest| manifest["version"].as_str());
+    let bundled_label = manifest.as_ref().and_then(|manifest| manifest["version_name"].as_str())
+        .and_then(extension_health::version_label);
+    extension_health::BROWSERS.into_iter().enumerate().map(|(i, browser)| {
+        // Use the same local enablement check as the extension-manager entry; only
+        // a fresh heartbeat can tell us which version the browser really loaded.
+        use crate::browser_support::{self, ExtensionInventory};
+        use extension_health::LocalStatus;
+        let local = if browser_support::browser_exe(browser).is_none() {
+            LocalStatus::BrowserMissing
+        } else {
+            match browser_support::extension_inventory(browser, extension_id()) {
+                ExtensionInventory::Enabled(_) => LocalStatus::Enabled,
+                ExtensionInventory::Disabled => LocalStatus::Disabled,
+                ExtensionInventory::Absent => LocalStatus::Absent,
+                ExtensionInventory::Unknown => LocalStatus::Unknown,
+            }
+        };
+        let contact = &contacts[i];
+        let (state, version) = extension_health::summarize(contact, local, bundled_version, now_ms());
+        BrowserExtensionStatus {
+            browser,
+            state,
+            version: contact.display_version(version, bundled_version, bundled_label).map(str::to_owned),
+            bundled_version: bundled_label.map(str::to_owned),
+        }
+    }).collect()
+}
+
+fn note_extension_contact(req: &Req, version: Option<(&str, Option<&str>)>) {
+    let now = now_ms();
+    LAST_SEEN.store(now, Ordering::SeqCst);
+    let index = extension_health::browser_index(
+        req.header("user-agent").unwrap_or(""),
+        req.header("sec-ch-ua").unwrap_or(""),
+    );
+    if let Some(i) = index {
+        BROWSER_CONTACTS.lock().unwrap_or_else(|e| e.into_inner())[i].note(now, version);
+    }
+    if let Ok(mut browser) = BROWSER.lock() {
+        *browser = match index { Some(0) => "Chrome", Some(1) => "Edge", _ => "" }.into();
     }
 }
 
@@ -181,33 +243,33 @@ pub fn extension_dir(state: tauri::State<'_, AppState>) -> String {
     }
 }
 
-/// 「显示文件夹」：资源管理器打开并选中这个目录，直接拖到扩展管理页就能装
+/// 在资源管理器中选中扩展目录本身，便于在浏览器中加载。
 #[tauri::command(async)]
 pub fn extension_reveal(state: tauri::State<'_, AppState>) -> Result<String, String> {
     let dir = install(&state.base)
         .ok_or("安装包里没带扩展文件夹（BrowserExtension），请用官方绿色包")?;
-    crate::commands::open_dir(dir.display().to_string())?;
+    crate::shell_reveal::reveal_directory(&dir)?;
     Ok(dir.display().to_string())
 }
 
-/// 打开浏览器的扩展管理页。chrome:// 这类地址不能当普通网址丢给 shell，
-/// 得让浏览器自己开（和 Mac 版用 AppleScript 开 chrome://extensions 一个意思）
+/// 只有扩展确认浏览器真的打开管理页才返回 true。
 #[tauri::command]
 pub async fn open_browser_extensions(browser: String) -> Result<bool, String> {
-    let browser = match browser.to_ascii_lowercase().as_str() { "chrome" => "chrome", "edge" => "edge", _ => return Err("请选择 Chrome 或 Edge".into()) };
-    let profile = tauri::async_runtime::spawn_blocking(move || crate::browser_support::extension_profile(browser, extension_id())).await.map_err(|e| e.to_string())?;
-    let Some(profile) = profile else { return Ok(false); };
-    let (nonce, receiver) = crate::browser_handoff::register("shandian:extension-manager");
-    let page = format!("http://127.0.0.1:6800/channel-open#action=extensions&wechat-auto={nonce}");
-    if let Err(error) = open_browser_profile_url(browser, &page, Some(&profile.profile)) {
-        crate::browser_handoff::cancel(&nonce); return Err(error);
-    }
-    let opened = matches!(tokio::time::timeout(Duration::from_secs(15), receiver).await, Ok(Ok(())));
-    crate::browser_handoff::cancel(&nonce);
-    Ok(opened)
+    let browser = match browser.to_ascii_lowercase().as_str() {
+        "chrome" => "chrome",
+        "edge" => "edge",
+        _ => return Err("请选择 Chrome 或 Edge".into()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(profile) = crate::browser_support::extension_profile(browser, extension_id()) else {
+            // 无可用扩展时，由界面复制地址供用户手动粘贴。浏览器命令行无法保证打开内部页面。
+            return Ok(false);
+        };
+        extension_page_bridge::open(|page| open_browser_profile_url(browser, page, Some(&profile.profile)))
+    }).await.map_err(|e| e.to_string())?
 }
 
-/// Use the selected browser for extension-dependent flows; avoid waiting for a shell subprocess.
+/// Use the selected browser for a regular URL, without waiting for the browser subprocess.
 pub(crate) fn open_browser_url(browser: &str, url: &str) -> Result<(), String> {
     open_browser_profile_url(browser, url, None)
 }
@@ -219,7 +281,7 @@ pub(crate) fn open_browser_profile_url(browser: &str, url: &str, profile: Option
     command.arg(url).spawn().map(|_| ()).map_err(|e| format!("无法打开浏览器：{e}"))
 }
 
-pub(crate) fn extension_id() -> &'static str { EXT_ORIGIN.trim_start_matches("chrome-extension://") }
+pub(crate) fn extension_id() -> &'static str { extension_page_bridge::extension_id() }
 
 // ---------- 启动 ----------
 
@@ -359,8 +421,9 @@ fn route(app: &AppHandle, req: &Req) -> (u16, Vec<u8>) {
         return (200, b"{}".to_vec());
     }
     let path = req.path.split('?').next().unwrap_or("");
+
     if path.starts_with("/extension/cloud-account/") {
-        if req.header("origin")==Some(EXT_ORIGIN) {LAST_SEEN.store(now_ms(),Ordering::SeqCst);if let Ok(mut b)=BROWSER.lock(){*b=if req.header("user-agent").unwrap_or("").contains("Edg/"){ "Edge" }else{"Chrome"}.into();}}
+        if req.header("origin") == Some(EXT_ORIGIN) { note_extension_contact(req, None); }
         return ok_json(tauri::async_runtime::block_on(crate::cloud::account_link_http(app,&req.method,&req.path,req.header("origin").unwrap_or(""),&req.body)));
     }
     if path == "/extension/linkswift-settings" && req.method == "POST" {
@@ -425,7 +488,12 @@ fn grab_batch(app: &AppHandle, req: &Req) -> (u16, Vec<u8>) {
         let _ = w.show();
         let _ = w.set_focus();
         let page = v["referrer"].as_str().unwrap_or("");
-        let folder = v["folderName"].as_str().filter(|_| matches!(crate::api::material_site_label(page), Some("轻雀文档" | "Hugging Face")));
+        let personal_ali = url::Url::parse(page).is_ok_and(|u| {
+            u.scheme() == "https" && matches!(u.host_str(), Some("www.alipan.com" | "www.aliyundrive.com"))
+                && u.username().is_empty() && u.password().is_none() && u.port().is_none()
+                && u.path().starts_with("/drive/file/")
+        });
+        let folder = v["folderName"].as_str().filter(|_| personal_ali || matches!(crate::api::material_site_label(page), Some("轻雀文档" | "Hugging Face")) || crate::links::is_pan_share(page));
         let source = if folder.is_some() { Some(page) } else { None };
         let _ = w.emit("ext-grab", json!({ "links": links, "folderName": folder, "sourceUrl": source }));
     }
@@ -436,13 +504,8 @@ fn from_extension(app: &AppHandle, req: &Req) -> (u16, Vec<u8>) {
     if req.header("origin") != Some(EXT_ORIGIN) {
         return (403, json!({ "ok": false }).to_string().into_bytes());
     }
-    LAST_SEEN.store(now_ms(), Ordering::SeqCst);
-    let ua = req.header("user-agent").unwrap_or("");
-    if let Ok(mut b) = BROWSER.lock() {
-        *b = if ua.contains("Edg/") { "Edge" } else { "Chrome" }.to_string();
-    }
-
     let path = req.path.split('?').next().unwrap_or("");
+    if path != "/extension/ping" { note_extension_contact(req, None); }
 
     if matches!(path, "/extension/feishu-media" | "/extension/feishu-media/download") {
         if req.method != "POST" || req.body.len() > 64 * 1024 {
@@ -557,6 +620,34 @@ fn from_extension(app: &AppHandle, req: &Req) -> (u16, Vec<u8>) {
         let v:Value=serde_json::from_slice(&req.body).unwrap_or(Value::Null);
         return ok_json(json!({"ok":crate::wechat::claim_auto(v["token"].as_str().unwrap_or(""),v["share"].as_str().unwrap_or(""))}));
     }
+    if path == "/extension/cloud-share/open" && req.method == "POST" {
+        let value: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let (url, selection) = match crate::cloud_share::prepare_quark_handoff(value) {
+            Ok(request) => request,
+            Err(error) => return ok_json(json!({"ok":false,"error":error})),
+        };
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            if window.emit("ext-quark-share", json!({"url":url.as_str(),"selection":selection})).is_ok() {
+                return ok_json(json!({"ok":true}));
+            }
+        }
+        return ok_json(json!({"ok":false,"error":"闪电暂时无法打开下载确认框"}));
+    }
+    if path == "/extension/wechat-resolve" {
+        let data: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        let share = data["share"].as_str().unwrap_or_default();
+        if share.len() > 8192 || !crate::wechat::is_share(share) { return bad(400, "视频号链接无效"); }
+        let st = app.state::<AppState>();
+        return match tauri::async_runtime::block_on(crate::wechat::try_native(app, &st, share)) {
+            Ok(Some(pending)) => ok_json(json!({"ok":true,"pending":pending,"resolved":true})),
+            Ok(None) => ok_json(json!({"ok":false,"resolved":false})),
+            Err(error) => ok_json(json!({"ok":false,"resolved":true,"error":error})),
+        };
+    }
+
     if path.starts_with("/extension/wechat") {
         let v: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
         let (share, playable) = (v["share"].as_str().unwrap_or_default().trim(), v["playable"].as_str().unwrap_or_default());
@@ -596,8 +687,13 @@ fn from_extension(app: &AppHandle, req: &Req) -> (u16, Vec<u8>) {
         };
     }
 
-    if path.starts_with("/extension/ping") {
-        let link_info:Value=serde_json::from_slice(&req.body).unwrap_or(Value::Null);crate::cloud::account_link_ping(&link_info);
+    if path == "/extension/ping" && req.method == "POST" {
+        let link_info: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        note_extension_contact(req, Some((
+            link_info["extensionVersion"].as_str().unwrap_or(""),
+            link_info["extensionVersionName"].as_str(),
+        )));
+        crate::cloud::account_link_ping(&link_info);
         let ready = {
             let st = app.state::<AppState>();
             let mut e = st.engine.lock().unwrap();
@@ -802,6 +898,41 @@ fn aria2(app: &AppHandle, req: &Req) -> Vec<u8> {
     serde_json::to_vec(&aria2_call(app, &v, &token)).unwrap_or_default()
 }
 
+fn aria2_headers(opts: &Value) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = opts["header"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|header| header.split_once(':'))
+        .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
+        .collect();
+    for (option, header) in [("user-agent", "User-Agent"), ("referer", "Referer")] {
+        if headers.iter().any(|(key, _)| key.eq_ignore_ascii_case(header)) {
+            continue;
+        }
+        if let Some(value) = opts[option].as_str().filter(|v| !v.trim().is_empty() && !v.contains(['\r', '\n'])) {
+            headers.push((header.to_owned(), value.trim().to_owned()));
+        }
+    }
+    headers
+}
+
+#[cfg(test)]
+#[test]
+fn aria2_handoff_preserves_linkswift_download_headers() {
+    let headers = aria2_headers(&json!({
+        "header": ["Cookie: fixture", "user-agent: explicit"],
+        "user-agent": "duplicate",
+        "referer": "https://pan.quark.cn/"
+    }));
+    assert_eq!(headers, vec![
+        ("Cookie".into(), "fixture".into()),
+        ("user-agent".into(), "explicit".into()),
+        ("Referer".into(), "https://pan.quark.cn/".into()),
+    ]);
+}
+
 fn aria2_call(app: &AppHandle, call: &Value, token: &str) -> Value {
     let id = call.get("id").cloned().unwrap_or(Value::Null);
     let mut params: Vec<Value> = call
@@ -832,17 +963,7 @@ fn aria2_call(app: &AppHandle, call: &Value, token: &str) -> Value {
                 return fail(1, "No URI");
             };
             let opts = params.get(1).cloned().unwrap_or(json!({}));
-            // Aria2 的 header 是 ["Key: Value", ...] 这种数组
-            let headers: Vec<(String, String)> = opts["header"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|h| h.as_str())
-                        .filter_map(|h| h.split_once(':'))
-                        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let headers = aria2_headers(&opts);
             let name = opts["out"].as_str().unwrap_or("");
             let st = app.state::<AppState>();
             // 和扩展同一条规矩：开了「新建下载前确认」就先弹确认框，别绕过用户的选择

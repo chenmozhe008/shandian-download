@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+#[path = "yuanbao.rs"]
+mod yuanbao;
+
 const HEAD: usize = 131_072;
 const RANDSIZ: usize = 256;
 
@@ -80,11 +83,41 @@ fn remember_browser(app: &tauri::AppHandle, target: &crate::browser_support::Ext
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum HandoffResult { Ready, Missing, Unresponsive }
+pub enum HandoffResult { Ready, Pending, Missing, Unresponsive, NeedsLogin, Cancelled }
 
 #[tauri::command]
-pub async fn wechat_open_preview(share: String, app: tauri::AppHandle, state: tauri::State<'_, crate::AppState>) -> Result<HandoffResult, String> {
-    if !is_share(&share) { return Err("视频号分享链接无效".into()); }
+pub fn wechat_prompt_on_top(window: tauri::WebviewWindow, on_top: bool) -> Result<(), String> {
+    use tauri::Manager;
+    if window.label() != "main" {
+        return Err("只能在主窗口显示视频号提示".into());
+    }
+    window.set_always_on_top(on_top).map_err(|e| e.to_string())?;
+    if on_top {
+        crate::tray::reveal(window.app_handle());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn wechat_open_preview(share: String, mode: Option<String>, app: tauri::AppHandle, state: tauri::State<'_, crate::AppState>) -> Result<HandoffResult, String> {
+    let share = canonical_share(&share).ok_or("请复制带有视频标识的分享链接")?;
+    if mode.as_deref() != Some("browser") {
+        let folder = state.local.join("yuanbao-webview");
+        let result = if mode.as_deref() == Some("login") {
+            yuanbao::login(&app, &folder, &share).await?
+        } else {
+            yuanbao::resolve(&app, &folder, &share).await
+        };
+        match result {
+            yuanbao::Resolve::Ready { playable, title } => {
+                let pending = submit_resolved(&app, &state, &share, &playable, &title).await?;
+                return Ok(if pending { HandoffResult::Pending } else { HandoffResult::Ready });
+            }
+            yuanbao::Resolve::SignIn if mode.as_deref() == Some("login") => return Ok(HandoffResult::Cancelled),
+            yuanbao::Resolve::SignIn => return Ok(HandoffResult::NeedsLogin),
+            yuanbao::Resolve::Failed => (),
+        }
+    }
     let remembered = LAST_EXTENSION.lock().unwrap().clone();
     let saved = state.settings.lock().unwrap().wechat_browser.clone();
     let cached = tauri::async_runtime::spawn_blocking(move || {
@@ -114,7 +147,48 @@ pub async fn wechat_open_preview(share: String, app: tauri::AppHandle, state: ta
     Ok(if found { HandoffResult::Unresponsive } else { HandoffResult::Missing })
 }
 
+pub async fn submit_resolved(app: &tauri::AppHandle, state: &tauri::State<'_, crate::AppState>, share: &str, playable: &str, title: &str) -> Result<bool, String> {
+    use tauri::{Emitter, Manager};
+    if !is_share(share) || !is_playable(playable) { return Err("视频号解析结果无效".into()); }
+    let (dir, confirm) = {
+        let settings = state.settings.lock().unwrap();
+        (settings.default_dir(crate::links::LinkKind::VideoSite, &state.folders), settings.confirm_new)
+    };
+    let dir_text = dir.to_string_lossy().into_owned();
+    let duplicate = crate::engine::find_duplicate(share.to_owned(), Some(dir_text.clone()), app.state::<crate::AppState>())
+        .await.ok().flatten().is_some();
+    crate::tray::reveal(app);
+    if !confirm && !duplicate {
+        state.videos.start_wechat(share, playable, title, &dir, false)?;
+        return Ok(false);
+    }
+    let ticket = stage(share, playable, title);
+    if begin_dialog(&ticket) {
+        if app.emit_to("main", "wechat-ready", json!({
+            "url":share,"opts":{"name":title,"dir":dir_text,"wechatTicket":ticket,"wechatSkipConfirm":!confirm}
+        })).is_err() {
+            cancel_pending(&ticket);
+            return Err("无法打开视频号下载窗口".into());
+        }
+    }
+    Ok(true)
+}
+
 pub fn claim_auto(nonce: &str, share: &str) -> bool { crate::browser_handoff::claim(nonce, share) }
+
+pub async fn try_native(app: &tauri::AppHandle, state: &tauri::State<'_, crate::AppState>, share: &str) -> Result<Option<bool>, String> {
+    use tauri::Emitter;
+    let share = canonical_share(share).ok_or("请复制带有视频标识的分享链接")?;
+    match yuanbao::resolve(app, &state.local.join("yuanbao-webview"), &share).await {
+        yuanbao::Resolve::Ready { playable, title } => submit_resolved(app, state, &share, &playable, &title).await.map(Some),
+        yuanbao::Resolve::SignIn => {
+            crate::tray::reveal(app);
+            app.emit_to("main", "wechat-login-required", share).map_err(|_| "请在应用内登录腾讯元宝")?;
+            Ok(Some(true))
+        }
+        yuanbao::Resolve::Failed => Ok(None),
+    }
+}
 
 pub fn begin_dialog(ticket:&str)->bool {
     let mut p=PENDING.lock().unwrap();
@@ -264,7 +338,7 @@ pub fn xor_head(seed: u64, bytes: &mut [u8]) {
 fn trusted(raw: &str, exact: Option<&str>) -> bool {
     let Ok(u) = url::Url::parse(raw) else { return false };
     let host = u.host_str().unwrap_or_default().to_lowercase();
-    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
+    if u.scheme() != "https" || u.port().is_some() || !u.username().is_empty() || u.password().is_some() {
         return false;
     }
     match exact {
@@ -274,12 +348,28 @@ fn trusted(raw: &str, exact: Option<&str>) -> bool {
 }
 
 pub fn is_share(raw: &str) -> bool {
-    let Ok(u) = url::Url::parse(raw.trim()) else { return false };
-    let parts: Vec<&str> = u.path().split('/').filter(|p| !p.is_empty()).collect();
-    matches!(u.scheme(), "http" | "https")
-        && u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("weixin.qq.com"))
-        && parts.len() == 2
-        && parts[0].eq_ignore_ascii_case("sph")
+    canonical_share(raw).is_some()
+}
+
+pub fn is_preview_page(raw: &str) -> bool {
+    url::Url::parse(raw.trim()).is_ok_and(|u| {
+        u.host_str() == Some("channels.weixin.qq.com") && u.path().trim_end_matches('/') == "/finder-preview/pages/sph"
+    })
+}
+
+fn canonical_share(raw: &str) -> Option<String> {
+    let u = url::Url::parse(raw.trim()).ok()?;
+    if !matches!(u.scheme(), "http" | "https") || !u.username().is_empty() || u.password().is_some() || u.port().is_some() {
+        return None;
+    }
+    let id = match u.host_str()? {
+        "weixin.qq.com" => u.path().strip_prefix("/sph/")?.trim_end_matches('/').to_owned(),
+        "channels.weixin.qq.com" if u.path().trim_end_matches('/') == "/finder-preview/pages/sph" =>
+            u.query_pairs().find(|(key, _)| key == "id")?.1.into_owned(),
+        _ => return None,
+    };
+    (!id.is_empty() && id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)))
+        .then(|| format!("https://weixin.qq.com/sph/{id}"))
 }
 
 pub fn is_playable(raw: &str) -> bool {
@@ -296,6 +386,35 @@ pub fn safe_name(title: &str) -> String {
     if t.is_empty() { "微信视频号".into() } else { t.to_string() }
 }
 
+fn payload_title(provided: &str, feed: &Value, root: &Value) -> String {
+    fn clean(value: &str) -> Option<String> {
+        let generic = |s: &str| matches!(s, "微信视频号" | "WeChat Channels" | "腾讯元宝" | "视频号" | "点击观看");
+        let value = value.trim();
+        if value.is_empty() || generic(value) || value.starts_with("https://") || value.starts_with("http://") {
+            return None;
+        }
+        let words = value.split_whitespace().filter(|word| !word.starts_with('#')).collect::<Vec<_>>().join(" ");
+        let cleaned = safe_name(if words.is_empty() { value.trim_start_matches('#') } else { &words });
+        (!generic(&cleaned)).then_some(cleaned)
+    }
+    fn search(value: &Value, keys: &[&str], depth: u8) -> Option<String> {
+        if depth == 0 { return None; }
+        match value {
+            Value::Object(fields) => keys.iter().find_map(|key| fields.get(*key)?.as_str().and_then(clean))
+                .or_else(|| fields.values().take(48).find_map(|child| search(child, keys, depth - 1))),
+            Value::Array(items) => items.iter().take(16).find_map(|child| search(child, keys, depth - 1)),
+            _ => None,
+        }
+    }
+    let descriptions = ["description", "desc", "title", "feedDesc", "videoTitle", "caption"];
+    clean(provided).map(|_| safe_name(provided)).or_else(|| search(feed, &descriptions, 5)).or_else(|| search(root, &descriptions, 5))
+        .or_else(|| {
+            let authors = ["nickname", "author", "authorName", "finderNickname", "userName"];
+            search(feed, &authors, 5).or_else(|| search(root, &authors, 5))
+                .map(|author| safe_name(&format!("{author} - 微信视频号")))
+        }).unwrap_or_else(|| "微信视频号".into())
+}
+
 fn decode_key(feed: &Value) -> Result<Option<u64>, String> {
     let invalid = || "视频号解析结果无效，请重新解析".to_string();
     match &feed["decodeKey"] {
@@ -307,7 +426,7 @@ fn decode_key(feed: &Value) -> Result<Option<u64>, String> {
 }
 
 /// progress(已下, 总量, 秒速)，返回 false 表示用户暂停或删除了
-pub fn download(playable: &str, title: &str, dir: &Path, progress: &dyn Fn(u64, u64, u64) -> bool) -> Result<PathBuf, String> {
+pub fn download(playable: &str, title: &str, dir: &Path, metadata: &dyn Fn(&str, Option<String>), progress: &dyn Fn(u64, u64, u64) -> bool) -> Result<PathBuf, String> {
     let invalid = || "视频号解析结果无效，请重新解析".to_string();
     let page = url::Url::parse(playable).map_err(|_| invalid())?;
     if !is_playable(playable) {
@@ -352,6 +471,10 @@ pub fn download(playable: &str, title: &str, dir: &Path, progress: &dyn Fn(u64, 
         return Err("视频地址不在腾讯域名内，已停止下载".into());
     }
     let key = decode_key(feed)?;
+    let base = payload_title(title, feed, &root);
+    let cover = ["thumbUrl", "coverUrl", "thumbnailUrl", "cover_url"].into_iter()
+        .filter_map(|name| feed[name].as_str()).find(|url| trusted(url, None)).map(str::to_owned);
+    metadata(&base, cover);
 
     let mut resp = client
         .get(&video)
@@ -364,7 +487,6 @@ pub fn download(playable: &str, title: &str, dir: &Path, progress: &dyn Fn(u64, 
     let total = resp.content_length().unwrap_or(0);
 
     std::fs::create_dir_all(dir).map_err(|e| format!("建目录失败：{e}"))?;
-    let base = safe_name(title);
     let temp = dir.join(format!("{base}.{:032x}.part", rand::random::<u128>()));
     let result = (|| -> Result<PathBuf, String> {
         let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e| format!("写文件失败：{e}"))?;
@@ -452,6 +574,16 @@ fn publish_copy(temp: &Path, dir: &Path, base: &str) -> Result<PathBuf, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generic_video_title_uses_nested_caption_before_author() {
+        let feed = json!({"extra":{"media":[{"description":"自然光拍摄 #教程"}]}, "nickname":"示例作者"});
+        assert_eq!(payload_title("微信视频号", &feed, &Value::Null), "自然光拍摄");
+        assert_eq!(payload_title("保留用户名称 #片段", &feed, &Value::Null), "保留用户名称 #片段");
+        assert_eq!(payload_title("", &json!({"owner":{"nickname":"示例作者"}}), &Value::Null), "示例作者 - 微信视频号");
+    }
+
+
     use sha2::{Digest, Sha256};
 
     #[test]
@@ -492,17 +624,17 @@ mod tests {
 
     #[test]
     fn confirmation_ticket_is_single_use_and_cancelable() {
-        let ticket = stage("https://weixin.qq.com/sph/test123", "https://channels.weixin.qq.com/play?token=temporary&eid=test", "示例视频");
+        let ticket = stage("https://weixin.qq.com/sph/test123", "https://channels.weixin.qq.com/play?token=fixture-video-token&eid=test", "示例视频");
         assert_eq!(take_pending(&ticket).unwrap().title, "示例视频");
         assert!(take_pending(&ticket).is_err());
-        let ticket = stage("https://weixin.qq.com/sph/test456", "https://channels.weixin.qq.com/play?token=temporary&eid=test", "示例视频");
+        let ticket = stage("https://weixin.qq.com/sph/test456", "https://channels.weixin.qq.com/play?token=fixture-video-token&eid=test", "示例视频");
         cancel_pending(&ticket);
         assert!(take_pending(&ticket).is_err());
     }
 
     #[test]
     fn expired_confirmation_ticket_is_rejected() {
-        let ticket = stage("https://weixin.qq.com/sph/test789", "https://channels.weixin.qq.com/play?token=temporary&eid=test", "示例视频");
+        let ticket = stage("https://weixin.qq.com/sph/test789", "https://channels.weixin.qq.com/play?token=fixture-video-token&eid=test", "示例视频");
         PENDING.lock().unwrap().get_mut(&ticket).unwrap().at = std::time::Instant::now() - std::time::Duration::from_secs(601);
         assert!(take_pending(&ticket).is_err());
     }
@@ -526,7 +658,12 @@ mod tests {
 
     #[test]
     fn link_rules() {
-        assert!(is_share("https://weixin.qq.com/sph/AnYC9T2a4d"));
+        let preview = "https://channels.weixin.qq.com/finder-preview/pages/sph?id=fixture_123";
+        assert_eq!(canonical_share(preview).as_deref(), Some("https://weixin.qq.com/sph/fixture_123"));
+        assert!(is_preview_page("https://channels.weixin.qq.com/finder-preview/pages/sph"));
+        assert!(!is_share("https://channels.weixin.qq.com/finder-preview/pages/sph"));
+        assert!(!is_share("https://channels.weixin.qq.com/finder-preview/pages/sph?id=wrong%2Fpath"));
+        assert!(is_share("https://weixin.qq.com/sph/wechat_fixture_02"));
         assert!(!is_share("https://example.com/sph/test"));
         assert!(is_playable("https://channels.weixin.qq.com/x?token=1&eid=2"));
         assert!(!is_playable("https://evil.qq.com/x"));

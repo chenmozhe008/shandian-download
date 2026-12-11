@@ -3261,7 +3261,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sd-baidu-reference-{:016x}", rand::random::<u64>()));
         fs::create_dir(&dir).unwrap();
         let bin = dir.join("bdpan.cmd");
-        let mut job = Job::pending(&share_url("https://pan.baidu.com/s/ExamplePartial").unwrap(), dir.clone(), true);
+        let mut job = Job::pending(&share_url("https://pan.baidu.com/s/1FixtureTransfer").unwrap(), dir.clone(), true);
         job.status = "running".into();
         job.transfer_layout = Some(TransferLayout::from([(PathBuf::from("clip.bin"), Some(3))]));
         fs::create_dir(job.staging()).unwrap();
@@ -3311,7 +3311,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sd-baidu-resume-{:016x}", rand::random::<u64>()));
         fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("bdpan.cmd");
-        let link = share_url("https://pan.baidu.com/s/ExampleResume").unwrap();
+        let link = share_url("https://pan.baidu.com/s/1ExampleResume").unwrap();
         let mut job = Job::pending(&link, dir.clone(), false);
         job.status = "running".to_owned();
         job.transfer_layout = Some(TransferLayout::from([(PathBuf::from("clip.bin"), Some(size))]));
@@ -3766,14 +3766,14 @@ mod tests {
         assert_eq!(url.as_str(), "https://pan.baidu.com/s/test?pwd=ABc9");
         assert_eq!(public_url(&url), "https://pan.baidu.com/s/test");
         let extraction_page =
-            share_url("https://pan.baidu.com/share/init?surl=ExampleShort&pwd=ABc9").unwrap();
+            share_url("https://pan.baidu.com/share/init?surl=Sample&pwd=ABc9").unwrap();
         assert_eq!(
             extraction_page.as_str(),
-            "https://pan.baidu.com/s/1ExampleShort?pwd=ABc9"
+            "https://pan.baidu.com/s/1Sample?pwd=ABc9"
         );
         assert_eq!(
-            crate::links::canonical_url("https://pan.baidu.com/share/init?surl=ExampleShort"),
-            crate::links::canonical_url("https://pan.baidu.com/s/1ExampleShort?pwd=Good"),
+            crate::links::canonical_url("https://pan.baidu.com/share/init?surl=Sample"),
+            crate::links::canonical_url("https://pan.baidu.com/s/1Sample?pwd=Good"),
         );
         assert!(share_url("https://pan.baidu.com.evil.test/s/test").is_none());
         assert!(share_url("https://pan.baidu.com/disk/main").is_none());
@@ -3824,7 +3824,7 @@ mod tests {
             Some("Ab12")
         );
         assert_eq!(
-            downloads.saved_code_for_redownload(&id, "https://pan.baidu.com/s/ExampleOther"),
+            downloads.saved_code_for_redownload(&id, "https://pan.baidu.com/s/1FixtureDifferentShare"),
             None
         );
         assert!(!serde_json::to_string(&job.as_task().unwrap())

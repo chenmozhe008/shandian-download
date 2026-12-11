@@ -5,7 +5,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
   const elements=new Map(),states=[];let resolveProbe,modelRequest=()=>Promise.resolve({available:false,local:true,id:'ollama'});
   const $=id=>{if(!elements.has(id))elements.set(id,{hidden:id!=='confirm',setAttribute(){},addEventListener(){}});return elements.get(id)};
   const ctx=vm.createContext({cf:null,setCfDefaultName(){},$,normSubLangs:v=>v||'zh',document:{querySelector:()=>null},
-    setProbeState:(el,text)=>{el.textContent=text;el.hidden=false},setQualityButtons(){},
+    setProbeState:(el,text)=>{el.textContent=text;el.hidden=false},setQualityButtons(){},refreshSubtitleService:()=>modelRequest(),
     renderCfVideo:()=>{states.push(ctx.cf.subtitleAvailability);ctx.renderCfSubtitleLanguageNote(ctx.cf);},
     invoke:command=>command==='probe_video'?new Promise(resolve=>resolveProbe=resolve):modelRequest()});
   vm.runInContext(source.slice(start,end),ctx);
@@ -31,11 +31,11 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
   finishModels({available:false,local:true,id:'ollama'});
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(text.textContent,/保留英文/);
-  assert.match(text.textContent,/配置第三方 API/);
+  assert.match(text.textContent,/设置 → 视频工具与字幕/);
   assert.equal(retry.hidden,false);
-  modelRequest=()=>Promise.resolve({available:true,local:true,id:'ollama'});
+  modelRequest=()=>Promise.resolve({available:true,local:true,id:'ollama',name:'本机 Ollama'});
   await ctx.checkCfPolish(englishOnly);
-  assert.match(text.textContent,/本机 Ollama 翻译/);
+  assert.match(text.textContent,/本机 Ollama\s*翻译/);
   assert.equal(retry.hidden,true);
   modelRequest=()=>Promise.resolve({available:true,local:false,id:'deepseek'});
   await ctx.checkCfPolish(englishOnly);

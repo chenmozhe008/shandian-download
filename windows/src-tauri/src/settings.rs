@@ -172,7 +172,7 @@ impl Settings {
         s
     }
 
-    /// 记一个用过的目录：去重、最新在前、最多 6 条。
+    /// 记一个用过的目录：去重，最新在前。
     /// 存进设置文件，下次「保存到」的下拉里就有得选
     pub fn remember_dir(&mut self, dir: &Path) {
         let d = dir.to_string_lossy().trim().to_string();
@@ -181,7 +181,6 @@ impl Settings {
         }
         self.recent_dirs.retain(|x| !x.eq_ignore_ascii_case(&d));
         self.recent_dirs.insert(0, d);
-        self.recent_dirs.truncate(6);
     }
 
     pub fn save(&self, app_data: &Path) -> Result<(), String> {
