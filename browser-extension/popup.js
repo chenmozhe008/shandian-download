@@ -1,6 +1,28 @@
 var T = globalThis.T || ((text, values) => text.replace(/\{(\w+)\}/g, (_, key) => values?.[key]));  // 测试环境没有 i18n.js
 // 点扩展图标弹出的小面板：视频网站页面上直接「下载这个视频」；下面是接管下载的开关
-const VIDEO_SITES = ["douyin.com", "xiaohongshu.com", "bilibili.com", "youtube.com", "x.com", "twitter.com", "weibo.com", "ixigua.com", "kuaishou.com", "vimeo.com", "xinpianchang.com", "facebook.com", "fb.watch", "instagram.com"];
+function isVideoDetail(url) {
+  if (!url || !/^https?:$/.test(url.protocol)) return false;
+  const h = url.hostname.toLowerCase(), p = url.pathname, sub = domain => h === domain || h.endsWith("." + domain);
+  if (sub("youtube.com") || h === "youtube-nocookie.com" || sub("youtube-nocookie.com"))
+    return (p === "/watch" && /^[A-Za-z0-9_-]{11}$/.test(url.searchParams.get("v") || "")) ||
+      /^\/(shorts|live|embed)\/[A-Za-z0-9_-]{11}\/?$/.test(p);
+  if (h === "youtu.be") return /^\/[A-Za-z0-9_-]{11}\/?$/.test(p);
+  if (sub("bilibili.com")) return /^\/(?:video\/(?:BV\w+|av\d+)|bangumi\/play\/(?:ep|ss)\d+)\/?$/i.test(p)
+      || (h === "live.bilibili.com" && /^\/\d+\/?$/.test(p));
+  if (h === "b23.tv" || h === "fb.watch")
+    return /^\/(?:[A-Za-z]\/)?[A-Za-z0-9_\-]{3,}\/?$/.test(p);
+  if (h === "movie.douban.com") return /^\/trailer\/\d+\/?$/.test(p);
+  if (sub("douyin.com")) return /^\/video\/\d+\/?$/.test(p);
+  if (sub("x.com") || sub("twitter.com")) return /^\/(?:[^/]+\/status|i\/web\/status)\/\d+\/video\/\d+\/?$/.test(p);
+  if (sub("weibo.com")) return /^\/tv\/show\/[^/]+\/?$/.test(p);
+  if (sub("ixigua.com")) return /^\/\d{6,}\/?$/.test(p);
+  if (sub("kuaishou.com")) return /^\/(?:short-video|fw\/photo)\/[^/]+\/?$/.test(p);
+  if (sub("vimeo.com")) return /^\/(?:video\/)?\d+(?:\/[a-z0-9]+)?\/?$/i.test(p);
+  if (sub("xinpianchang.com")) return /^\/(?:a\d+|video\/\d+)\/?$/.test(p);
+  if (sub("instagram.com")) return /^\/reels?\/[\w-]+\/?$/.test(p);
+  if (sub("facebook.com")) return /\/(?:videos|reel)\/\d+\/?$/.test(p) || (/^\/watch\/?$/.test(p) && /^\d+$/.test(url.searchParams.get("v") || ""));
+  return false;
+}
 
 const formatSize = (bytes) => {
   if (!bytes || bytes <= 0) return "";
@@ -263,13 +285,123 @@ function setupFeishu(tabId) {
   void scan.onclick();
 }
 
+function setupFacebookVideo(tab) {
+  const get = id => document.getElementById(id);
+  const scan = get("scan"), btn = get("dl");
+  const hint = get("hint"), count = get("media-count"), note = get("capture-note");
+  const detailCard = get("media-status"), detailAction = get("media-status-action");
+  const title = get("title");
+  get("batch").hidden = true;
+  get("capture").hidden = true; // Facebook detail selection is not a network capture session.
+  btn.hidden = true;
+  scan.textContent = T("重新识别当前视频");
+  note.hidden = true;
+  let candidate = null, checkID = 0, submitting = false;
+
+  const present = (found, pending) => {
+    if (detailCard) detailCard.hidden = true;
+    if (detailAction) detailAction.onclick = null;
+    const url = found?.facebook && facebookVideoSelection(found.url).url;
+    candidate = url && url === found.url ? found : null;
+    btn.hidden = !candidate;
+    btn.textContent = T("下载这个视频");
+    title.textContent = candidate ? facebookSelectedName(candidate, T("Facebook 视频")) || T("Facebook 视频") : "Facebook";
+    title.title = title.textContent;
+    count.hidden = false;
+    count.textContent = T("可下载视频：{n} 条", { n: candidate ? 1 : 0 });
+    scan.hidden = Boolean(candidate);
+    hint.textContent = candidate ? T("已选中此视频，可直接下载。")
+      : pending ? T("正在识别当前视频…")
+      : found?.accessError ? T("无法读取当前页面，请检查扩展权限后重试。")
+      : found?.reason === "missingLink" ? T("未找到这条视频的详情链接。请打开它的详情页，或复制它的分享链接。")
+      : T("需要先确认你要下载哪条视频。请播放它，再点「重新识别当前视频」。");
+  };
+
+  const look = async (retainDetail = false) => {
+    const id = ++checkID;
+    scan.disabled = true;
+    if (!retainDetail) present(null, true);
+    let found, timeout;
+    try {
+      found = await Promise.race([
+        chrome.runtime.sendMessage({ type: "scanFacebookVideo", tabId: tab.id }),
+        new Promise(resolve => { timeout = setTimeout(() => resolve(null), 1600); })
+      ]);
+    } catch (_) { found = { accessError: true }; }
+    finally { clearTimeout(timeout); }
+    if (id !== checkID) return;
+    scan.disabled = false;
+    if (!submitting && (!retainDetail || found?.url === candidate?.url)) present(found, false);
+  };
+
+  scan.onclick = () => look();
+  btn.onclick = async () => {
+    const requested = candidate?.url;
+    if (!requested || submitting) return;
+    ++checkID; // a pending label lookup may not replace the selected task
+    submitting = true;
+    if (detailCard) detailCard.hidden = true;
+    btn.disabled = true;
+    btn.textContent = T("正在交给闪电全能下载…");
+    hint.textContent = T("正在提交这条视频…");
+    const response = await chrome.runtime.sendMessage({ type: "downloadFacebookVideo", tabId: tab.id, url: requested }).catch(() => null);
+    btn.disabled = false;
+    submitting = false;
+    if (response?.ok) {
+      btn.textContent = T("已交给闪电全能下载");
+      hint.textContent = T("在闪电全能下载里查看任务状态。");
+      setTimeout(() => window.close(), 1200);
+    } else if (response?.noVideo) {
+      present({ reason: "missingLink" }, false);
+    } else {
+      btn.textContent = T("下载这个视频");
+      hint.textContent = T("没能交给闪电全能下载，请确认应用已打开后重试。");
+      if (detailCard && detailAction && candidate?.url === requested) {
+        get("media-status-title").textContent = T("已找到视频详情");
+        get("media-status-body").textContent = T("可以先打开这条视频的详情页，再点下载。");
+        detailAction.textContent = T("打开这条视频的详情");
+        detailAction.hidden = false;
+        detailAction.onclick = () => {
+          if (candidate?.url !== requested || facebookVideoSelection(requested).url !== requested) return;
+          chrome.tabs.create({ url: requested }).catch(() => {});
+        };
+        detailCard.hidden = false;
+      }
+    }
+  };
+  const detail = facebookVideoSelection(tab.url);
+  if (detail.url) {
+    present(detail, false);
+    void look(true); // optional display title only; clicking Download never waits.
+  } else {
+    void look();
+  }
+}
+
 async function main() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   let url;
   try { url = new URL(tab?.url || ""); } catch (_) {}
   const host = url?.hostname || "";
-  const onVideoSite = VIDEO_SITES.some((d) => host === d || host.endsWith("." + d)) ||
-    (host === "movie.douban.com" && /^\/trailer\/\d+\/?$/.test(url.pathname));
+  const onDouyin = /(^|\.)douyin\.com$/.test(host);
+  let onVideoSite = isVideoDetail(url) || onDouyin;
+  const onFacebook = typeof facebookVideoSelection === "function" && facebookVideoSelection(url?.href).facebook;
+  // X embeds the player on the post itself. Do not pick a video from replies.
+  const post = /(^|\.)(x|twitter)\.com$/i.test(host) && /^\/(?:[\w]+\/status|i\/web\/status)\/(\d+)\/?$/.exec(url.pathname);
+  if (post && /^https?:$/.test(url.protocol) && chrome.scripting) {
+    const [probe] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id }, args: [post[1]],
+      func: id => {
+        for (const article of document.querySelectorAll("article")) {
+          const link = article.querySelector('a[href*="/status/"] time')?.closest("a");
+          if (!link || !link.pathname.replace(/\/$/, "").endsWith("/status/" + id)) continue;
+          return !!article.querySelector('video, [data-testid="videoPlayer"], [data-testid="videoComponent"], a[href*="/status/' + id + '/video/"]');
+        }
+        return null;
+      }
+    }).catch(() => []);
+    onVideoSite = probe?.result !== false;
+  }
   const isWebPage = url && ["http:", "https:"].includes(url.protocol);
   const page = document.getElementById("page");
   let primaryMedia = null;
@@ -324,6 +456,7 @@ async function main() {
     // PikPak 网页上：把这里登录着的账号关联到闪电全能下载（云盘离线用）
     page.querySelector("#title").textContent = T("PikPak 云盘");
     const btn = page.querySelector("#dl");
+    btn.hidden = false;
     btn.textContent = T("关联到闪电全能下载");
     page.querySelector("#hint").textContent = T("关联后磁力太慢时会自动交给 PikPak 离线下载。这个网页会退出登录（同一份登录不能两边同时用）。");
     btn.onclick = async () => {
@@ -334,6 +467,7 @@ async function main() {
     };
   } else if (cloudShare) {
     const btn = page.querySelector("#dl");
+    btn.hidden = false;
     if (cloudShare.supported === false) {
       const titleEl = page.querySelector("#title");
       if (titleEl) titleEl.style.display = "none";
@@ -365,6 +499,8 @@ async function main() {
         if (r?.ok) setTimeout(() => window.close(), 1200);
       };
     }
+  } else if (onFacebook) {
+    setupFacebookVideo(tab);
   } else if (!isWebPage) {
     page.querySelector("#title").textContent = T("请先打开包含视频的网页");
     page.querySelector("#dl").style.display = "none";
@@ -372,19 +508,34 @@ async function main() {
   } else {
     page.querySelector("#title").textContent = tab.title || tab.url;
     const btn = page.querySelector("#dl");
-    if (!onVideoSite) {
-      btn.textContent = T("下载当前音视频");
-      page.querySelector("#hint").textContent = T("播放网页中的音频或视频后，点此直接下载；识别不到时可先开启下方侦测。");
-    }
+    btn.hidden = !onVideoSite;
+    if (onVideoSite) btn.textContent = T("下载这个视频");
+    const mediaStatus = document.getElementById("media-status");
+    const statusAction = document.getElementById("media-status-action");
+    const showMediaStatus = (reply) => {
+      const noVideo = !!reply?.noVideo;
+      const restricted = !!(reply?.accessError || reply?.login || reply?.permissionDenied);
+      document.getElementById("media-status-title").textContent = T(noVideo ? "未检测到音视频" : restricted ? "需要登录或网页访问权限" : "未连接到闪电全能下载");
+      document.getElementById("media-status-body").textContent = T(noVideo ? (onDouyin ? "请先播放想下载的视频，或打开该视频的详情页后重试。网页提示时请先登录抖音。" : "可先开始播放检测，再播放想下载的内容。") : restricted ? "确认网页能正常播放，或允许扩展访问后重试。" : "如果 App 没打开，请先打开，再回到这里重试。");
+      statusAction.hidden = noVideo || restricted;
+      statusAction.textContent = T("重试交给 App");
+      statusAction.onclick = () => btn.click();
+      if (noVideo && !onDouyin) btn.hidden = true;
+      mediaStatus.hidden = false;
+      if (!statusAction.hidden) statusAction.focus();
+    };
     btn.onclick = async () => {
-      btn.disabled = true; btn.textContent = T("正在交给闪电全能下载…");
-      const r = await chrome.runtime.sendMessage(primaryMedia
+      if (btn.hidden) return;
+      mediaStatus.hidden = true;
+      btn.disabled = true;
+      btn.textContent = T("正在交给闪电全能下载…");
+      const r = await chrome.runtime.sendMessage(primaryMedia && !onDouyin
         ? { type: "downloadMedia", tabId: tab.id, item: primaryMedia }
-        : { type: "downloadPage", tabId: tab.id, requireVideo: !onVideoSite });
-      btn.textContent = r?.ok ? T("已交给闪电全能下载") : (onVideoSite ? T("未能添加视频") : T("未能添加音视频"));
-      page.querySelector("#hint").textContent = r?.ok ? T("在闪电全能下载里查看任务状态。") : r?.noVideo ? (onVideoSite ? T("没有找到可直接下载的视频，请先播放视频后重试。部分网站不支持此方式。") : T("没有找到正在播放的音视频。请先播放，或点击「侦测本页面音视频」后再试。")) : T("没能交给闪电全能下载，请确认应用已打开后重试。");
-      if (!r?.ok) btn.disabled = false;
+        : { type: "downloadPage", tabId: tab.id, requireVideo: !onVideoSite }).catch(() => null);
+      btn.textContent = r?.ok ? T("已交给闪电全能下载") : T(onVideoSite ? "下载这个视频" : "下载当前音视频");
+      page.querySelector("#hint").textContent = r?.ok ? T("在闪电全能下载里查看任务状态。") : "";
       if (r?.ok) setTimeout(() => window.close(), 1200);
+      else { btn.disabled = false; showMediaStatus(r); }
     };
   }
   const scan = document.getElementById("scan");
@@ -397,17 +548,26 @@ async function main() {
   if (onFeishuDoc) setupFeishu(tab.id);
   else if (onHuggingFaceRepo) setupHuggingFace(tab.id);
   const capture = document.getElementById("capture");
-  const stopConfirm = document.getElementById("stop-confirm");
-  const stopConfirmText = document.getElementById("stop-confirm-text");
-  const stopCancel = document.getElementById("stop-cancel");
-  const stopOk = document.getElementById("stop-ok");
+  const clearCapture = document.getElementById("clear-capture");
+  const filterBox = document.getElementById("media-filter");
+  const searchMedia = document.getElementById("media-search");
+  const typeMedia = document.getElementById("media-type");
+  const showMore = document.getElementById("media-more");
+  const countMedia = document.getElementById("media-count");
+  const batchConfirm = document.getElementById("media-confirm");
+  const batchConfirmText = document.getElementById("media-confirm-text");
+  const batchConfirmOK = document.getElementById("media-confirm-ok");
+  const batchConfirmCancel = document.getElementById("media-confirm-cancel");
   const results = document.getElementById("results");
   const mediaBatchBar = document.getElementById("media-batch-actions");
   const mediaSelectAll = document.getElementById("media-select-all");
   const mediaDownloadSelected = document.getElementById("media-download-selected");
-  if (isWebPage && host !== "mypikpak.com" && !cloudShare && !onFeishuDoc && !onHuggingFaceRepo) {
+  if (!onFacebook && isWebPage && host !== "mypikpak.com" && !cloudShare && !onFeishuDoc && !onHuggingFaceRepo) {
     let capturing = false;
-    let capturedCount = 0;
+    const firstPage = 6, nextPage = 12;
+    let allMedia = [], shown = firstPage, selectedMedia = new Set();
+    let latestOrder = false, resultsTruncated = false, hasRetained = false;
+    let submittingMedia = false;
     let activePreviewBtn = null;
     let activeWaveBox = null;
     let previewPollTimer = null;
@@ -441,30 +601,63 @@ async function main() {
       }
     };
     const btn = page.querySelector("#dl");
-    const updateMainButtonForMedia = (items, latestFirst) => {
-      if (onVideoSite) return;
+    const updateMainButtonForMedia = (items) => {
       const mediaList = items.filter((x) => x.kind === "音频" || x.kind === "视频");
-      primaryMedia = mediaList[0] || null;
-      if (!primaryMedia) btn.textContent = T("下载当前音视频");
-      else if (primaryMedia.kind === "音频") {
-        btn.textContent = T(mediaList.length === 1 ? "下载这条音频" : latestFirst ? "下载最新音频" : "下载第一条音频");
-      } else {
-        btn.textContent = T(mediaList.length === 1 ? "下载这个视频" : latestFirst ? "下载最新视频" : "下载第一个视频");
-      }
+      // A known detail URL is itself a selectable resource, never a placeholder on a list page.
+      primaryMedia = (onVideoSite || post) ? null : (mediaList.length === 1 && items.length === 1 ? mediaList[0] : null);
+      btn.hidden = !((onVideoSite && (post || onDouyin || items.length <= 1)) || primaryMedia);
+      if (!btn.hidden) btn.textContent = T(primaryMedia?.kind === "音频" ? "下载这条音频" : "下载这个视频");
+      else document.getElementById("media-status").hidden = true;
     };
+    const displayItemName = item => item.trackTitle || item.filename || item.title || T(item.kind);
+    const visibleMedia = () => {
+      const type = typeMedia?.value || "";
+      const query = (searchMedia?.value || "").trim().toLocaleLowerCase();
+      return allMedia.filter(item => {
+        const options = [item, ...(item.variants || [])];
+        return options.some(entry => (!type || entry.kind === type) &&
+          (!query || [displayItemName(entry), entry.kind, entry.ext, displayItemName(item)].join(" ").toLocaleLowerCase().includes(query)));
+      });
+    };
+    const renderCurrent = () => {
+      const matches = visibleMedia();
+      if (filterBox) filterBox.hidden = allMedia.length < 2 && !resultsTruncated;
+      if (countMedia) {
+        countMedia.hidden = allMedia.length < 2 && !resultsTruncated;
+        const count = T("显示 {visible} / {total} 条", { visible: Math.min(shown, matches.length), total: matches.length });
+        const limit = latestOrder ? T("仅保留最近 100 条") : T("仅保留前 100 条");
+        countMedia.textContent = resultsTruncated ? count + " · " + limit : count;
+      }
+      if (showMore) showMore.hidden = matches.length <= shown;
+      renderMediaItems(matches.slice(0, shown), latestOrder);
+    };
+    const replaceMedia = (items, latestFirst, truncated) => {
+      allMedia = (Array.isArray(items) ? items : []).slice(0, 100);
+      shown = firstPage;
+      latestOrder = latestFirst;
+      resultsTruncated = !!truncated || items?.length > 100;
+      selectedMedia = new Set();
+      if (batchConfirm) batchConfirm.hidden = true;
+      updateMainButtonForMedia(allMedia);
+      renderCurrent();
+    };
+    if (searchMedia) searchMedia.oninput = () => { shown = firstPage; if (batchConfirm) batchConfirm.hidden = true; renderCurrent(); };
+    if (typeMedia) typeMedia.onchange = () => { shown = firstPage; if (batchConfirm) batchConfirm.hidden = true; renderCurrent(); };
+    if (showMore) showMore.onclick = () => { shown += nextPage; renderCurrent(); };
     const cleanFilePart = (s, fallback) => (s || "").replace(/[\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim().slice(0, 70) || fallback;
     const renderMediaItems = (items, latestFirst = false) => {
       if (!results.replaceChildren || !document.createElement) return;
       stopPreview();
       results.replaceChildren();
       const canSaveToFolder = (item) => !item.stream && !["m3u8", "mpd"].includes(item.ext);
-      const showBatch = items.filter(canSaveToFolder).length > 1 && mediaBatchBar && mediaSelectAll && mediaDownloadSelected;
+      const showBatch = items.some(canSaveToFolder) && allMedia.filter(canSaveToFolder).length > 1 && mediaBatchBar && mediaSelectAll && mediaDownloadSelected;
       if (mediaBatchBar) mediaBatchBar.hidden = !showBatch;
       const rows = [];
       const syncBatchBar = () => {
         if (!showBatch) return;
         const checked = rows.filter((r) => r.checkbox.checked);
         mediaSelectAll.checked = rows.length > 0 && checked.length === rows.length;
+        mediaSelectAll.indeterminate = checked.length > 0 && checked.length < rows.length;
         mediaDownloadSelected.disabled = checked.length === 0;
         if (checked.length >= 2) mediaDownloadSelected.textContent = T("下载到文件夹（{n} 个）", { n: checked.length });
         else if (checked.length === 1) mediaDownloadSelected.textContent = T("下载所选（{n}个）", { n: 1 });
@@ -478,8 +671,12 @@ async function main() {
         if (showBatch && canSaveToFolder(item)) {
           checkbox = document.createElement("input");
           checkbox.type = "checkbox";
-          checkbox.checked = true;
-          checkbox.onchange = syncBatchBar;
+          checkbox.checked = selectedMedia.has(item.url);
+          checkbox.onchange = () => {
+            if (checkbox.checked) selectedMedia.add(item.url); else selectedMedia.delete(item.url);
+            if (batchConfirm) batchConfirm.hidden = true;
+            syncBatchBar();
+          };
           row.appendChild(checkbox);
         }
         const info = document.createElement("div"); info.className = "media-info";
@@ -604,24 +801,46 @@ async function main() {
           }
         };
         dlBtn.onclick = () => doDownload(false);
-        row.appendChild(dlBtn);
+        if (btn.hidden || !primaryMedia || allMedia.length !== 1) row.appendChild(dlBtn);
         card.appendChild(row);
         if (waveBox) card.appendChild(waveBox);
+        if (Array.isArray(item.variants) && item.variants.length) {
+          const options = document.createElement("details"); options.className = "media-variants";
+          const summary = document.createElement("summary");
+          summary.textContent = T("其他版本（{n} 项）", { n: item.variants.length });
+          options.appendChild(summary);
+          for (const variant of item.variants) {
+            const alternate = document.createElement("button"); alternate.className = "media-dl secondary";
+            alternate.textContent = [T(variant.kind), (variant.ext || "").toUpperCase(), variant.quality || variant.trackTitle || variant.filename || ""].filter(Boolean).join(" · ");
+            alternate.onclick = async () => {
+              alternate.disabled = true;
+              try {
+                const r = await chrome.runtime.sendMessage({ type: "downloadMedia", tabId: tab.id, item: variant });
+                page.querySelector("#hint").textContent = T(r?.ok ? "已交给闪电全能下载。" : "没能交给闪电全能下载，请确认应用已打开后重试。");
+              } catch (_) {
+                page.querySelector("#hint").textContent = T("没能交给闪电全能下载，请确认应用已打开后重试。");
+              } finally { alternate.disabled = false; }
+            };
+            options.appendChild(alternate);
+          }
+          card.appendChild(options);
+        }
         results.appendChild(card);
         if (checkbox) rows.push({ ...entry, doDownload });
       });
       if (showBatch) {
         mediaSelectAll.onchange = () => {
-          for (const r of rows) r.checkbox.checked = mediaSelectAll.checked;
+          for (const r of rows) {
+            r.checkbox.checked = mediaSelectAll.checked;
+            if (r.checkbox.checked) selectedMedia.add(r.item.url); else selectedMedia.delete(r.item.url);
+          }
+          if (batchConfirm) batchConfirm.hidden = true;
           syncBatchBar();
         };
-        mediaDownloadSelected.onclick = async () => {
-          const targets = rows.filter((r) => r.checkbox.checked);
-          if (!targets.length) return;
-          if (targets.length === 1) {
-            await targets[0].doDownload(false);
-            return;
-          }
+        const submitBatch = async targets => {
+          if (submittingMedia) return;
+          submittingMedia = true;
+          if (batchConfirm) batchConfirm.hidden = true;
           mediaDownloadSelected.disabled = true;
           mediaDownloadSelected.textContent = T("正在添加…");
           const archiveStem = cleanFilePart(tab.title, T("音视频合集"));
@@ -648,66 +867,68 @@ async function main() {
           } else {
             page.querySelector("#hint").textContent = T("未能保存到文件夹，请确认闪电全能下载已打开后重试。");
           }
+          submittingMedia = false;
           syncBatchBar();
+        };
+        mediaDownloadSelected.onclick = async () => {
+          const targets = rows.filter(r => r.checkbox.checked);
+          if (!targets.length || submittingMedia) return;
+          if (targets.length === 1) { await targets[0].doDownload(false); return; }
+          if (!batchConfirm || !batchConfirmOK) return;
+          batchConfirmText.textContent = T("将下载选中的 {n} 条到同一文件夹。", { n: targets.length });
+          batchConfirm.hidden = false;
+          batchConfirmOK.onclick = () => submitBatch(targets);
+          batchConfirmCancel.onclick = () => { batchConfirm.hidden = true; };
         };
         syncBatchBar();
       }
     };
+    const hint = page.querySelector("#hint");
     const setCaptureLabel = () => {
-      capture.textContent = capturing ? T("侦测中 · 停止") : T("侦测本页面音视频");
+      capture.textContent = capturing ? T("停止检测") : T("开始播放检测");
       capture.classList?.toggle("capture-active", capturing);
-      capture.classList?.toggle("capture-prominent", !capturing && !onVideoSite);
+      capture.classList?.toggle("capture-prominent", !capturing && btn.hidden);
+      if (clearCapture) clearCapture.hidden = !hasRetained;
     };
-    const performStopCapture = async () => {
-      if (stopConfirm) stopConfirm.hidden = true;
-      capture.disabled = true;
+    const snapshotCapture = async () => {
+      const captured = await chrome.runtime.sendMessage({ type: "captureStatus", tabId: tab.id });
+      capturing = !!captured?.active;
+      const retained = captured?.items || [];
+      hasRetained = retained.length > 0;
+      if (hasRetained) replaceMedia([...retained].reverse(), true, captured.truncated);
+      setCaptureLabel();
+      return captured;
+    };
+    if (clearCapture) clearCapture.onclick = async () => {
+      clearCapture.disabled = true;
       try {
-        const result = await chrome.runtime.sendMessage({ type: "stopCapture", tabId: tab.id });
-        if (!result?.ok) throw new Error("停止失败");
-        capturing = false;
-        capturedCount = 0;
-        stopPreview();
-        results.replaceChildren();
-        updateMainButtonForMedia([], false);
-        if (mediaBatchBar) mediaBatchBar.hidden = true;
-        page.querySelector("#hint").textContent = T("已停止侦测并清空记录。");
-      } catch (_) {
-        page.querySelector("#hint").textContent = T("侦测操作失败，请重新打开扩展后重试。");
-      }
-      finally { capture.disabled = false; setCaptureLabel(); }
+        const r = await chrome.runtime.sendMessage({ type: "clearCapture", tabId: tab.id });
+        if (!r?.ok) throw new Error();
+        hasRetained = false;
+        if (latestOrder) replaceMedia([], false, false);
+        hint.textContent = T("已清空检测结果。");
+      } catch (_) { hint.textContent = T("检测操作失败，请重新打开扩展后重试。"); }
+      finally { clearCapture.disabled = false; setCaptureLabel(); }
     };
-    if (stopCancel) stopCancel.onclick = () => { if (stopConfirm) stopConfirm.hidden = true; };
-    if (stopOk) stopOk.onclick = performStopCapture;
-    let captured = null;
-    try { captured = await chrome.runtime.sendMessage({ type: "captureStatus", tabId: tab.id }); capturing = !!captured?.active; } catch (_) {}
-    capturedCount = captured?.items?.length || 0;
-    setCaptureLabel();
-    if (capturing && capturedCount > 0) {
-      const ordered = [...captured.items].reverse();
-      updateMainButtonForMedia(ordered, true);
-      renderMediaItems(ordered, true);
-      page.querySelector("#hint").textContent = T("已捕获 {n} 条音视频（最新在最前），播放片刻即可下载完整文件。", { n: capturedCount });
-    } else if (!onVideoSite && results.replaceChildren && document.createElement) {
+    try { await snapshotCapture(); } catch (_) { setCaptureLabel(); }
+    if (hasRetained && capturing && !resultsTruncated) {
+      hint.textContent = T("正在检测当前页，最新资源排在最前。");
+    } else if (!hasRetained && !onVideoSite && results.replaceChildren && document.createElement) {
       try {
         const scanned = await chrome.runtime.sendMessage({ type: "scanMedia", tabId: tab.id });
-        const mediaItems = (scanned?.items || []).filter((x) => x.kind === "音频" || x.kind === "视频");
+        const mediaItems = scanned?.items || [];
         if (mediaItems.length) {
-          updateMainButtonForMedia(mediaItems, false);
-          renderMediaItems(mediaItems);
-          page.querySelector("#hint").textContent = T("已发现 {n} 条音视频，按页面顺序显示。", { n: mediaItems.length });
+          replaceMedia(mediaItems, false, scanned.truncated);
+          hint.textContent = resultsTruncated ? "" : T("已发现 {n} 条音视频或字幕。", { n: Math.min(mediaItems.length, 100) });
         } else {
+          // If the scan was denied, retain the distinction from a successful empty scan.
+          hint.textContent = T(scanned?.accessError ? "无法读取当前页面，请检查扩展权限后重试。" : "未检测到音视频");
           // 页面没有音视频时，自动检测本页中的网盘分享、磁力与下载直链，直接呈现一键下载列表
           const linkRes = await chrome.runtime.sendMessage({ type: "scanLinks", tabId: tab.id });
           const linkItems = Array.isArray(linkRes?.items) ? linkRes.items : [];
           if (linkItems.length) {
             const dlBtn = page.querySelector("#dl");
-            const captureNote = document.getElementById("capture-note");
-            const batchBtn = document.getElementById("batch");
-            if (dlBtn) dlBtn.style.display = "none";
-            if (capture) capture.style.display = "none";
-            if (captureNote) captureNote.style.display = "none";
-            if (scan) scan.style.display = "none";
-            if (batchBtn) batchBtn.style.display = "none";
+            if (dlBtn) dlBtn.hidden = true;
             results.replaceChildren();
             for (const item of linkItems.slice(0, 20)) {
               const card = document.createElement("div");
@@ -755,54 +976,58 @@ async function main() {
             page.querySelector("#hint").textContent = T("本页发现 {n} 个下载资源，点右侧按钮即可直接交给闪电下载。", { n: linkItems.length });
           }
         }
-      } catch (_) {}
+      } catch (_) { hint.textContent = T("无法读取当前页面，请检查扩展权限后重试。"); }
     }
     capture.onclick = async () => {
-      if (capturing) {
-        if (capturedCount > 0 && stopConfirm) {
-          if (stopConfirmText) stopConfirmText.textContent = T("停止侦测并清空这 {n} 条记录？", { n: capturedCount });
-          stopConfirm.hidden = false;
-          return;
-        }
-        await performStopCapture();
-        return;
-      }
-      if (stopConfirm) stopConfirm.hidden = true;
       capture.disabled = true;
       try {
-        // 浏览器只允许在用户点击时申请可选权限；不会在安装扩展时自动授予。
+        if (capturing) {
+          const stopped = await chrome.runtime.sendMessage({ type: "stopCapture", tabId: tab.id });
+          if (!stopped?.ok) throw new Error();
+          capturing = false;
+          await snapshotCapture();
+          hint.textContent = T(hasRetained ? "已停止检测，结果仍可下载。" : "已停止检测。");
+          return;
+        }
         const granted = await chrome.permissions.request({ permissions: ["webRequest"] });
-        if (!granted) { page.querySelector("#hint").textContent = T("未授权网络侦测，其他下载功能仍可正常使用。"); return; }
-        const result = await chrome.runtime.sendMessage({ type: "startCapture", tabId: tab.id });
-        if (!result?.ok) { await chrome.permissions.remove({ permissions: ["webRequest"] }); throw new Error("启动失败"); }
+        if (!granted) { hint.textContent = T("未授权播放检测，其他下载功能仍可使用。"); return; }
+        const started = await chrome.runtime.sendMessage({ type: "startCapture", tabId: tab.id });
+        if (!started?.ok) { await chrome.permissions.remove({ permissions: ["webRequest"] }); throw new Error(); }
         capturing = true;
-        capturedCount = 0;
-        page.querySelector("#hint").textContent = T("已开启侦测。现在播放网页中的音频或视频，稍后重新点开扩展即可下载。");
+        hint.textContent = T("正在检测当前页。播放想下载的内容后，重新打开扩展即可查看结果。");
       } catch (_) {
-        if (!capturing) try { await chrome.permissions.remove({ permissions: ["webRequest"] }); } catch (_) {}
-        page.querySelector("#hint").textContent = T("侦测操作失败，请重新打开扩展后重试。");
-      }
-      finally { capture.disabled = false; setCaptureLabel(); }
+        if (capturing) try { await snapshotCapture(); } catch (_) {}
+        hint.textContent = T("检测操作失败，请重新打开扩展后重试。");
+      } finally { capture.disabled = false; setCaptureLabel(); }
     };
     scan.onclick = async () => {
-      if (stopConfirm) stopConfirm.hidden = true;
-      scan.disabled = true; scan.textContent = T("正在扫描…"); stopPreview(); results.replaceChildren(); document.body.classList.remove("batch-mode"); document.getElementById("batch-actions").hidden = true; if (mediaBatchBar) mediaBatchBar.hidden = true;
-      updateMainButtonForMedia([], false);
+      scan.disabled = true; scan.textContent = T("正在扫描…"); stopPreview();
+      document.body.classList.remove("batch-mode"); document.getElementById("batch-actions").hidden = true;
       try {
         const response = await chrome.runtime.sendMessage({ type: "scanMedia", tabId: tab.id });
         const items = response?.items || [];
-        page.querySelector("#hint").textContent = items.length ? T("已发现 {n} 条音视频或字幕，点击右侧按钮下载。", { n: items.length }) + (items.some(item => ["m3u8", "mpd"].includes(item.ext)) ? T("部分分片流需登录或受版权保护，可能无法下载。") : "") : T("未扫描到音视频或字幕，请先播放后重试，或开启「侦测本页面音视频」。");
-        updateMainButtonForMedia(items, false);
-        renderMediaItems(items);
-      } catch (_) { page.querySelector("#hint").textContent = T("读取页面失败，请刷新页面后重试。"); }
-      finally { scan.disabled = false; scan.textContent = T("重新扫描"); }
+        if (response?.accessError && !items.length) {
+          hint.textContent = T("无法读取当前页面，请检查扩展权限后重试。");
+          return;
+        }
+        replaceMedia(items, false, response?.truncated);
+        hint.textContent = items.length && !response?.truncated
+          ? T("已发现 {n} 条音视频或字幕。", { n: Math.min(items.length, 100) })
+          : items.length ? "" : T("未检测到音视频");
+      } catch (_) { hint.textContent = T("读取页面失败，请刷新页面后重试。"); }
+      finally { scan.disabled = false; scan.textContent = T("扫描本页"); setCaptureLabel(); }
     };
-  } else if (!onFeishuDoc && !onHuggingFaceRepo) {
+  } else if (!onFacebook && !onFeishuDoc && !onHuggingFaceRepo) {
     scan.style.display = "none";
     capture.style.display = "none";
     document.getElementById("capture-note").style.display = "none";
     const batchBtn = document.getElementById("batch");
     if (cloudShare && batchBtn) batchBtn.style.display = "none";
+  }
+  const handoffSnapshot = await chrome.storage.session?.get(null).catch(() => ({})) || {};
+  if (Object.entries(handoffSnapshot).some(([key, value]) => key.startsWith("browser-handoff:") && value?.needsReview)) {
+    document.getElementById("handoff-review").hidden = false;
+    document.getElementById("handoff-browser").onclick = () => chrome.tabs.create({ url: "chrome://downloads/" }).catch(() => {});
   }
   const box = document.getElementById("takeover");
   const { takeover = true } = await chrome.storage.local.get("takeover");

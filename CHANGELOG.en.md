@@ -1,6 +1,217 @@
 # What's New
 
-## 0.22.91 · 2026-12-10（开发版）
+## 0.22.136 · 2026-12-12 (Development)
+
+- Fixed the removal shortcut in Completed and Trash. Confirmation is required and downloaded files are kept by default.
+
+## 0.22.135 · 2026-12-12 (Development)
+
+- Extension updates open in the default browser. Other browsers are only flagged after using an older extension.
+- Restored arrow-key navigation in Completed and added multi-selection for Trash records.
+- Open Douyin share links in batches of up to five.
+
+## 0.22.134 · 2026-12-12 (Development)
+
+- Simplified the subtitle menu while keeping backups and video export.
+- Arrow keys move between the sidebar and task list. The removal shortcut keeps files by default.
+- Douyin share links open in the browser, and downloads use the selected video's title and creator.
+
+## 0.22.133 · 2026-12-12 (Development)
+
+- The subtitle context menu follows the selected service and model.
+- A complete retranslation archives the previous subtitle. Failed or partial runs leave the current subtitle in place.
+
+## 0.22.132 · 2026-12-12 (Development)
+
+- The new video task window highlights the selected quality and gives subtitle controls a quieter appearance.
+
+## 0.22.131 · 2026-12-12 (Development)
+
+- Single-video tasks let you choose original or bilingual subtitles, including audio-only downloads.
+- Subtitle download, transcription and translation errors are reported separately without removing downloaded media.
+
+## 0.22.130 · 2026-12-12 (Development)
+
+- Export an editing SRT from completed videos. The default destination is a subtitle subfolder beside the video.
+- The translation service menu marks configured services and the current selection directly.
+
+## 0.22.129 · 2026-12-12 (Development)
+
+- Subtitle settings show configured cloud services and local model status, and mark the selected service.
+
+## 0.22.128 · 2026-12-12 (Development)
+
+- Subtitle settings separate cloud APIs from local models and explain the trade-offs in speed, cost, and offline use.
+
+## 0.22.127 · 2026-12-12（开发版）
+
+- Fixed rolling captions displaying the next spoken sentence too early.
+
+## 0.22.126 · 2026-12-12（开发版）
+
+- Improved bilingual alignment for rolling captions so translations stay with the right passage.
+
+## 0.22.125 · 2026-12-12（开发版）
+
+- Movies now includes films, series, and identifiable screen trailers. The download method or file format alone no longer puts an ordinary video in Movies.
+
+## 0.22.124 · 2026-12-12（开发版）
+
+- Facebook titles no longer show internal IDs. If only the creator is known, the title uses their name.
+- Verified titles can replace earlier placeholders for the same video without changing downloaded files.
+
+## 0.22.123 · 2026-12-12（开发版）
+
+- Facebook looks up the original video title even when only the creator is known.
+
+## 0.22.122 · 2026-12-12（开发版）
+
+- Facebook no longer uses a notification count or the website name as a video title. It uses the original title when available, or a clear fallback.
+
+## 0.22.121 · 2026-12-12（开发版）
+
+- Facebook downloads target the selected video and explain what to do if it cannot be identified.
+- Tasks and files use the post title and author when available, without view counts or technical filenames.
+
+## 0.22.120 · 2026-12-12（开发版）
+
+- Download the selected Facebook video from the feed without opening its detail page when it can be identified.
+- Show resolving, transfer, and merge feedback for Facebook downloads, including a brief completion indicator for fast downloads.
+
+## 0.22.119 · 2026-12-12（开发版）
+
+- Stop showing Facebook video segments as download items. If the current video cannot be identified, suggest opening its details.
+- Show scanning progress immediately and list only the identified video.
+
+## 0.22.118 · 2026-12-12（开发版）
+
+- Use the same Simplified Chinese length and reading-speed guidance in translation and review. Keep the original font size and preserve URLs when they fit.
+- For eligible movies, downloading subtitles first checks for embedded Simplified Chinese and then for matching online subtitles.
+- Hide transfer actions such as taking back or using cloud download for completed items.
+- Simplify the subtitle review notice by dropping isolated timecodes.
+
+## 0.22.117 · 2026-12-12（开发版）
+
+- Prevent adjacent bilingual captions from stacking, skip music cues, and review unusually long translations.
+- Use a Chinese summary and keep the original creator or channel name when naming translated videos.
+- Shorten the browser extension update notice and show reload instructions on hover.
+
+## 0.22.116 · 2026-12-12（开发版）
+
+- Remove the AI update command from General settings while keeping automatic and manual update checks.
+- Avoid picking unrelated media when downloading an X post and use the full post to name the video.
+
+## 0.22.115 · 2026-12-12（开发版）
+
+- Restore one-click downloads for X video posts.
+- Load bilingual subtitles when opening a video in IINA as the default player. Improve local translation and spoken URL checks.
+
+## 0.22.114 · 2026-12-12（开发版）
+
+- Click Update Now to start or cancel while downloading. Verified fallback sources and instructions for your AI assistant are available if the network fails.
+- Reveal bilingual subtitles in Finder from the completion notice after an AI assistant finishes a job.
+- Search, filter and page through browser extension results. Stopping detection keeps your results. Choose items before downloading.
+
+## 0.22.113 · 2026-12-12（开发版）
+
+- AI tools can ask Shandian to download and translate a video, or translate an existing local video. They can check subtitle progress, get the result, and find setup guidance if needed.
+
+## 0.22.112 · 2026-12-12（开发版）
+
+- Choose Update Now or Later when a new version is available. A brief summary appears on the home screen after the update.
+
+## 0.22.111 · 2026-12-12（开发版）
+
+- A brief confirmation above the home icon replaces the update overlay. Available updates appear above Settings or at the bottom left when the sidebar is hidden.
+
+## 0.22.110 · 2026-12-12（开发版）
+
+- Bottom notices stay on one line. Hover to read longer messages. The update button stays at the lower left when the sidebar is hidden. Update cards appear in the center of the window.
+
+## 0.22.109 · 2026-12-12（开发版）
+
+- Fixed missed GitHub download handoffs on existing tabs and browser downloads that stayed paused after Shandian finished.
+- Local subtitle translation reviews a small number of likely name, omission, and dialogue errors, and improves some Chinese line breaks and spoken URLs.
+
+## 0.22.108 · 2026-12-12（开发版）
+
+- The full browser extension confirms ownership before resuming downloads, preventing a duplicate after a lost response while preserving fallback on confirmed failure.
+
+## 0.22.107 · 2026-12-12（开发版）
+
+- After English-to-Chinese subtitle export, the existing result can flag timestamps for spoken web addresses or amount and unit discrepancies without rewriting subtitles.
+
+## 0.22.106 · 2026-12-12（开发版）
+
+- The sidebar has one toggle button, with Tab shown in its tooltip.
+
+## 0.22.105 · 2026-12-12（开发版）
+
+- The native sidebar tooltip now shows “Hide Sidebar (Tab)” or “Show Sidebar (Tab)”.
+
+## 0.22.104 · 2026-12-12（开发版）
+
+- The sidebar tooltip shows the Tab shortcut in parentheses.
+
+## 0.22.103 · 2026-12-12（开发版）
+
+- Hover over the sidebar button for its Tab shortcut; clicking no longer shows a hint.
+- The toolbar shows an update control only when a new version is available or has just been installed.
+
+## 0.22.102 · 2026-12-11（开发版）
+
+- Press Tab to toggle the sidebar without interrupting text entry. Click the sidebar button for a brief hint, which you can turn off in the View menu.
+
+## 0.22.101 · 2026-12-11（开发版）
+
+- After updating, a compact toolbar popover replaces the floating notice. The full release notes are still available.
+
+## 0.22.100 · 2026-12-11（开发版）
+
+- Update highlights follow the app’s banner style for easier reading.
+- Browser extension updates are announced in the main view only, without a duplicate sidebar notice.
+- Sidebar uses one system button. Its tooltip and the View menu show the Tab shortcut.
+- Check for Updates uses a clearer icon and higher-contrast text.
+
+## 0.22.99 · 2026-12-11（开发版）
+
+- Trash now distinguishes files still in place from leftover folders.
+- The sidebar toggles with Tab on the main view and keeps the top controls steadier.
+- Updates are checked at launch and every four hours. A toolbar entry signals a new version, and highlights appear after an upgrade.
+- Extension icons are clearer, and the popup explains what to try when no audio or video is detected.
+- Browser download handoff waits for confirmation and safely returns downloads that Shandian cannot take over.
+
+## 0.22.98 · 2026-12-11（开发版）
+
+- Export embedded Simplified Chinese subtitles, or continue to create bilingual subtitles.
+- Find online subtitle candidates for completed videos. Unverified candidates are never applied automatically.
+- Local Qwen3 subtitle translation requests thinking off without changing your model settings.
+
+## 0.22.97 · 2026-12-10（开发版）
+
+- Downloads and subtitle translations now have distinct completion sounds you can turn off separately. Exporting a video or tidying subtitles does not play the translation sound.
+
+## 0.22.96 · 2026-12-10（开发版）
+
+- Movie translations keep the original timing and repeated dialogue, and keep two speakers on separate lines. The app now finds embedded text subtitles and retains the original subtitle tracks in MKV files.
+- DeepSeek now uses structured responses. Subtitle lines that need another pass are retried together, and partial translations keep the original subtitles.
+
+## 0.22.95 · 2026-12-10（开发版）
+
+- Subtitle processing and video exports now show a green checkmark and play a distinct sound you can turn off separately.
+- Removed stray leading dashes from Chinese translations, wrapped long captions, and kept translations aligned to the source timing.
+
+## 0.22.94 · 2026-12-10（开发版）
+
+- Integrated pro fansub layout rules: automatically inserts spacing after Chinese leading ordinals and between CJK and Latin characters, merges up to three broken clauses for natural translation, splits overly long cues proportionally across the timeline, and increases bilingual ASS font sizes for clearer playback.
+
+## 0.22.93 · 2026-12-10（开发版）
+
+- Fixed the parameter used to disable thinking mode on local Qwen3 models over the OpenAI-compatible endpoint, cutting translation latency from ~40s to a few seconds while adding retry on transient local errors and enforcing Simplified Chinese output.
+
+## 0.22.92 · 2026-12-10（开发版）
+
+- Fixed missing retry action in the context menu when subtitle processing was interrupted or incomplete, clearly showing Retry AI Translation or Re-translate with AI, and updated the About banner tagline.
 
 - Moved Video Subtitles into its own dedicated Settings tab with in-app disk usage display, downloading, switching, and deletion for both local translation and speech models, automatically syncing when models are removed outside the app.
 - Upgraded subtitle translation speed and quality: local models now run smoothly without stalling at 5%, cloud APIs use higher concurrency with silence-aware scene chunking, cross-line clause merging, and automatic retries for missed lines, and bilingual subtitle fonts are larger and clearer.

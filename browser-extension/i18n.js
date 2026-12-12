@@ -1,5 +1,34 @@
 // 界面文字：浏览器是中文就用原文，其他语言用英文。键是中文原文，和 App 的翻译表同一思路
 const SHANDIAN_EN = {
+  "抖音视频": "Douyin video",
+  "请先播放想下载的视频，或打开该视频的详情页后重试。网页提示时请先登录抖音。": "Play the video you want, or open its detail page and retry. Sign in to Douyin if prompted.",
+  "Facebook 视频": "Facebook Video",
+  "重新识别当前视频": "Detect the Current Video Again",
+  "正在识别当前视频…": "Identifying the current video…",
+  "已选中此视频，可直接下载。": "This video is selected and ready to download.",
+  "未找到这条视频的详情链接。请打开它的详情页，或复制它的分享链接。": "Couldn't find this video's link. Open its detail page or copy its share link.",
+  "需要先确认你要下载哪条视频。请播放它，再点「重新识别当前视频」。": "To identify the right video, play it and select Detect the Current Video Again.",
+  "正在提交这条视频…": "Sending this video…",
+  "已找到视频详情": "Video detail page found",
+  "可以先打开这条视频的详情页，再点下载。": "You can open this video's detail page, then click Download.",
+  "打开这条视频的详情": "Open This Video's Detail Page",
+  "扫描当前视频": "Scan Current Video",
+  "正在扫描当前视频…": "Scanning the current video…",
+  "正在检测当前视频…": "Detecting the current video…",
+  "可下载视频：{n} 条": "Downloadable videos: {n}",
+  "已识别当前视频。": "Current video recognized.",
+  "未确认可下载的视频。请打开这条视频的详情页，或复制该视频的分享链接。": "No downloadable video confirmed. Open the video's detail page or copy its share link.",
+  "只识别当前播放的视频，不列出分片。请先播放目标视频。": "Only the playing video is detected; stream fragments aren't listed. Play the video first.",
+
+  "有下载需要核对": "Check a download",
+  "暂时无法确认闪电是否接管。先检查 App 中有没有这条任务；确认没有，再去浏览器恢复暂停的下载。": "Shandian's status is unknown. Check the app first. If the download is not there, resume the paused download in your browser.",
+  "查看浏览器下载": "View browser downloads",
+  "重试交给 App": "Retry in Shandian",
+  "如果 App 没打开，请先打开，再回到这里重试。": "If the app is closed, open it and then retry here.",
+  "未连接到闪电全能下载": "Shandian is not connected",
+  "开始侦测": "Start detection",
+  "先播放网页里的音频或视频，再开启侦测。部分网站可能不支持。": "Play the audio or video on this page, then start detection. Some sites may not be supported.",
+  "未检测到音视频": "No audio or video detected",
   "闪电全能下载": "Shandian",
   "闪电全能下载：接管下载已关闭": "Shandian: download takeover is off",
   "关": "Off",
@@ -188,7 +217,35 @@ const SHANDIAN_EN = {
   "未读取到可下载的模型文件，请确认页面是模型或数据集仓库。": "No downloadable model files found. Make sure this page is a model or dataset repository.",
   "共 {n} 个文件，可按文件夹勾选后一键下载。": "{n} files. Select by folder and download them all at once.",
   "读取仓库文件失败，请检查网络或代理后重试。": "Couldn't read repository files. Check your network or proxy and try again.",
-  "添加中…": "Adding…"
+  "添加中…": "Adding…",
+  "开始播放检测": "Start Media Detection",
+  "停止检测": "Stop Detection",
+  "扫描本页": "Scan This Page",
+  "搜索资源": "Search resources",
+  "资源类型": "Resource type",
+  "全部类型": "All types",
+  "继续加载": "Show more",
+  "选中当前显示": "Select visible",
+  "确认下载": "Confirm download",
+  "先点开始，再播放想下载的内容。只检测当前页，5 分钟后自动停止。": "Start detection, then play the media you want. Detection only runs on this tab and stops after 5 minutes.",
+  "清空检测结果": "Clear detection results",
+  "可先开始播放检测，再播放想下载的内容。": "Start detection, then play the media you want.",
+  "需要登录或网页访问权限": "Sign-in or page access required",
+  "确认网页能正常播放，或允许扩展访问后重试。": "Check that the media plays or allow the extension to access this page, then try again.",
+  "仅保留最近 100 条": "Last 100 kept",
+  "仅保留前 100 条": "First 100 kept",
+  "显示 {visible} / {total} 条": "Showing {visible} of {total}",
+  "其他版本（{n} 项）": "Other versions ({n})",
+  "将下载选中的 {n} 条到同一文件夹。": "Download the {n} selected items into one folder?",
+  "已清空检测结果。": "Detection results cleared.",
+  "检测操作失败，请重新打开扩展后重试。": "Detection failed. Reopen the extension and try again.",
+  "正在检测当前页，最新资源排在最前。": "Detecting media on this tab. Newest results first.",
+  "已发现 {n} 条音视频或字幕。": "Found {n} media or subtitle items.",
+  "无法读取当前页面，请检查扩展权限后重试。": "Couldn't read this page. Check the extension's permissions and try again.",
+  "已停止检测，结果仍可下载。": "Detection stopped. Results are still available to download.",
+  "已停止检测。": "Detection stopped.",
+  "未授权播放检测，其他下载功能仍可使用。": "Detection permission was declined. Other download features still work.",
+  "正在检测当前页。播放想下载的内容后，重新打开扩展即可查看结果。": "Detecting media on this tab. Play the media you want and reopen the extension to see the results."
 };
 
 function T(text, values) {
@@ -204,8 +261,9 @@ if (globalThis.document?.createTreeWalker) {
     const node = walker.currentNode, text = node.nodeValue.trim();
     if (text) node.nodeValue = node.nodeValue.replace(text, T(text));
   }
-  for (const element of document.querySelectorAll("[title], [placeholder]")) {
+  for (const element of document.querySelectorAll("[title], [placeholder], [aria-label]")) {
     if (element.title) element.title = T(element.title);
     if (element.placeholder) element.placeholder = T(element.placeholder);
+    if (element.hasAttribute("aria-label")) element.setAttribute("aria-label", T(element.getAttribute("aria-label")));
   }
 }

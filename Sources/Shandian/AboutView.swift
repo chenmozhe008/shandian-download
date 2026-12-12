@@ -81,7 +81,7 @@ private struct Header: View {
                 .shadow(color: .black.opacity(0.18), radius: 10, y: 5)
             VStack(alignment: .leading, spacing: 5) {
                 Text("闪电全能下载").font(.system(size: 26, weight: .bold))
-                Text("磁力、种子、网盘与视频网站，一个窗口下载").font(.system(size: 14, weight: .medium))
+                Text("快速、全能、免费无广告的开源下载工具，支持 macOS 与 Windows。").font(.system(size: 13.5, weight: .medium))
                 HStack(spacing: 12) {
                     Text(AppInfo.versionLabel + String(localized: "　作者 \(AppInfo.author)"))
                         .font(.system(size: 12)).opacity(0.75).monospacedDigit()
@@ -197,7 +197,7 @@ private struct IntroPage: View {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 10) {
                 SectionTitle(L("软件介绍"))
-                Text("快速、全能、免费无广告的开源下载工具，支持 macOS 与 Windows。无论是 B 站、抖音、小红书、微信视频号、新片场、YouTube、X、Instagram、Facebook 等常见视频，还是百度网盘、阿里云盘、夸克网盘、电影磁力链接，甚至网页音效与飞书文档里的视频，都能直接抓取或一键打包下载。常见资源想下就能下，而且速度很快。")
+                Text("无论是 B 站、抖音、小红书、微信视频号、新片场、YouTube、X、Instagram、Facebook 等常见视频，还是百度网盘、阿里云盘、夸克网盘、电影磁力链接，甚至网页音效与飞书文档里的视频，都能直接抓取或一键打包下载。常见资源想下就能下，而且速度很快。")
                     .font(.system(size: 13.5)).foregroundStyle(Theme.text).lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
                 OpenSourceCard().padding(.top, 4)
@@ -269,9 +269,7 @@ private struct ChangelogPage: View {
     private let cacheKey = "shandianReleaseHistory"
 
     private var releases: [HistoryEntry] {
-        let text = Bundle.main.url(forResource: AppLanguage.isEnglish ? "CHANGELOG.en" : "CHANGELOG", withExtension: "md")
-            .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
-        return ReleaseHistory.merge(local: ReleaseHistory.local(text, includeDevelopment: AppInfo.isDev), online: online)
+        ReleaseHistory.merge(local: ReleaseHistory.bundled(), online: online)
     }
 
     @MainActor private func loadHistory() async {

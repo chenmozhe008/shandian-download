@@ -1,0 +1,50 @@
+import Foundation
+import Testing
+@testable import Shandian
+
+struct VideoLocalizedNameTests {
+    @Test func latestVideoTitlesUseChineseSummaryAndTrustedSourceName() {
+        let config = SubtitlePolishConfig()
+        let x = "https://x.com/SecRubio/status/2131378598170755296"
+        let title = "Secretary Marco Rubio - I made a promise to the American people they’d be able to apply for t..."
+        let post = "I made a promise to the American people they’d be able to apply for their first passport entirely online next year. We’re delivering on that promise today, ahead of schedule. Eligible Americans can go to https://t.co/example and apply for their first United States passport"
+        #expect(VideoSmartNamer.smartFileStem(rawTitle: title, url: x, config: config, postDescription: post,
+                                            uploader: "Secretary Marco Rubio") == "符合条件的美国人可在线首次申领护照 - Secretary Marco Rubio")
+        #expect(VideoSmartNamer.smartFileStem(rawTitle: title, url: x, config: config)?.hasPrefix("X 视频 ") == true)
+        let youtube = "https://www.youtube.com/watch?v=abcdefghijk"
+        #expect(VideoSmartNamer.smartFileStem(rawTitle: "Introducing GPT-6.3 Astra", url: youtube, config: config,
+                                            uploader: "OpenAI", translatedVideo: true) == "介绍 GPT-6.3 Astra - OpenAI")
+        #expect(VideoSmartNamer.smartFileStem(rawTitle: "Introducing GPT-6.3 Astra", url: youtube, config: config,
+                                            uploader: "OpenAI") == nil)
+        #expect(VideoSmartNamer.smartFileStem(rawTitle: "Completely unrecognized title", url: youtube, config: config,
+                                            uploader: "OpenAI", translatedVideo: true) == nil)
+        #expect(VideoSmartNamer.localizedFileStem(summary: "First online passport application", uploader: "Author") == nil)
+        #expect(VideoSmartNamer.localizedFileStem(summary: "美国人民将能申请", uploader: "Author") == nil)
+        #expect(VideoSmartNamer.localizedFileStem(summary: "首次在线申领护照 - Wrong Author", uploader: "Trusted Author") == "首次在线申领护照 - Trusted Author")
+    }
+
+    @Test func readsAuthorWithChineseAndPunctuationFromExtractor() {
+        let job = VideoJob(url: "https://www.youtube.com/watch?v=abcdefghijk", title: "Test", site: "YouTube")
+        let state = JobState(job)
+        _ = state.apply(#"SDUPLOADER "OpenAI & 频道""#)
+        #expect(state.mediaUploader == "OpenAI & 频道")
+        _ = state.apply(#"SDUPLOADER "NA""#)
+        #expect(state.mediaUploader == "OpenAI & 频道")
+    }
+
+    @Test func sidecarMovesWithVideoWithoutRenamingUnrelatedFolder() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("其他视频共用目录")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let oldVideo = folder.appendingPathComponent("Astra.mp4")
+        let oldSubtitle = folder.appendingPathComponent("Astra.en-orig.srt")
+        try Data("video".utf8).write(to: oldVideo)
+        try Data("subtitle".utf8).write(to: oldSubtitle)
+        let newVideo = VideoSmartNamer.renameIfNeeded(video: oldVideo, newStem: "介绍 Astra - OpenAI", rootDir: root)
+        #expect(newVideo.deletingLastPathComponent().path == folder.path)
+        #expect(fm.fileExists(atPath: newVideo.path))
+        #expect(fm.fileExists(atPath: folder.appendingPathComponent("介绍 Astra - OpenAI.en-orig.srt").path))
+    }
+}

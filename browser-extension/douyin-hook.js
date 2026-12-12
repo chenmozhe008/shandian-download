@@ -22,8 +22,9 @@
     }
     if (!best) return;
     const old = store[a.aweme_id];
-    if (old && score(old) >= score(best)) return;
-    store[a.aweme_id] = { url: best.url, h265: best.h265, height: best.height, rate: best.rate, title: a.desc || "" };
+    const metadata = { title: a.desc || old?.title || "", author: a.author?.nickname || old?.author || "" };
+    const media = old && score(old) >= score(best) ? old : best;
+    store[a.aweme_id] = { ...media, ...metadata };
   }
 
   function scan(json) {
