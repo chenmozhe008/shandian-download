@@ -3,6 +3,28 @@ import Testing
 @testable import Shandian
 
 struct VideoSiteTests {
+    @Test func xPostTitleUsesFullBodyAndFallsBackWithoutInventingAnObject() throws {
+        let url = "https://x.com/SecRubio/status/2131378598170755296"
+        let raw = "Secretary Marco Rubio - I made a promise to the American people they’d be able to apply for t..."
+        let body = "I made a promise to the American people they’d be able to apply for their first passport entirely online next year.\nWe’re delivering on that promise today."
+        let state = JobState(VideoJob(url: url, title: raw, site: "X"))
+        let encoded = try JSONEncoder().encode(body)
+        #expect(state.apply("SDXPOST " + String(decoding: encoded, as: UTF8.self)) == nil)
+        #expect(state.xPostDescription == body)
+        let full = VideoSmartNamer.completeXPostTitle(rawTitle: raw, description: state.xPostDescription)
+        #expect(full?.contains("their first passport") == true)
+        let fallback = VideoSmartNamer.xPostFallback(source: full, rawTitle: raw, url: url)
+        #expect(fallback.contains("first passport"))
+        #expect(fallback.hasSuffix(" - Secretary Marco Rubio"))
+        #expect(!fallback.contains("for t..."))
+        #expect(VideoSmartNamer.xPostFallback(source: nil, rawTitle: raw, url: url) == "X 视频 2131378598170755296 - Secretary Marco Rubio")
+        #expect(VideoSmartNamer.completeXPostTitle(rawTitle: raw, description: "NA") == nil)
+        #expect(VideoSmartNamer.isXPost("https://mobile.twitter.com/i/web/status/123?lang=en"))
+        #expect(VideoSmartNamer.isXPost("https://x.com/a/status/123/video/1"))
+        #expect(!VideoSmartNamer.isXPost("https://notx.com/a/status/123"))
+        #expect(!VideoSmartNamer.isXPost("https://x.com/home"))
+    }
+
     @Test func youtubeSelectsCreatorTrackOrOriginalAutomaticTrack() {
         let manual = Data(#"{"subtitles":{"en":[{}],"de":[{}]}}"#.utf8)
         let automatic = Data(#"{"language":"ja-JP","subtitles":{"en":[{}]},"automatic_captions":{"en":[{}],"en-orig":[{}],"ja-orig":[{}],"zh-Hans":[{}]}}"#.utf8)

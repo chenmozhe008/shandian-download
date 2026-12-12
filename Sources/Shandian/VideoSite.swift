@@ -8,6 +8,29 @@ struct VideoOptions: Codable, Equatable {
     var audioOnly = false      // 只下音频（m4a）
     var subtitleMode: SubtitleMode?
     var transcribeForBilingual: Bool?
+    var explicitSingleSubtitleRequest: Bool?
+
+    enum SubtitleChoice: String, CaseIterable, Identifiable {
+        case none, original, bilingual
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .none: L("不下载")
+            case .original: L("下载原字幕")
+            case .bilingual: L("生成双语字幕")
+            }
+        }
+    }
+
+    func forSingleVideoSubtitles(_ choice: SubtitleChoice, allowed: Bool, downloadable: Bool) -> Self {
+        var result = withoutSubtitles
+        guard allowed, choice != .none else { return result }
+        result.explicitSingleSubtitleRequest = true
+        result.subtitles = downloadable
+        result.subtitleMode = choice == .bilingual ? .translate : .original
+        result.transcribeForBilingual = choice == .bilingual
+        return result
+    }
 
     private static let key = "videoOptions"
     static var current: VideoOptions {
@@ -23,6 +46,7 @@ struct VideoOptions: Codable, Equatable {
         options.subtitles = false
         options.subtitleMode = nil
         options.transcribeForBilingual = nil
+        options.explicitSingleSubtitleRequest = nil
         return options
     }
 
@@ -33,10 +57,13 @@ struct VideoOptions: Codable, Equatable {
 
     func arguments(for rawURL: String, hasFFmpeg: Bool = MediaRuntime.ffmpegPath != nil) -> [String] {
         if audioOnly {
-            if hasFFmpeg {
-                return ["-f", "ba[ext=m4a]/ba/b", "-x", "--audio-format", "m4a"]
+            var audio = ["-f", "ba[ext=m4a]/ba/b"]
+            if hasFFmpeg { audio += ["-x", "--audio-format", "m4a"] }
+            if explicitSingleSubtitleRequest == true, subtitles, !VideoSiteRunner.isYouTube(rawURL) {
+                audio += ["--ignore-errors", "--write-subs", "--write-auto-subs", "--sub-format", "srt/vtt/best",
+                          "--sub-langs", Self.subtitleLanguages.joined(separator: ",")]
             }
-            return ["-f", "ba[ext=m4a]/ba/b"]
+            return audio
         }
         // 优先选择 macOS 原生兼容的 H.264 / HEVC + AAC，避免把 VP9 / AV1 硬封进 MP4 导致访达无缩略图、QuickTime 播不了。
         let hLimit = maxHeight > 0 ? "[height<=\(maxHeight)]" : ""
@@ -51,14 +78,22 @@ struct VideoOptions: Codable, Equatable {
         }
         if subtitles && !VideoSiteRunner.isYouTube(rawURL) {
             args += ["--write-subs", "--write-auto-subs", "--sub-format", "srt/vtt/best", "--sub-langs", Self.subtitleLanguages.joined(separator: ",")]
+            if explicitSingleSubtitleRequest == true { args += ["--ignore-errors"] }
             if subtitleMode != .translate && hasFFmpeg { args += ["--embed-subs"] }
         }
         return args
     }
 
     /// 勾选字幕时为视频建独立文件夹，视频与各语种字幕集中存放；未勾选时平铺存放。
+    func outputTemplate(for url: String) -> String {
+        guard VideoSiteRunner.siteName(url) == "Facebook" else { return outputTemplate }
+        let stem = "%(title).68s [fb-%(id)s]"
+        return (subtitles || transcribeForBilingual == true) && (!audioOnly || explicitSingleSubtitleRequest == true)
+            ? stem + "/" + stem + ".%(ext)s" : stem + ".%(ext)s"
+    }
+
     var outputTemplate: String {
-        ((subtitles || transcribeForBilingual == true) && !audioOnly)
+        ((subtitles || transcribeForBilingual == true) && (!audioOnly || explicitSingleSubtitleRequest == true))
             ? "%(title).80s/%(title).80s.%(ext)s"
             : "%(title).80s.%(ext)s"
     }
@@ -82,6 +117,9 @@ struct VideoJob: Codable, Identifiable {
     var options: VideoOptions?     // 旧记录没有这一项，按默认处理
     var outputDirectory: String?    // 重试沿用创建任务时的目录
     var subtitleNotice: String?
+    var subtitleResultStatus: SubtitlePolisher.ProcessingResult.Status?
+    var subtitleDidTranslate: Bool?
+    var subtitleOutputPath: String?
     var subtitleProcessing: Bool?
     var isLive: Bool?              // 直播流录制标记（没有总大小和自动完成终点）
     var stage: Stage?              // 下载中处在哪一步，界面据此显示（旧记录没有）
@@ -619,9 +657,10 @@ final class VideoSiteRunner: @unchecked Sendable {
         return args
     }
 
-    static func hasDownloadableSubtitles(metadata data: Data, for url: String) -> Bool? {
+    static func hasDownloadableSubtitles(metadata data: Data, for url: String, acceptAdditionalLanguages: Bool = false) -> Bool? {
         guard let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if isYouTube(url) { return !youtubeSubtitleArguments(metadata: data).isEmpty }
+        if acceptAdditionalLanguages, !youtubeSubtitleArguments(metadata: data).isEmpty { return true }
         return ["subtitles", "automatic_captions"].contains { field in
             guard let tracks = info[field] as? [String: [[String: Any]]] else { return false }
             return VideoOptions.subtitleLanguages.contains { !(tracks[$0]?.isEmpty ?? true) }
@@ -661,6 +700,16 @@ final class VideoSiteRunner: @unchecked Sendable {
             return validID(segs[1])
         }
         return nil
+    }
+
+    /// 有单条视频 ID 的 Shorts 和带合集参数的视频仍按单条处理；
+    /// 对明显是列表、频道或作者页的 URL 不开放这一项。
+    static func isSingleVideoSubtitleTarget(_ rawURL: String) -> Bool {
+        guard let url = URL(string: rawURL), url.host != nil else { return false }
+        if isYouTube(rawURL) { return youtubeVideoID(rawURL) != nil }
+        let segments = url.pathComponents.dropFirst().map { $0.lowercased() }
+        let collectionPages: Set<String> = ["playlist", "playlists", "collection", "collections", "channel", "channels", "album", "albums"]
+        return !segments.contains(where: collectionPages.contains)
     }
 
     static func youtubeHTMLHasCaptionTracks(_ html: String) -> Bool? {
@@ -716,18 +765,18 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
     }
 
-    func checkSubtitles(for url: String, headers: [String: String]) async -> Bool? {
+    func checkSubtitles(for url: String, headers: [String: String], acceptAdditionalLanguages: Bool = false) async -> Bool? {
         guard Self.mayHaveDownloadableSubtitles(url) else { return false }
-        return await SubtitleProbeCache.shared.resolve(url: url) {
+        return await SubtitleProbeCache.shared.resolve(url: acceptAdditionalLanguages && !Self.isYouTube(url) ? "single-subtitles|" + url : url) {
             if let videoID = Self.youtubeVideoID(url),
                let fast = await Self.checkYouTubeSubtitlesFast(videoID: videoID) {
                 return fast
             }
-            return await self.checkSubtitlesWithYtDlp(for: url, headers: headers)
+            return await self.checkSubtitlesWithYtDlp(for: url, headers: headers, acceptAdditionalLanguages: acceptAdditionalLanguages)
         }
     }
 
-    private func checkSubtitlesWithYtDlp(for url: String, headers: [String: String]) async -> Bool? {
+    private func checkSubtitlesWithYtDlp(for url: String, headers: [String: String], acceptAdditionalLanguages: Bool) async -> Bool? {
         guard let bin = downloader() else { return nil }
         let job = VideoJob(url: url, title: url, site: Self.siteName(url))
         lock.withLock { transfers[job.id] = Transfer() }
@@ -749,7 +798,7 @@ final class VideoSiteRunner: @unchecked Sendable {
                     let args = Self.requestArguments(for: url, headers: headers, cookies: cookies) + proxy
                         + extra + ["--dump-json", "--write-auto-subs", "--sub-langs", "__none__", "--", url]
                     let result = try? self.run(bin, args, id: job.id, state: JobState(job), output: nil)
-                    let available = result.flatMap { $0.code == 0 ? Self.hasDownloadableSubtitles(metadata: $0.data, for: url) : nil }
+                    let available = result.flatMap { $0.code == 0 ? Self.hasDownloadableSubtitles(metadata: $0.data, for: url, acceptAdditionalLanguages: acceptAdditionalLanguages) : nil }
                     continuation.resume(returning: available)
                 }
             }
@@ -776,6 +825,9 @@ final class VideoSiteRunner: @unchecked Sendable {
         var first = job
         first.filePath = nil
         first.subtitleNotice = nil
+        first.subtitleResultStatus = nil
+        first.subtitleDidTranslate = nil
+        first.subtitleOutputPath = nil
         first.subtitleProcessing = nil
         first.error = nil
         first.stage = .preparing
@@ -831,8 +883,11 @@ final class VideoSiteRunner: @unchecked Sendable {
                                  canRetry: Bool, update: @escaping @Sendable (VideoJob) -> Void) throws -> Bool {
         var arguments = options.arguments(for: job.url)
         let input = ["--", job.url]
-        let output = ["-P", dir.path, "-o", options.outputTemplate]
-        let wantsSubtitles = Self.isYouTube(job.url) && options.subtitles && !options.audioOnly
+        let output = ["-P", dir.path, "-o", options.outputTemplate(for: job.url)]
+        let explicitSubtitles = options.explicitSingleSubtitleRequest == true
+        let wantsSubtitles = options.subtitles && (Self.isYouTube(job.url) || explicitSubtitles)
+            && (!options.audioOnly || explicitSubtitles)
+        if wantsSubtitles && explicitSubtitles { arguments = options.withoutSubtitles.arguments(for: job.url) }
         if wantsSubtitles {
             let metadata = FileManager.default.temporaryDirectory.appendingPathComponent("shandian-video-\(job.id).json")
             defer { try? FileManager.default.removeItem(at: metadata) }
@@ -840,6 +895,11 @@ final class VideoSiteRunner: @unchecked Sendable {
                                  id: job.id, state: state, output: nil)
             guard status.code == 0 else {
                 if canRetry && state.shouldRetryYouTube { return false }
+                if options.explicitSingleSubtitleRequest == true {
+                    return try downloadMedia(bin, common + options.withoutSubtitles.arguments(for: job.url) + output + input,
+                                             id: job.id, rootDir: dir, state: state, subtitleConfig: subtitleConfig,
+                                             wantsYouTubeSubtitles: true, hasTrack: false, canRetry: canRetry, update: update)
+                }
                 update(state.finish(ok: false))
                 return true
             }
@@ -847,10 +907,11 @@ final class VideoSiteRunner: @unchecked Sendable {
             let subtitles = Self.youtubeSubtitleArguments(metadata: status.data)
             arguments += subtitles
             // AI 翻译使用外挂字幕，避免播放器优先使用内嵌的英文轨。
-            if !subtitles.isEmpty && options.subtitleMode != .translate && Thumbnails.ffmpeg != nil {
+            if !subtitles.isEmpty && !options.audioOnly && options.subtitleMode != .translate && Thumbnails.ffmpeg != nil {
                 arguments += ["--embed-subs"]
             }
-            let destination = subtitles.isEmpty ? ["-P", dir.path, "-o", options.withoutSubtitles.outputTemplate] : output
+            let destination = subtitles.isEmpty && options.explicitSingleSubtitleRequest != true
+                ? ["-P", dir.path, "-o", options.withoutSubtitles.outputTemplate] : output
             return try downloadMedia(bin, common + arguments + destination + ["--load-info-json", metadata.path],
                                      id: job.id, rootDir: dir, state: state, subtitleConfig: subtitleConfig,
                                      wantsYouTubeSubtitles: true, hasTrack: !subtitles.isEmpty, canRetry: canRetry, update: update)
@@ -863,9 +924,11 @@ final class VideoSiteRunner: @unchecked Sendable {
     private func downloadMedia(_ bin: String, _ args: [String], id: UUID, rootDir: URL, state: JobState, subtitleConfig: SubtitlePolishConfig,
                                wantsYouTubeSubtitles: Bool, hasTrack: Bool, canRetry: Bool,
                                update: @escaping @Sendable (VideoJob) -> Void) throws -> Bool {
-        let progress = [
+        var progress = [
             "--progress", "--concurrent-fragments", "4",
             "--print", "before_dl:SDTITLE %(title)s",
+            "--print", "before_dl:SDMEDIAID %(id)s",
+            "--print", "before_dl:SDUPLOADER %(uploader,channel).220j",
             "--print", "before_dl:SDFMT %(format_id)s",
             "--print", "before_dl:SDSIZE %(filesize)s %(requested_formats.0.filesize)s %(requested_formats.1.filesize)s",
             "--print", "before_dl:SDTHUMB %(thumbnail)s",
@@ -874,6 +937,9 @@ final class VideoSiteRunner: @unchecked Sendable {
             "--print", "after_move:SDFILE %(filepath)s",
             "--progress-template", "download:SDPROG %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.fragment_index)s %(progress.fragment_count)s %(progress.status)s",
         ]
+        if VideoSmartNamer.isXPost(args.last ?? "") {
+            progress += ["--print", "before_dl:SDXPOST %(description).2048j"]
+        }
         let result = try run(bin, progress + args, id: id, state: state, output: { line in
             if let job = state.apply(line) { update(job) }
         })
@@ -890,21 +956,81 @@ final class VideoSiteRunner: @unchecked Sendable {
                 finished.downloaded = Int64(size)
             }
         }
-        if finished.state == .done, let path = finished.filePath,
-           let smartStem = VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig) {
+        // Only rename the newly verified output; retain the identity used to prevent cross-post reuse.
+        if finished.state == .done, finished.site == "Facebook", let path = finished.filePath {
+            if VideoSmartNamer.facebookTitleNeedsLookup(finished.title, url: finished.url),
+               let title = facebookPublicTitle(bin: bin, url: finished.url) {
+                finished.title = title
+            }
+            let file = URL(fileURLWithPath: path)
+            let stem = file.deletingPathExtension().lastPathComponent
+            let suffix = stem.range(of: #" \[fb-[0-9]+\]$"#, options: .regularExpression)
+            if let suffix {
+                var compactTitle = finished.title
+                while compactTitle.utf8.count > 175 { compactTitle.removeLast() }
+                let cleanStem = compactTitle + String(stem[suffix])
+                let renamed = VideoSmartNamer.renameIfNeeded(video: file, newStem: cleanStem, rootDir: rootDir)
+                finished.filePath = renamed.path
+            }
+        }
+        if finished.state == .done, finished.site != "Facebook", let path = finished.filePath,
+           let smartStem = VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig,
+                                                        postDescription: state.xPostDescription,
+                                                        uploader: state.mediaUploader,
+                                                        translatedVideo: finished.options?.subtitleMode == .translate
+                                                            || finished.options?.transcribeForBilingual == true) {
             let renamed = VideoSmartNamer.renameIfNeeded(video: URL(fileURLWithPath: path), newStem: smartStem, rootDir: rootDir)
             finished.filePath = renamed.path
             finished.title = renamed.deletingPathExtension().lastPathComponent
         }
+        let explicit = finished.options?.explicitSingleSubtitleRequest == true
         let transcribe = finished.options?.transcribeForBilingual == true
-        guard finished.state == .done, finished.options?.subtitles == true || transcribe,
-              finished.options?.audioOnly == false, let path = finished.filePath else {
+        guard finished.state == .done, explicit || finished.options?.subtitles == true || transcribe,
+              explicit || finished.options?.audioOnly == false, let path = finished.filePath else {
             update(finished)
             return true
         }
         let video = URL(fileURLWithPath: path)
         var subtitle = SubtitlePolisher.findSubtitle(for: video)
+        let checkMovieSubtitles = finished.options?.subtitles == true
+            && MovieSubtitleLookup.Release(video.lastPathComponent) != nil
+        let requestedSubtitleMode = finished.options?.subtitleMode ?? .original
+        if (checkMovieSubtitles || explicit) && subtitle == nil, finished.options?.audioOnly != true {
+            subtitle = SubtitlePolisher.extractEmbeddedSubtitle(for: video, preferForeign: requestedSubtitleMode == .translate)
+        }
+        if explicit, requestedSubtitleMode == .translate {
+            if let bilingual = SubtitlePolisher.editingSRTSource(for: video),
+               let content = try? String(contentsOf: bilingual, encoding: .utf8),
+               !SubtitlePolisher.parseASSPlainText(content).isEmpty {
+                finished.subtitleNotice = L("已使用已有双语字幕")
+                finished.subtitleResultStatus = .success
+                finished.subtitleOutputPath = bilingual.path
+                update(finished)
+                return true
+            }
+            if !subtitleConfig.isConfiguredForAI {
+                finished.subtitleNotice = L("媒体已下载，AI 字幕服务未配置；已有原字幕已保留。")
+                finished.subtitleResultStatus = .warning
+                update(finished)
+                return true
+            }
+        }
         if transcribe && subtitle == nil {
+            if explicit, let ffprobe = MediaRuntime.ffprobePath,
+               let probe = try? run(ffprobe, ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index",
+                                               "-of", "csv=p=0", video.path], id: id, state: state, output: nil),
+               probe.code == 0, String(decoding: probe.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                finished.subtitleNotice = L("媒体已下载，没有音轨，无法生成字幕。")
+                finished.subtitleResultStatus = .skipped
+                update(finished)
+                return true
+            }
+            if explicit && transcriptionTools() == nil {
+                finished.subtitleNotice = L("媒体已下载，没有原字幕；请在「视频字幕」设置中配置本机转写。")
+                finished.subtitleResultStatus = .warning
+                update(finished)
+                return true
+            }
             // 视频文件已下载完成，直接留在「已完成」原卡片上就地显示语音转写进度，不再退回「正在下载」。
             var working = finished
             working.state = .done
@@ -917,7 +1043,7 @@ final class VideoSiteRunner: @unchecked Sendable {
 
             let baseWorking = working
             let outcome = transcriptionTools().flatMap { tools in
-                try? SubtitleTranscriber.transcribe(video, tools: tools) { executable, args in
+                try? SubtitleTranscriber.transcribe(video, tools: tools, allowChinese: explicit) { executable, args in
                     try self.run(executable, args, id: id, state: state, output: { _ in }, onStderr: { line in
                         guard let pct = SubtitleTranscriber.parseWhisperProgress(line: line) else { return }
                         var live = baseWorking
@@ -929,27 +1055,47 @@ final class VideoSiteRunner: @unchecked Sendable {
             }
             switch outcome {
             case .generated(let file): subtitle = file
+            case .noSpeech:
+                finished.subtitleNotice = L("媒体已下载，未检测到可转写的对白。")
+                finished.subtitleResultStatus = .skipped
+                update(finished)
+                return true
             case .skippedChinese:
                 finished.stage = nil
                 finished.subtitleProcessing = nil
                 finished.subtitleNotice = L("识别到中文原声，已跳过双语字幕。")
+                finished.subtitleResultStatus = .skipped
                 update(finished)
                 return true
             case nil:
                 finished.stage = nil
                 finished.subtitleProcessing = nil
                 finished.subtitleNotice = L("视频已下载，未能从原声生成字幕。")
+                finished.subtitleResultStatus = .warning
                 update(finished)
                 return true
             }
         }
         if wantsYouTubeSubtitles && subtitle == nil {
-            finished.subtitleNotice = hasTrack
-                ? L("视频已下载，字幕下载失败")
-                : L("视频已下载，未获取到原文字幕轨")
+            finished.subtitleNotice = explicit ? L("媒体已下载，未获取到原字幕。")
+                : (hasTrack ? L("视频已下载，字幕下载失败") : L("视频已下载，未获取到原文字幕轨"))
+            finished.subtitleResultStatus = .warning
         }
-        let config = subtitleConfig
-        let mode = transcribe ? .translate : finished.options?.subtitleMode ?? .original
+        if explicit && requestedSubtitleMode == .original && subtitle == nil && finished.subtitleResultStatus == nil {
+            finished.subtitleNotice = L("媒体已下载，未获取到原字幕。")
+            finished.subtitleResultStatus = .warning
+        }
+        var effectiveConfig = subtitleConfig
+        if explicit && requestedSubtitleMode == .translate {
+            effectiveConfig.bilingual = true
+            effectiveConfig.allowsDeepSeekSubtitleReview = false
+        }
+        let config = effectiveConfig
+        let mode = transcribe ? .translate : requestedSubtitleMode
+        if subtitle == nil && mode == .translate && finished.subtitleResultStatus == nil {
+            finished.subtitleNotice = L("视频已下载，但没有原字幕。可在设置中配置本地语音转写。")
+            finished.subtitleResultStatus = .warning
+        }
         if subtitle != nil && mode.isAI {
             // 视频文件已下完，直接在「已完成」原卡片上就地显示翻译进度条，不再占着「正在下载」。
             var translating = finished
@@ -961,33 +1107,49 @@ final class VideoSiteRunner: @unchecked Sendable {
             translating.subtitleNotice = L("提取术语中…")
             update(translating)
 
+            let downloadedSubtitle = subtitle
             let baseTranslating = translating
             let finalJob = finished
             Task.detached(priority: .utility) {
-                let summary = await SubtitlePolisher.process(videoURL: video, config: config, mode: mode, chineseEnglish: transcribe, progress: { completed, total in
+                let summary = await SubtitlePolisher.process(
+                    videoURL: video, config: config, mode: mode, chineseEnglish: transcribe && !explicit,
+                    translateChineseSource: explicit && requestedSubtitleMode == .translate,
+                    reuseOnlineChineseWithOriginal: checkMovieSubtitles, progress: { completed, total in
                     var job = baseTranslating
                     job.progress = max(0.05, min(0.99, Double(completed) / Double(max(1, total))))
-                    job.subtitleNotice = "\(completed)/\(total) " + L("条")
+                    job.subtitleNotice = "\(completed * 100 / max(1, total))%"
                     update(job)
                 })
+                if let source = downloadedSubtitle, let output = summary?.outputURL {
+                    SubtitlePolisher.organizeDownloadedOriginal(video: video, source: source, output: output)
+                }
                 var done = finalJob
                 done.state = .done
                 done.stage = nil
                 done.progress = 1.0
                 done.subtitleProcessing = nil
-                done.subtitleNotice = summary ?? L("字幕文件无法处理，已保留原文")
+                done.subtitleNotice = summary?.message ?? L("字幕文件无法处理，已保留原文")
+                done.subtitleResultStatus = summary?.status ?? .warning
+                done.subtitleDidTranslate = summary?.playsTranslationSound
+                done.subtitleOutputPath = summary?.outputURL?.path
                 update(done)
             }
             return true
         }
         update(finished)
-        if subtitle != nil && config.autoCleanStructure {
+        if subtitle != nil && (config.autoCleanStructure || (checkMovieSubtitles && mode == .original)) {
             let downloaded = finished
             Task.detached(priority: .utility) {
-                let summary = await SubtitlePolisher.process(videoURL: video, config: config, mode: mode)
+                let summary = await SubtitlePolisher.process(
+                    videoURL: video, config: config, mode: mode,
+                    reuseOnlineChineseWithOriginal: checkMovieSubtitles
+                )
                 var processed = downloaded
                 processed.subtitleProcessing = nil
-                processed.subtitleNotice = summary ?? L("字幕文件无法处理，已保留原文")
+                processed.subtitleNotice = summary?.message ?? L("字幕文件无法处理，已保留原文")
+                processed.subtitleResultStatus = summary?.status ?? .warning
+                processed.subtitleDidTranslate = summary?.playsTranslationSound
+                processed.subtitleOutputPath = summary?.outputURL?.path
                 update(processed)
             }
         }
@@ -1031,6 +1193,25 @@ final class VideoSiteRunner: @unchecked Sendable {
         if ok, let newSize = try? tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize, newSize >= 65_536 {
             _ = try? fm.replaceItemAt(video, withItemAt: tmp)
         }
+    }
+
+    /// Only try public metadata for an exact video whose existing title was unusable.
+    private func facebookPublicTitle(bin: String, url: String) -> String? {
+        guard LinkKind.facebookVideoID(url) != nil else { return nil }
+        let probe = VideoJob(url: url, title: url, site: "Facebook")
+        lock.withLock { transfers[probe.id] = Transfer() }
+        let timeout = DispatchWorkItem { self.cancel(probe.id) }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5, execute: timeout)
+        defer {
+            timeout.cancel()
+            lock.withLock { transfers[probe.id] = nil }
+        }
+        let args = ["--ignore-config", "--no-playlist", "--simulate", "--socket-timeout", "3",
+                    "--extractor-retries", "0", "--retries", "0", "--dump-single-json"]
+                    + LocalProxy.ytdlpArguments(for: url) + ["--", url]
+        guard let result = try? run(bin, args, id: probe.id, state: JobState(probe), output: nil),
+              result.code == 0 else { return nil }
+        return VideoSmartNamer.facebookPublicTitle(from: result.data, matching: url)
     }
 
     private func run(_ bin: String, _ args: [String], id: UUID, state: JobState,
@@ -1219,20 +1400,69 @@ final class JobState: @unchecked Sendable {
     // 速度按最近 3 秒实际下到的字节自己算：yt-dlp 每个新分块都从头估，开头几个包能报出 200 MB/s（10-29 实测）
     private var samples: [(Date, Int64)] = []
     private var lastEmit = Date.distantPast
+    private var reportedMediaID: String?
     private var lastError: String?
     private var challengeFailed = false
     private var plannedFilePath: String?
+    private var postDescription: String?
+    private var uploader: String?
     private let lock = NSLock()
 
     var currentFilePath: String? { lock.withLock { job.filePath } }
     var plannedDestination: String? { lock.withLock { plannedFilePath } }
+    var xPostDescription: String? { lock.withLock { postDescription } }
+    var mediaUploader: String? { lock.withLock { uploader } }
     func setFilePath(_ path: String) { lock.withLock { job.filePath = path } }
 
-    init(_ job: VideoJob) { self.job = job }
+    init(_ job: VideoJob) {
+        self.job = job
+        self.facebookInitialTitle = job.site == "Facebook" ? job.title : nil
+    }
+
+    private let facebookInitialTitle: String?
+    private var facebookRawTitle: String?
+
+    private func resolvedFacebookTitle(raw: String, uploader: String? = nil) -> String {
+        let fallback = VideoSmartNamer.facebookTitle(raw: "", url: job.url)
+        let primary = VideoSmartNamer.facebookTitle(raw: raw, url: job.url)
+        if primary != fallback {
+            return VideoSmartNamer.facebookTitle(raw: raw, url: job.url, uploader: uploader)
+        }
+        let hinted = VideoSmartNamer.facebookTitle(raw: facebookInitialTitle ?? "", url: job.url)
+        if hinted != fallback { return hinted }
+        return VideoSmartNamer.facebookTitle(raw: "", url: job.url, uploader: uploader)
+    }
 
     func apply(_ line: String) -> VideoJob? {
         lock.withLock {
-            if line.hasPrefix("SDTITLE ") { job.title = String(line.dropFirst(8)) }
+            if line.hasPrefix("SDTITLE ") {
+                let raw = String(line.dropFirst(8))
+                if job.site == "Facebook" {
+                    facebookRawTitle = raw
+                    job.title = resolvedFacebookTitle(raw: raw)
+                } else {
+                    job.title = raw
+                }
+            }
+            else if line.hasPrefix("SDMEDIAID ") {
+                let identity = String(line.dropFirst(10)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if job.site == "Facebook", identity.range(of: #"^[0-9]{1,24}$"#, options: .regularExpression) != nil {
+                    reportedMediaID = identity
+                }
+                return nil
+            }
+            else if line.hasPrefix("SDUPLOADER ") {
+                if let name = try? JSONDecoder().decode(String.self, from: Data(line.dropFirst(11).utf8)),
+                   !name.isEmpty, name != "NA" { uploader = String(name.prefix(220)) }
+                return nil
+            }
+            else if line.hasPrefix("SDXPOST ") {
+                if let body = try? JSONDecoder().decode(String.self, from: Data(line.dropFirst(8).utf8)),
+                   !body.isEmpty, body != "NA" {
+                    postDescription = String(body.prefix(2_048))
+                }
+                return nil
+            }
             else if line.hasPrefix("SDTHUMB ") { let t = String(line.dropFirst(8)); job.thumbnailURL = t == "NA" ? nil : t }
             else if line.hasPrefix("SDISLIVE ") {
                 let flag = String(line.dropFirst(9)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1308,7 +1538,8 @@ final class JobState: @unchecked Sendable {
                 if finishedParts >= parts { job.stage = audioOnly ? .converting : parts > 1 ? .merging : job.stage; job.speed = 0 }
                 else { job.stage = audioOnly || finishedParts > 0 ? .audio : .video }
                 // yt-dlp 每秒报几十次：只在换阶段时立即刷新，其余最多每 0.5 秒一次
-                guard job.stage != stage || now.timeIntervalSince(lastEmit) >= 0.5 else { return nil }
+                // Facebook 短片也立即报告首个阶段和最后一份实际传输状态，完成由落盘确认。
+                guard job.stage != stage || (job.site == "Facebook" && finished) || now.timeIntervalSince(lastEmit) >= 0.5 else { return nil }
                 lastEmit = now
             } else { return nil }
             return job
@@ -1358,6 +1589,7 @@ final class JobState: @unchecked Sendable {
         lock.withLock {
             lastError = nil
             challengeFailed = false
+            reportedMediaID = nil
             parts = 1
             resetMediaProgress()
         }
@@ -1409,6 +1641,18 @@ final class JobState: @unchecked Sendable {
         lock.withLock {
             job.speed = 0; job.stage = nil
             let size = job.filePath.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0))?[.size] as? Int64 }
+            if ok, job.site == "Facebook" {
+                job.title = resolvedFacebookTitle(raw: facebookRawTitle ?? job.title, uploader: uploader)
+                let requestedID = LinkKind.facebookVideoID(job.url)
+                let stem = job.filePath.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? ""
+                guard let reportedMediaID, requestedID == nil || requestedID == reportedMediaID,
+                      VideoSmartNamer.facebookFileMatches(stem, id: reportedMediaID) else {
+                    job.state = .failed
+                    job.filePath = nil
+                    job.error = L("未能确认下载文件属于这条 Facebook 视频，未标为完成")
+                    return job
+                }
+            }
             if ok, let size, size > 0 {
                 job.state = .done
                 job.total = size

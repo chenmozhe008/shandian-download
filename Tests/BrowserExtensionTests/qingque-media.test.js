@@ -40,10 +40,10 @@ const context = {
   chrome: { scripting: { executeScript: async ({ func }) => [{ result: await func() }] } }
 };
 vm.createContext(context);
-vm.runInContext(support + "\n" + scan, context);
+vm.runInContext(support + "\n" + fs.readFileSync("browser-extension/media-groups.js", "utf8") + "\n" + scan, context);
 
 (async () => {
-  const found = await context.scanPageMedia(7, context.location.href);
+  const { items: found } = await context.scanPageMedia(7, context.location.href);
   assert.equal(found.length, 60);
   assert.equal(found[0].filename, "原始附件-0");
   assert.equal(found[59].filename, "原始附件-59");
@@ -55,11 +55,11 @@ vm.runInContext(support + "\n" + scan, context);
   assert.equal(requests[1].url.searchParams.get("supportChunkSnapshot"), "false");
 
   const general = await context.scanPageMedia(8, "https://example.org/d/home/test-doc");
-  assert.equal(general[0], preview[0]);
+  assert.equal(general.items[0].url, preview[0].url);
   assert.equal(requests.length, 2);
 
   context.fetch = async () => ({ ok: false });
   const fallback = await context.scanPageMedia(9, context.location.href);
-  assert.equal(fallback[0], preview[0]);
+  assert.equal(fallback.items[0].url, preview[0].url);
   console.log("轻雀媒体测试通过：60 项、原附件顺序、页面分享标识、跨站限制和扫描回退");
 })().catch(error => { console.error(error); process.exitCode = 1; });

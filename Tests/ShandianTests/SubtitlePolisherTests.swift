@@ -3,6 +3,12 @@ import Testing
 @testable import Shandian
 
 struct SubtitlePolisherTests {
+    @Test func doesNotInsertSpacesInsideChineseOrdinals() {
+        #expect(SubtitlePolisher.sanitizeChineseSubtitleLine("第一阶段已经结束") == "第一阶段已经结束")
+        #expect(SubtitlePolisher.sanitizeChineseSubtitleLine("第二，打开面板") == "第二 打开面板")
+        #expect(SubtitlePolisher.sanitizeChineseSubtitleLine("第一个阈值设为 4,000") == "第一个阈值设为 4,000")
+    }
+
     @Test func stripsSpeakerMarkersWithoutRemovingOperatorsFromSubtitleText() {
         let source = """
         WEBVTT
@@ -166,19 +172,19 @@ struct SubtitlePolisherTests {
         cfg.aiEnabled = true
         cfg.bilingual = true
 
-        let summaryEN = await SubtitlePolisher.process(videoURL: enVideo, config: cfg, mode: .translate) { batch, isZh, bilingual in
+        let summaryEN = await SubtitlePolisher.process(videoURL: enVideo, config: cfg, mode: .translate, aiTranslator: { batch, isZh, bilingual in
             #expect(!isZh)
             #expect(bilingual)
             let merged = SubtitlePolisher.mergeAIResponse("[1] 欢迎大家。", originals: batch, bilingual: bilingual).texts
             return (merged, true)
-        }
+        })
         #expect(summaryEN != nil)
         let enClean = dir.appendingPathComponent("talk [en1].en.srt")
         let enBi = dir.appendingPathComponent("talk [en1].zh-en.ass")
         let enBiDuplicateSRT = dir.appendingPathComponent("talk [en1].zh-en.srt")
-        // 翻译成功后只保留这一份双语 ASS，避免与原英文字幕冲突导致播放器默认挂载英文
+        // 翻译生成双语 ASS，原始字幕可以继续手动选用。
         #expect(!FileManager.default.fileExists(atPath: enClean.path))
-        #expect(!FileManager.default.fileExists(atPath: enSub.path))
+        #expect(try String(contentsOf: enSub, encoding: .utf8).contains("Welcome everyone."))
         #expect(FileManager.default.fileExists(atPath: enBi.path))
         #expect(!FileManager.default.fileExists(atPath: enBiDuplicateSRT.path))
         let biText = try String(contentsOf: enBi, encoding: .utf8)
@@ -196,12 +202,12 @@ struct SubtitlePolisherTests {
         try Data().write(to: jaVideo)
         try Data("WEBVTT\n\n00:00:02.000 --> 00:00:04.000\nおはようございます。\n".utf8).write(to: jaSub)
 
-        _ = await SubtitlePolisher.process(videoURL: jaVideo, config: cfg, mode: .translate) { batch, isZh, bilingual in
+        _ = await SubtitlePolisher.process(videoURL: jaVideo, config: cfg, mode: .translate, aiTranslator: { batch, isZh, bilingual in
             #expect(!isZh)
             #expect(bilingual)
             let merged = SubtitlePolisher.mergeAIResponse("[1] 早上好。", originals: batch, bilingual: bilingual).texts
             return (merged, true)
-        }
+        })
         let jaClean = dir.appendingPathComponent("anime [jp1].ja.srt")
         let jaBi = dir.appendingPathComponent("anime [jp1].zh-ja.ass")
         #expect(!FileManager.default.fileExists(atPath: jaClean.path))
@@ -224,12 +230,12 @@ struct SubtitlePolisherTests {
         cfg.aiEnabled = true
         cfg.bilingual = true   // Even with bilingual enabled, Chinese source must NOT duplicate lines
 
-        let summary = await SubtitlePolisher.process(videoURL: video, config: cfg, mode: .translate) { batch, isZh, bilingual in
+        let summary = await SubtitlePolisher.process(videoURL: video, config: cfg, mode: .translate, aiTranslator: { batch, isZh, bilingual in
             #expect(isZh)
             #expect(!bilingual)
             let merged = SubtitlePolisher.mergeAIResponse("[1] 今天天气真好。", originals: batch, bilingual: bilingual).texts
             return (merged, true)
-        }
+        })
         #expect(summary != nil)
         let zhOut = dir.appendingPathComponent("vlog [zh1].zh.srt")
         #expect(FileManager.default.fileExists(atPath: zhOut.path))
@@ -249,17 +255,18 @@ struct SubtitlePolisherTests {
 
         var config = SubtitlePolishConfig()
         config.aiEnabled = true
-        _ = await SubtitlePolisher.process(videoURL: video, config: config, mode: .original) { batch, _, _ in
+        _ = await SubtitlePolisher.process(videoURL: video, config: config, mode: .original, aiTranslator: { batch, _, _ in
             Issue.record("Original subtitles should use no AI")
             return (batch, false)
-        }
-        let result = await SubtitlePolisher.process(videoURL: video, config: config, mode: .proofread) { batch, isChinese, bilingual in
+        })
+        let result = await SubtitlePolisher.process(videoURL: video, config: config, mode: .proofread, aiTranslator: { batch, isChinese, bilingual in
             #expect(!isChinese)
             #expect(!bilingual)
             #expect(batch == ["hello wrld."])
             return (["Hello world."], true)
-        }
-        #expect(result == L("AI 字幕校对完成"))
+        })
+        #expect(result?.message == L("AI 字幕校对完成"))
+        #expect(result?.status == .success)
         #expect(try String(contentsOf: english, encoding: .utf8).contains("00:00:01,000 --> 00:00:03,000\nHello world."))
         #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("sample.zh-en.srt").path))
         #expect(SubtitlePolisher.restoreOriginal(for: video))
@@ -305,9 +312,153 @@ struct SubtitlePolisherTests {
             .init(startMs: 0, endMs: 3480, text: "我这次和 Anthropic 合作\nSo, I've teamed up with Anthropic")
         ], bilingual: true)
         #expect(ass.contains("PlayResX: 1920"))
-        #expect(ass.contains("Style: Default,PingFang SC,58"))
-        #expect(ass.contains("Style: Secondary,Helvetica Neue,38"))
+        #expect(ass.contains("Style: Default,PingFang SC,70"))
+        #expect(ass.contains("Style: Secondary,Helvetica Neue,44"))
         #expect(ass.contains(#"我这次和 Anthropic 合作\N{\rSecondary}So, I've teamed up with Anthropic"#))
+    }
+
+    @Test func bilingualTranslationKeepsSourceAnchorsAndFitsLongLinesWithoutStacking() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let video = dir.appendingPathComponent("learning.mp4")
+        let source = [
+            SubtitlePolisher.Cue(startMs: 28140, endMs: 32080, text: "You can ask it about anything you want to learn"),
+            SubtitlePolisher.Cue(startMs: 32120, endMs: 35960, text: "and save what you've learned as knowledge cards to quiz yourself later"),
+            SubtitlePolisher.Cue(startMs: 39680, endMs: 42040, text: "You can try it for free now at example.com."),
+        ]
+        try Data(SubtitlePolisher.renderSRT(source).utf8).write(to: dir.appendingPathComponent("learning.en.srt"))
+        var config = SubtitlePolishConfig()
+        config.bilingual = true
+        let chinese = "最后这个专属学习助手会帮你解答学习过程中遇到的任何问题你也可以继续追问"
+        let result = await SubtitlePolisher.process(videoURL: video, config: config, mode: .translate, aiTranslator: { batch, _, _ in
+            #expect(batch == source.map(\.text))
+            return ([
+                chinese + "\n" + source[0].text,
+                "把学到的内容存成知识卡片\n" + source[1].text,
+                "现在可以免费试用\n" + source[2].text,
+            ], true)
+        })
+        #expect(result?.status == .success)
+        let ass = try String(contentsOf: dir.appendingPathComponent("learning.zh-en.ass"), encoding: .utf8)
+        let laidOut = SubtitlePolisher.parseASSPlainText(ass)
+        #expect(laidOut.map(\.startMs) == source.map(\.startMs))
+        #expect(laidOut.map(\.endMs) == source.map(\.endMs))
+        let chineseLines = laidOut.first?.text.split(separator: "\n").prefix { $0.first?.isASCII == false } ?? []
+        #expect(chineseLines.count == 2)
+        #expect(!ass.contains(#"{\fscx"#))
+        #expect(chineseLines.joined() == chinese)
+        #expect(ass.contains(#"\N{\rSecondary}You can try it for free now at example.com."#))
+        #expect(SubtitlePolisher.sanitizeChineseSubtitleLine("- 强大的 AI 学习助手") == "强大的 AI 学习助手")
+        #expect(SubtitlePolisher.sanitizeChineseSubtitleLine("——强大的 AI 学习助手") == "强大的 AI 学习助手")
+        #expect(SubtitlePolisher.sanitizeChineseSubtitleLine("-5 摄氏度和 GPT-4") == "-5 摄氏度和 GPT-4")
+    }
+
+    @Test func authoredMovieSubtitlePreservesRepeatedDialogueAndBothSpeakersAcrossBatches() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let video = dir.appendingPathComponent("movie.mp4")
+        let subtitle = dir.appendingPathComponent("movie.srt")
+        let dialogue = "-Wait here.\n-For how long?"
+        let source: [SubtitlePolisher.Cue] = (0..<1260).map { index in
+            let start = index * 5370 + 100_000
+            return .init(startMs: start, endMs: start + 2960, text: index == 14 ? dialogue : "Wait here.")
+        }
+        try Data(SubtitlePolisher.renderSRT(source).utf8).write(to: subtitle)
+        #expect(SubtitlePolisher.findSubtitle(for: video)?.resolvingSymlinksInPath().path == subtitle.resolvingSymlinksInPath().path)
+        let result = await SubtitlePolisher.process(videoURL: video, mode: .translate, aiTranslator: { batch, _, _ in
+            (batch.map { original in
+                let chinese = original == dialogue ? "-在这里等\n-要等多久？" : "在这里等"
+                return chinese + "\n" + original
+            }, true)
+        })
+        #expect(result?.status == .success)
+        let output = dir.appendingPathComponent("movie.zh-orig.ass")
+        #expect(SubtitlePolisher.preferredBurnSubtitle(for: video)?.resolvingSymlinksInPath().path == output.resolvingSymlinksInPath().path)
+        let content = try String(contentsOf: output, encoding: .utf8)
+        let cues = SubtitlePolisher.parseASSPlainText(content)
+        #expect(cues.map(\.startMs) == source.map(\.startMs))
+        #expect(cues.map(\.endMs) == source.map(\.endMs))
+        #expect(cues[14].text == "-在这里等  /  -要等多久？\n-Wait here.  /  -For how long?")
+    }
+
+    @Test func keepsContinuationBeforeSecondSpeakerAndFlagsOrphanedParticle() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let video = folder.appendingPathComponent("Dialogue.mp4")
+        let original = "if I took that, as a keepsake?\n- Of course, take it."
+        let subtitle = video.deletingPathExtension().appendingPathExtension("en.srt")
+        let cue = SubtitlePolisher.Cue(startMs: 3000, endMs: 6000, text: original)
+        try Data(SubtitlePolisher.renderSRT([cue]).utf8).write(to: subtitle)
+        #expect(SubtitlePolisher.parse(try String(contentsOf: subtitle, encoding: .utf8)).first?.text == original)
+        let result = await SubtitlePolisher.process(videoURL: video, mode: .translate, aiTranslator: { batch, _, _ in
+            (batch.map { "-我能拿这个留作纪念吗？\n-当然，拿去吧\n" + $0 }, true)
+        })
+        #expect(result?.status == .success)
+        let output = video.deletingPathExtension().appendingPathExtension("zh-en.ass")
+        let text = try String(contentsOf: output, encoding: .utf8)
+        let rendered = try #require(SubtitlePolisher.parseASSPlainText(text).first)
+        #expect(rendered.startMs == 3000)
+        #expect(rendered.endMs == 6000)
+        #expect(rendered.text.contains("拿这个留作纪念吗？"))
+        #expect(rendered.text.contains("当然"))
+        #expect(rendered.text.contains("if I took that, as a keepsake?  /  - Of course, take it."))
+        #expect(SubtitlePolisher.findProblematicTranslationIndices(
+            sources: ["that he was going to resign.", "Yes."],
+            translations: ["了\nthat he was going to resign.", "是\nYes."], bilingual: true, limit: 4
+        ) == [0])
+    }
+
+    @Test func deepSeekRequestsStructuredOutputAndParsesPartialRepliesBySourceIndex() throws {
+        var config = SubtitlePolishConfig()
+        config.model = "deepseek-flash"
+        var payload: [String: Any] = [:]
+        SubtitlePolisher.applyTranslationOutputOptions(to: &payload, config: config)
+        SubtitlePolisher.applyLowThinkingOptions(to: &payload, provider: .deepseek, model: config.model)
+        #expect((payload["response_format"] as? [String: String])?["type"] == "json_object")
+        #expect((payload["thinking"] as? [String: String])?["type"] == "disabled")
+
+        let reply = try JSONSerialization.data(withJSONObject: [
+            "choices": [["message": ["content": #"{"3":"我明白","1":"等一下"}"#]]],
+        ])
+        let text = try #require(SubtitlePolisher.responseText(reply, provider: .deepseek))
+        let merged = SubtitlePolisher.mergeAIResponse(text, originals: ["Wait.", "Why?", "I understand."], bilingual: true)
+        #expect(merged.accepted == 2)
+        #expect(merged.texts == ["等一下\nWait.", "Why?", "我明白\nI understand."])
+    }
+
+    @Test func partialDeepSeekFixtureKeepsOriginalTrackAndSourceTiming() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let video = dir.appendingPathComponent("fixture.mkv")
+        let source = dir.appendingPathComponent("fixture.en.srt")
+        let cues = ["Wait.", "Why?", "I understand."].enumerated().map { i, line in
+            SubtitlePolisher.Cue(startMs: i * 2000, endMs: i * 2000 + 1500, text: line)
+        }
+        let data = Data(SubtitlePolisher.renderSRT(cues).utf8)
+        try data.write(to: source)
+        var config = SubtitlePolishConfig()
+        config.provider = .deepseek
+        config.bilingual = true
+
+        let result = await SubtitlePolisher.process(videoURL: video, config: config, mode: .translate, aiTranslator: { _, _, _ in
+            ([], false)
+        })
+        #expect(result?.status == .warning)
+        #expect(try Data(contentsOf: source) == data)
+
+        // Parse an offline response and then validate exact source alignment and explicit fallback.
+        let reply = try JSONSerialization.data(withJSONObject: [
+            "choices": [["message": ["content": #"{"3":"我明白","1":"等一下"}"#]]],
+        ])
+        let text = try #require(SubtitlePolisher.responseText(reply, provider: config.provider))
+        let merged = SubtitlePolisher.mergeAIResponse(text, originals: cues.map(\.text), bilingual: true)
+        let expected = ["等一下\nWait.", "Why?", "我明白\nI understand."]
+        #expect(merged.texts == expected)
+        #expect(merged.accepted == 2)
     }
 
     @Test func suppressesWhisperHallucinationLoopsAndClampsLongTails() {
@@ -373,6 +524,21 @@ struct SubtitlePolisherTests {
         #expect(plain.count == 1)
         #expect(plain[0].text == "欢迎大家\nWelcome everyone.")
         #expect(!plain[0].text.contains("Secondary"))
+    }
+
+    @Test func bilingualCardKeepsOneLinePerLanguageAndDistinguishesInterruptions() {
+        let ass = SubtitlePolisher.renderASS([
+            .init(startMs: 1000, endMs: 3000, text: "你去那儿总得先-", secondaryText: "You can’t go there without having-"),
+            .init(startMs: 3000, endMs: 6000, text: "-对\n-你看过吗？", secondaryText: "- Yes\n- Have you seen it?")
+        ], bilingual: true)
+        #expect(ass.contains("WrapStyle: 2"))
+        let rows = ass.split(separator: "\n").filter { $0.hasPrefix("Dialogue:") }
+        #expect(rows.count == 2)
+        #expect(rows.allSatisfy { $0.components(separatedBy: #"\N"#).count == 2 })
+        #expect(ass.contains("你去那儿总得先…"))
+        #expect(ass.contains("You can’t go there without having-"))
+        #expect(ass.contains("对  /  -你看过吗？"))
+        #expect(SubtitlePolisher.normalizeChineseInterruption("比原来多 -5") == "比原来多 -5")
     }
 
     @Test func splitsLongEnglishSentenceEvenlyWithoutOrphanTailAndParsesJSONAlignment() {
@@ -671,5 +837,154 @@ struct SubtitlePolisherTests {
         #expect(candidates.contains("Qwen3-Omni"))
         #expect(candidates.contains("GPT-4o"))
         #expect(candidates.contains("Sam Altman"))
+    }
+}
+
+extension SubtitlePolisherTests {
+    @Test func subtitleControlEscapesAreRemovedWithoutChangingLiteralText() {
+        #expect(SubtitlePolisher.sanitizeChineseSubtitleLine(#"前一句\N{\rSecondary}后一句"#) == "前一句 后一句")
+        #expect(SubtitlePolisher.sanitizeChineseSubtitleLine(#"确认\r\n继续"#) == "确认 继续")
+        #expect(SubtitlePolisher.sanitizeChineseSubtitleLine(#"查看 C:\new\release 中的 NR 标签"#) == #"查看 C:\new\release 中的 NR 标签"#)
+    }
+
+    @Test func translationReviewPrioritizesLateMissingCueOverEarlierSpeedWarning() {
+        let sources = ["This is a fast line.", "Keep going.", "Why did you come back?"]
+        let translations = ["这字幕有太多的字以至于来不及阅读", "继续走", sources[2]]
+        let flagged = SubtitlePolisher.findProblematicTranslationIndices(
+            sources: sources, translations: translations, bilingual: false, limit: 1, durationsMs: [750, 1700, 1800]
+        )
+        #expect(flagged == [2])
+    }
+
+    @Test func translationReviewFlagsNumbersPulledFromTheNextCue() {
+        let sources = ["There were", "22 people still on board."]
+        let translations = ["还有 22 人", "人还在船上"]
+        #expect(SubtitlePolisher.findProblematicTranslationIndices(
+            sources: sources, translations: translations, bilingual: false, limit: 4
+        ) == [0])
+    }
+
+    @Test func extremeTranslationExpansionCannotBeAcceptedAsACue() {
+        let source = "the other day the way that um you have"
+        let spill = "另外 我从来没演过相关作品 我只是在那一代人之前 对我来说 但是这两者的融合是某种东西 它只是加速了 不过你知道 我是说生化危机第一部真的很好"
+        #expect(!SubtitlePolisher.isPlausibleChineseTranslation(spill, source: source))
+        #expect(!SubtitlePolisher.isPlausibleChineseTranslation("Empty translation", source: source))
+        #expect(SubtitlePolisher.isPlausibleChineseTranslation("前几天聊到 你得有……", source: source))
+    }
+
+    @Test func structuredASSDoesNotMistakeMultilineFallbackForTranslation() {
+        let cue = SubtitlePolisher.Cue(startMs: 2000, endMs: 4000, text: "Original line\nwith a wrap.")
+        let ass = SubtitlePolisher.renderASS([cue], bilingual: true, allowCombinedText: false)
+        #expect(!ass.contains(#"{\rSecondary}"#))
+        #expect(SubtitlePolisher.parseASSPlainText(ass).first?.text == "Original line with a wrap.")
+    }
+}
+
+
+extension SubtitlePolisherTests {
+    @Test func srtAlignmentIsKeptOutOfDialogueAndEllipsisKeepsTheSpeakerChange() throws {
+        let cues = SubtitlePolisher.parse("""
+        1
+        00:00:02,100 --> 00:00:04,210
+        {\\an8}- Bye.
+        - ...for quite some while.
+        """)
+        let cue = try #require(cues.first)
+        #expect(cue.alignment == 8)
+        #expect(cue.text == "- Bye.\n- ...for quite some while.")
+        #expect(SubtitlePolisher.parse(SubtitlePolisher.renderSRT(cues)) == cues)
+        var translated = cue
+        translated.text = "-再见\n-……好一阵子了。"
+        translated.secondaryText = cue.text
+        let ass = SubtitlePolisher.renderASS([translated], bilingual: true)
+        #expect(ass.contains(#"{\an8}-再见  /  -……好一阵子了。"#))
+        #expect(ass.contains("- Bye.  /  - ...for quite some while."))
+        #expect(!ass.contains("＼an8"))
+    }
+
+    @Test func translationReviewFlagsShortCopiedDialogueAndUnintroducedNumbers() {
+        let source = ["Hello.", "I'm here to see Nicholas Ravenscroft.", "Keep going!", "Keep going.", "What about his pulse?"]
+        let translated = ["你好！", "你好", "继续", "继续！", "脉搏 3000 次"]
+        let flagged = SubtitlePolisher.findProblematicTranslationIndices(
+            sources: source, translations: translated, bilingual: false, limit: source.count
+        )
+        #expect(flagged == [1, 4])
+    }
+}
+
+
+extension SubtitlePolisherTests {
+    @Test func standaloneAmountsAndIdentifiersNeedNoModelAndKeepOriginalSubtitle() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let video = dir.appendingPathComponent("Tutorial.mp4")
+        let source = dir.appendingPathComponent("Tutorial.en.srt")
+        let texts = ["888-555-0113.", "Nineteen grand?", "OnlyFans?", "$2,000."]
+        let cues = texts.enumerated().map { index, text in
+            SubtitlePolisher.Cue(startMs: index * 2000, endMs: index * 2000 + 1700, text: text)
+        }
+        let originalData = Data(SubtitlePolisher.renderSRT(cues).utf8)
+        try originalData.write(to: source)
+        var config = SubtitlePolishConfig()
+        config.aiEnabled = true
+        config.provider = .custom
+        config.baseURL = "http://127.0.0.1:1/v1"
+        config.model = "unused"
+        config.bilingual = true
+        let result = await SubtitlePolisher.process(videoURL: video, config: config, mode: .translate)
+        #expect(result?.status == .success)
+        #expect(try Data(contentsOf: source) == originalData)
+        let output = try String(contentsOf: dir.appendingPathComponent("Tutorial.zh-en.ass"), encoding: .utf8)
+        let parsed = SubtitlePolisher.parseASSPlainText(output)
+        #expect(parsed.map(\.startMs) == cues.map(\.startMs))
+        #expect(parsed.map(\.text) == ["888-555-0113.", "19,000？\nNineteen grand?", "OnlyFans?", "$2,000."])
+        #expect(SubtitlePolisher.findSubtitle(for: video)?.lastPathComponent == "Tutorial.zh-en.ass")
+        #expect(SubtitlePolisher.subtitleWithoutModel("Four?") == nil)
+        #expect(SubtitlePolisher.subtitleWithoutModel("David.") == nil)
+        #expect(SubtitlePolisher.subtitleWithoutModel("twenty-three grand!") == "23,000！")
+    }
+
+    @Test func significantNumberChangesAreFlaggedBeforeComfortIssues() {
+        #expect(SubtitlePolisher.findProblematicTranslationIndices(
+            sources: ["Now open the configuration panel.", "Set the value to 4000.", "We need 25000 dollars."],
+            translations: ["这是一句故意写得有些长的演示字幕", "设成 4", "我们要 2.5 万美元"], bilingual: false,
+            limit: 1, durationsMs: [700, 2500, 2500]
+        ) == [1])
+    }
+}
+
+
+extension SubtitlePolisherTests {
+    @Test func matchingChineseSidecarBuildsBilingualWithoutCallingAIOrChangingEitherInput() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let video = dir.appendingPathComponent("Demo.mp4")
+        let english = video.deletingPathExtension().appendingPathExtension("en.srt")
+        let chinese = video.deletingPathExtension().appendingPathExtension("zh-Hans.srt")
+        let source = ["Open the menu.", "Select Export.", "Wait until it finishes."].enumerated().map { i, text in
+            SubtitlePolisher.Cue(startMs: i * 2200, endMs: i * 2200 + 1900, text: text)
+        }
+        let target = zip(source, ["打开菜单", "选择导出", "等待它完成"]).map { cue, text in
+            SubtitlePolisher.Cue(startMs: cue.startMs + 50, endMs: cue.endMs, text: text)
+        }
+        let sourceData = Data(SubtitlePolisher.renderSRT(source).utf8)
+        let targetData = Data(SubtitlePolisher.renderSRT(target).utf8)
+        try sourceData.write(to: english)
+        try targetData.write(to: chinese)
+        var config = SubtitlePolishConfig()
+        config.bilingual = true
+        let result = await SubtitlePolisher.process(videoURL: video, config: config, mode: .translate)
+        #expect(result?.status == .success)
+        #expect(try Data(contentsOf: english) == sourceData)
+        #expect(try Data(contentsOf: chinese) == targetData)
+        let ass = try String(contentsOf: dir.appendingPathComponent("Demo.zh-en.ass"), encoding: .utf8)
+        #expect(SubtitlePolisher.parseASSPlainText(ass).map(\.startMs) == source.map(\.startMs))
+        #expect(ass.contains(#"选择导出\N{\rSecondary}Select Export."#))
+        var drifted = target
+        drifted[2].startMs += 450
+        #expect(SubtitlePolisher.alignedChineseSubtitle(drifted, with: source) == nil)
+        #expect(SubtitlePolisher.alignedChineseSubtitle(Array(target.dropLast()), with: source) == nil)
     }
 }

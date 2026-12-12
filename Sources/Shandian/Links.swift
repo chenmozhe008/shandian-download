@@ -7,6 +7,22 @@ enum LinkKind: Equatable {
     static let videoHosts = ["bilibili.com", "b23.tv", "youtube.com", "youtu.be", "douyin.com", "xiaohongshu.com",
                              "xhslink.com", "kuaishou.com", "weibo.com", "ixigua.com", "vimeo.com", "xinpianchang.com"]
 
+    /// 抖音网页由浏览器扩展解析；真正的媒体直链并不属于 douyin.com。
+    static func douyinBrowserURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(),
+              host == "douyin.com" || host.hasSuffix(".douyin.com") else { return nil }
+        if host == "v.douyin.com",
+           url.path.range(of: #"^/[a-zA-Z0-9]+/?$"#, options: .regularExpression) != nil { return url }
+        if url.path.range(of: #"^/(?:video|note|share/video|share/note)/[0-9]+/?$"#, options: .regularExpression) != nil { return url }
+        let context = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        if let items = context?.queryItems, items.contains(where: {
+            ["modal_id", "vid"].contains($0.name) && ($0.value?.range(of: #"^[0-9]+$"#, options: .regularExpression) != nil)
+        }) { return url }
+        return nil
+    }
+
     /// 识别明确指向具体直播间的链接（如 live.bilibili.com/25929837），排除直播首页大厅（live.bilibili.com/）。
     static func isLiveStreamURL(_ raw: String) -> Bool {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -36,6 +52,29 @@ enum LinkKind: Equatable {
               url.host?.lowercased() == "weixin.qq.com" else { return false }
         let path = url.path.split(separator: "/")
         return path.count == 2 && path[0].lowercased() == "sph" && !path[1].isEmpty
+    }
+
+    static func isFacebookFeed(_ raw: String) -> Bool {
+        guard let url = URLComponents(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(), host == "facebook.com" || host.hasSuffix(".facebook.com")
+        else { return false }
+        return url.path.isEmpty || url.path == "/" || url.path == "/home.php"
+    }
+
+    static func facebookVideoID(_ raw: String) -> String? {
+        guard let url = URLComponents(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              url.user == nil, url.password == nil, url.port == nil,
+              let host = url.host?.lowercased(), host == "facebook.com" || host.hasSuffix(".facebook.com")
+        else { return nil }
+        let parts = url.path.lowercased().split(separator: "/")
+        let id: String?
+        if parts.count == 1 && ["watch", "video.php"].contains(parts[0]) {
+            let keys = (url.queryItems ?? []).filter { $0.name == "v" }
+            id = keys.count == 1 ? keys[0].value : nil
+        } else if (2...3).contains(parts.count), ["reel", "reels", "videos"].contains(parts[parts.count - 2]) {
+            id = String(parts[parts.count - 1])
+        } else { id = nil }
+        return id?.range(of: #"^[0-9]{1,24}$"#, options: .regularExpression) == nil ? nil : id
     }
 
     private static func isFacebookVideo(host: String, path: [Substring], query: String?) -> Bool {

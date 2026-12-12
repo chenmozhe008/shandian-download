@@ -25,7 +25,9 @@ enum Prefs {
     static var preventSleep: Bool { UserDefaults.standard.object(forKey: preventSleepKey) as? Bool ?? true }
     static var notify: Bool { UserDefaults.standard.object(forKey: notifyKey) as? Bool ?? true }
     static let doneSoundKey = "doneSound"
+    static let processingSoundKey = "processingDoneSound"
     static var doneSound: Bool { UserDefaults.standard.object(forKey: doneSoundKey) as? Bool ?? true }
+    static var processingSound: Bool { UserDefaults.standard.object(forKey: processingSoundKey) as? Bool ?? true }
 
     /// 记住上次的保存位置（11-15 用户定）：开着时新建任务直接从上次存的地方开始，不用每次点。
     /// 磁力/种子、视频网站、其他各记一份，免得拿电影的位置去存网页上的小文件
@@ -160,6 +162,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.preventSleepKey) private var preventSleep = true
     @AppStorage(Prefs.notifyKey) private var notify = true
     @AppStorage(Prefs.doneSoundKey) private var doneSound = true
+    @AppStorage(Prefs.processingSoundKey) private var processingSound = true
     @AppStorage(Prefs.downloadLimitKey) private var limit = 0
     @AppStorage(Prefs.autoCloudKey) private var autoCloud = true
     @State private var offlinesToday: Int?
@@ -218,6 +221,7 @@ struct SettingsView: View {
             Section("完成提醒") {
                 Toggle("下载完成时通知", isOn: $notify)
                 Toggle("下载完成时播放提示音", isOn: $doneSound)
+                Toggle("字幕翻译完成时播放提示音", isOn: $processingSound)
             }
 
             Section("应用") {
@@ -629,12 +633,21 @@ struct SettingsView: View {
             Form {
             Section {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("让 Agent 助手帮你提交下载、查看进度、暂停和继续。仅在本机运行，不能删除任务或本地文件。")
-                        .font(.system(size: 12.5)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("AI 能帮你做什么")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("让 AI 助手用闪电下载文件和视频、查看进度，也可以暂停或继续普通下载。")
+                        Text("配好字幕翻译后，可以对助手说「把这个视频下载并翻译」或「给这个本地视频生成中英字幕」。")
+                    }
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.sub)
+                    .fixedSize(horizontal: false, vertical: true)
 
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("一键配置指令（复制后直接发给 Agent 工具即可自动接入）")
+                        Text("第一次使用")
                             .font(.system(size: 13, weight: .semibold))
+                        Text("点「复制配置指令」，发给支持本机 MCP 的助手。接好后发一条链接试试。")
+                            .font(.system(size: 12.5)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
                         Text(verbatim: AITool.universalPrompt(path: Self.mcpPath))
                             .font(.system(size: 12, design: .monospaced))
                             .textSelection(.enabled)
@@ -643,7 +656,7 @@ struct SettingsView: View {
                             .background(Theme.faint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line))
 
-                        Button(aiCopied == "prompt" ? L("✓ 已复制配置指令") : L("一键复制配置指令")) {
+                        Button(aiCopied == "prompt" ? L("✓ 已复制配置指令") : L("复制配置指令")) {
                             AppInfo.copy(AITool.universalPrompt(path: Self.mcpPath))
                             aiCopied = "prompt"
                             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if aiCopied == "prompt" { aiCopied = nil } }
@@ -654,7 +667,7 @@ struct SettingsView: View {
                     Divider()
 
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Agent 工具可以直接看懂上面的指令并自动完成配置，包括但不限于以下工具：")
+                        Text("可接入的助手示例")
                             .font(.system(size: 12.5)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
 
                         VStack(alignment: .leading, spacing: 7) {
@@ -778,12 +791,100 @@ private struct UpdateToggle: View {
     @ObservedObject var checker: UpdateChecker
     var body: some View {
         Toggle("自动检查更新", isOn: $checker.automatic)
-            .help("每天最多访问一次 GitHub 查询最新版本，不上传任何数据")
+            .help(L("启动时及运行期间每 4 小时静默检查"))
+            .disabled(checker.phase != .idle)
+        HStack(alignment: .center, spacing: 12) {
+            UpdateCheckDetails(checker: checker)
+            Spacer(minLength: 8)
+            if case .downloading = checker.phase {
+                UpdateActionButton(title: L("取消下载"), symbol: "xmark") { checker.cancelDownload() }
+            } else if checker.available == nil {
+                UpdateActionButton(title: L("检查更新"), symbol: "arrow.clockwise") { checker.checkFromMenu() }
+                    .disabled(checker.phase != .idle)
+            } else {
+                UpdateActionButton(title: L("立即更新"), symbol: "arrow.down.circle", emphasized: true) { checker.startUpdate() }
+                    .disabled(checker.phase != .idle)
+            }
+        }
     }
 }
 
 /// 迅雷是第三方软件、可选：装了能把任务交给它下，没装也不用藏开关——
 /// 说清「不装也能下」，给出官网，装完点重新检测就能用（11-01 用户反馈：别人电脑上没装迅雷怎么办）
+/// A native menu keeps the system selection mark on the left. The trailing
+/// attributed mark is independent of selection and never indicates a cloud test.
+private struct SubtitleProviderMenu: NSViewRepresentable {
+    typealias Provider = SubtitlePolishConfig.Provider
+    @Binding var selection: Provider
+    let configured: Set<Provider>
+
+    func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.setAccessibilityLabel(L("翻译服务"))
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.selection = $selection
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        // The first item supplies only the collapsed button title in a pull-down.
+        menu.addItem(withTitle: Self.name(selection), action: nil, keyEquivalent: "")
+        menu.addItem(.sectionHeader(title: L("云端模型 API")))
+        let names = Provider.allCases.map(Self.name)
+        let font = NSFont.menuFont(ofSize: 0)
+        let width = names.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        let checkPosition = ceil(width) + 24
+        menu.minimumWidth = checkPosition + 56
+        for provider in Provider.allCases where provider != .ollama {
+            menu.addItem(item(provider, checkPosition: checkPosition, coordinator: context.coordinator))
+        }
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: L("本机模型")))
+        menu.addItem(item(.ollama, checkPosition: checkPosition, coordinator: context.coordinator))
+        button.menu = menu
+        button.selectItem(at: 0)
+        button.invalidateIntrinsicContentSize()
+    }
+
+    private static func name(_ provider: Provider) -> String {
+        provider == .ollama ? L("本机 Ollama") : L(provider.displayName)
+    }
+
+    private func item(_ provider: Provider, checkPosition: CGFloat, coordinator: Coordinator) -> NSMenuItem {
+        let name = Self.name(provider)
+        let item = NSMenuItem(title: name, action: #selector(Coordinator.choose(_:)), keyEquivalent: "")
+        item.target = coordinator
+        item.representedObject = provider.rawValue
+        item.state = selection == provider ? .on : .off
+        if configured.contains(provider) {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.tabStops = [NSTextTab(textAlignment: .left, location: checkPosition)]
+            let label = NSMutableAttributedString(string: name + "\t", attributes: [.paragraphStyle: paragraph])
+            label.append(NSAttributedString(string: "✓", attributes: [
+                .foregroundColor: NSColor.systemGreen, .paragraphStyle: paragraph,
+                .font: NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
+            ]))
+            item.attributedTitle = label
+            item.toolTip = L("已配置")
+        }
+        return item
+    }
+
+    final class Coordinator: NSObject {
+        var selection: Binding<Provider>
+
+        init(selection: Binding<Provider>) { self.selection = selection }
+
+        @objc func choose(_ sender: NSMenuItem) {
+            guard let raw = sender.representedObject as? String, let provider = Provider(rawValue: raw) else { return }
+            selection.wrappedValue = provider
+        }
+    }
+}
+
 struct SubtitleSettingsSection: View {
     @AppStorage(SubtitleTranscriber.modelPathKey) private var transcriptionModel = ""
     private static let manualTag = "__manual__"
@@ -801,6 +902,7 @@ struct SubtitleSettingsSection: View {
     @State private var hasWhisper = SubtitleTranscriber.whisperPath != nil
     @ObservedObject private var modelDownloader = WhisperModelDownloader.shared
     @ObservedObject private var ollamaManager = OllamaModelManager.shared
+    @State private var ollamaStatusAlongsideCloud: (reachable: Bool, models: [String])?
 
     private var modelChoice: Binding<String> {
         Binding(
@@ -818,17 +920,34 @@ struct SubtitleSettingsSection: View {
         )
     }
 
-    private var aiStatusBadge: (text: String, ready: Bool) {
-        if !config.aiEnabled {
-            return (L("未启用"), false)
+    private func isSubtitleProviderConfigured(_ provider: SubtitlePolishConfig.Provider) -> Bool {
+        let active = config.provider == provider
+        if provider == .ollama {
+            let reachable = active ? ollamaManager.reachable : ollamaStatusAlongsideCloud?.reachable
+            guard reachable == true else { return false }
+            let models = active ? ollamaManager.installedModels : (ollamaStatusAlongsideCloud?.models ?? [])
+            let model = (active ? config.model : config.selectedModels[provider.rawValue] ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return model.isEmpty ? !models.isEmpty : models.contains { $0 == model || $0 == "\(model):latest" }
         }
-        if config.isConfiguredForAI {
-            return (String(format: L("已就绪 · %@ (%@)"), config.provider.displayName, config.model), true)
+        let model = active ? config.model : (config.selectedModels[provider.rawValue]
+            ?? config.fetchedModels[provider.rawValue]?.first ?? provider.defaultModel)
+        guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if provider == .custom {
+            guard active,
+                  let url = URL(string: config.effectiveBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                  url.host != nil else { return false }
+            return true
         }
-        if config.provider.needsAPIKey && !config.hasKeyForCurrentProvider {
-            return (L("待填写 API 密钥"), false)
-        }
-        return (L("待完善配置"), false)
+        return config.apiKeys[provider.rawValue]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    private func checkOllamaAlongsideCloud() async {
+        guard config.aiEnabled, config.provider != .ollama else { return }
+        let result = await OllamaModelManager.fetchInstalledModels()
+        guard !Task.isCancelled, config.provider != .ollama else { return }
+        ollamaStatusAlongsideCloud = (result.reachable, result.models)
     }
 
     var body: some View {
@@ -852,17 +971,27 @@ struct SubtitleSettingsSection: View {
                     }
                 }
 
-            if !config.aiEnabled {
-                Text("不开启也不影响下载视频和原字幕。开启后，下载外语视频时可顺手翻译成中英双语，支持本机免费模型或 DeepSeek 等云端服务。")
-                    .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("视频自带字幕时，可在新建任务里选择只下原字幕或 AI 翻译。")
-                    .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(config.aiEnabled
+                     ? L("视频自带字幕时，可在新建任务里选择只下原字幕或 AI 翻译。")
+                     : L("不开启也能下载视频和原字幕。"))
+                Text("云端模型 API：通常更快，复杂对白往往译得更自然；需联网，可能按用量计费。")
+                Text("本机模型：免费、离线，不上传字幕；通常稍慢，速度取决于所选模型和电脑性能。")
+            }
+            .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
 
-                Picker("服务商", selection: $config.provider) {
-                    ForEach(SubtitlePolishConfig.Provider.allCases) { p in
-                        Text(p.displayName).tag(p)
-                    }
+            if config.aiEnabled {
+                HStack {
+                    Text("翻译服务")
+                    Spacer()
+                    SubtitleProviderMenu(
+                        selection: $config.provider,
+                        configured: Set(SubtitlePolishConfig.Provider.allCases.filter(isSubtitleProviderConfigured))
+                    )
+                    .fixedSize()
+                }
+                .task(id: config.provider) {
+                    await checkOllamaAlongsideCloud()
                 }
                 .onChange(of: config.provider) {
                     keyInput = ""
@@ -1103,14 +1232,10 @@ struct SubtitleSettingsSection: View {
             HStack {
                 Text("AI 字幕翻译与校对").font(.system(size: 13.5, weight: .semibold))
                 Spacer()
-                let badge = aiStatusBadge
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(badge.ready ? Color(nsColor: .systemGreen) : Theme.sub.opacity(0.45))
-                        .frame(width: 6, height: 6)
-                    Text(badge.text)
+                if !config.aiEnabled {
+                    Text("未启用")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(badge.ready ? Color(nsColor: .systemGreen) : Theme.sub)
+                        .foregroundStyle(Theme.sub)
                 }
             }
         }
@@ -1119,6 +1244,7 @@ struct SubtitleSettingsSection: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             syncLocalModelsState()
+            Task { await checkOllamaAlongsideCloud() }
         }
 
         // 3. 无字幕视频本地语音转写（与 AI 翻译解耦，可选进阶）

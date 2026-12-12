@@ -2,29 +2,51 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('browser-extension/popup.js', 'utf8');
-async function run(url, reply) {
+const popupHTML = fs.readFileSync('browser-extension/popup.html', 'utf8');
+async function run(url, reply, video = false) {
   const element = () => ({
-    textContent: '', style: {}, children: [],
+    textContent: '', style: {}, children: [], value: '', hidden: false,
+    classList: { contains() { return false; }, toggle() {}, add() {}, remove() {} },
+    focus() {},
     appendChild(child) { this.children.push(child); },
     replaceChildren() { this.children = []; }
   });
-  const elements = Object.fromEntries(['title', 'dl', 'hint', 'takeover', 'scan', 'capture', 'capture-note', 'results', 'batch-actions', 'wechat', 'wechat-toggle', 'wechat-link', 'wechat-download', 'feishu-heading', 'feishu-rescan', 'feishu-selected', 'media-batch-actions', 'media-select-all', 'media-download-selected'].map(id => [id, element()]));
-  let request;
-  const chrome = { tabs: { query: async () => [{ id: 5, url, title: '页面标题' }] }, runtime: { sendMessage: async msg => { request = msg; return typeof reply === 'function' ? reply(msg) : reply; } }, storage: { local: { get: async () => ({}) } } };
+  const ids = Array.from(popupHTML.matchAll(/\bid="([^"]+)"/g), match => match[1]);
+  const elements = Object.fromEntries(ids.map(id => [id, element()]));
+  const requests = [];
+  const chrome = { scripting: { executeScript: async () => [{result:video}] }, tabs: { query: async () => [{ id: 5, url, title: '页面标题' }] }, runtime: { sendMessage: async msg => { requests.push(msg); return typeof reply === 'function' ? reply(msg) : reply; } }, storage: { local: { get: async () => ({}) } }, permissions: { request: async () => true, remove: async () => true } };
   const page = { querySelector: key => elements[key.slice(1)] };
   const document = { getElementById: id => id === 'page' ? page : elements[id], createElement: element, body: { classList: { add() {}, remove() {} } } };
   vm.runInNewContext(source, { chrome, document, URL, setTimeout() {}, window: {} });
   await new Promise(resolve => setImmediate(resolve));
-  return { elements, click: async (id = 'dl') => { await elements[id].onclick(); return request; } };
+  return { elements, requests, click: async (id = 'dl') => { await elements[id].onclick(); return requests.at(-1); } };
 }
 (async () => {
   let p = await run('https://movie.douban.com/trailer/326598/#content', { ok: true });
   assert.equal((await p.click()).requireVideo, false);
   assert.match(p.elements.dl.textContent, /已交给/);
   p = await run('https://example.com/article', { ok: false, noVideo: true });
-  assert.equal((await p.click()).requireVideo, true);
-  assert.match(p.elements.hint.textContent, /没有找到/);
-  assert.equal(p.elements.dl.disabled, false);
+  assert.equal(p.elements.dl.hidden, true);
+  assert.equal(p.elements.capture.textContent, '开始播放检测');
+  assert.match(p.elements.hint.textContent, /未检测到音视频/);
+  assert.equal(p.requests.some(r => r.type === 'downloadPage'), false);
+  p = await run('https://example.com/blocked', ({ type }) => type === 'scanMedia' ? { items: [], accessError: true } : {});
+  assert.equal(p.elements.dl.hidden, true);
+  assert.match(p.elements.hint.textContent, /权限/);
+  for (const url of ['https://www.youtube.com/', 'https://www.youtube.com/results?search_query=git', 'https://www.bilibili.com/', 'https://x.com/author/status/12345', 'https://www.xiaohongshu.com/explore/abc123def123abc123def123']) {
+    p = await run(url, { items: [] });
+    assert.equal(p.elements.dl.hidden, true, url);
+  }
+  p = await run('https://www.youtube.com/watch?v=y-an0v208A0', { ok: true });
+  assert.equal(p.elements.dl.hidden, false);
+  assert.equal((await p.click()).requireVideo, false);
+  for (const url of ['https://x.com/SecRubio/status/2131378598170755296', 'https://twitter.com/i/web/status/123?s=20']) {
+    p = await run(url, { ok: true }, true);
+    assert.equal(p.elements.dl.hidden, false);
+    const request = await p.click();
+    assert.equal(request.type, 'downloadPage');
+    assert.equal(request.requireVideo, false);
+  }
   p = await run('edge://settings', {});
   assert.equal(p.elements.dl.style.display, 'none');
   p = await run('https://yuanbao.tencent.com/', { ok: true });
@@ -51,14 +73,56 @@ async function run(url, reply) {
   p = await run('https://example.com/article', ({ type }) => type === 'scanMedia' ? { items } : { ok: true });
   assert.deepEqual(labels(p).map(([name]) => name), ['第一段', '第二段']);
   assert.doesNotMatch(labels(p)[0][1], /最新/);
+  assert.equal(p.elements.dl.hidden, true);
+  p = await run('https://example.com/article', ({ type }) => type === 'scanMedia' ? { items: [first] } : { ok: true });
+  assert.equal(p.elements.dl.hidden, false);
   assert.equal((await p.click()).item, first);
-  p = await run('https://example.com/article', ({ type }) => type === 'captureStatus' ? { active: true, items } : type === 'scanMedia' ? { items } : { ok: true });
+  assert.equal(p.elements.results.children[0].children[0].children.some(x => x.className === 'media-dl'), false);
+  let active = true, captured = items;
+  p = await run('https://example.com/embedded', ({ type }) => {
+    if (type === 'captureStatus') return { active, items: captured };
+    if (type === 'stopCapture') { active = false; return { ok: true }; }
+    if (type === 'clearCapture') { captured = []; return { ok: true }; }
+    return { ok: true };
+  });
   assert.deepEqual(labels(p).map(([name]) => name), ['第二段', '第一段']);
-  assert.match(labels(p)[0][1], /最新/);
-  assert.equal((await p.click()).item, second);
-  await p.elements.scan.onclick();
-  assert.deepEqual(labels(p).map(([name]) => name), ['第一段', '第二段']);
-  assert.equal((await p.click()).item, first);
+  assert.equal(p.elements.dl.hidden, true);
+  await p.click('capture');
+  assert.match(p.elements.hint.textContent, /结果仍可下载/);
+  assert.equal(p.elements.results.children.length, 2);
+  await p.click('clear-capture');
+  assert.equal(p.elements.results.children.length, 0);
+  assert.equal(p.elements['clear-capture'].hidden, true);
+  for (const size of [50, 100, 1000]) {
+    const items = Array.from({ length: size }, (_, n) => ({ ...first, title: '测试资源 ' + (n + 1), url: 'https://example.com/v' + n + '.mp4',
+      variants: n === 40 ? [{ url: 'https://example.com/v40.srt', kind: '字幕', ext: 'srt' }] : [] }));
+    p = await run('https://example.com/library', ({ type }) => type === 'scanMedia'
+      ? { items: items.slice(0, 100), truncated: size > 100 } : { ok: true });
+    assert.equal(p.elements.results.children.length, 6);
+    assert.equal(p.elements['media-more'].hidden, false);
+    assert.equal(p.elements['media-download-selected'].disabled, true);
+    if (size > 100) assert.match(p.elements['media-count'].textContent, /显示 6 \/ 100 条 · 仅保留前 100 条/);
+    else assert.equal(p.elements['media-count'].textContent, '显示 6 / ' + size + ' 条');
+    await p.click('media-more');
+    assert.equal(p.elements.results.children.length, 18);
+    p.elements['media-type'].value = '字幕';
+    p.elements['media-type'].onchange();
+    assert.deepEqual(labels(p).map(([name]) => name), ['测试资源 41']);
+    p.elements['media-type'].value = '';
+    p.elements['media-type'].onchange();
+    p.elements['media-search'].value = '测试资源 42';
+    p.elements['media-search'].oninput();
+    assert.deepEqual(labels(p).map(([name]) => name), ['测试资源 42']);
+    p.elements['media-search'].value = '';
+    p.elements['media-search'].oninput();
+    p.elements['media-select-all'].checked = true;
+    p.elements['media-select-all'].onchange();
+    await p.click('media-download-selected');
+    assert.equal(p.requests.some(x => x.type === 'downloadMediaZip'), false);
+    assert.match(p.elements['media-confirm-text'].textContent, /6 条/);
+    await p.click('media-confirm-ok');
+    assert.equal(p.requests.find(x => x.type === 'downloadMediaZip').items.length, 6);
+  }
   const feishu = 'https://example.feishu.cn/wiki/TestDoc';
   const files = Array.from({ length: 24 }, (_, i) => ({ id: String(i), name: `视频 ${i + 1}.mp4`, size: 1024 }));
   p = await run(feishu, ({ type }) => type === 'scanFeishuMedia'
@@ -112,7 +176,7 @@ async function run(url, reply) {
     }
     return { ok: true };
   });
-  assert.equal(p.elements.dl.style.display, 'none');
+  assert.equal(p.elements.dl.hidden, true);
   assert.equal(p.elements.results.children.length, 2);
   assert.match(p.elements.hint.textContent, /发现 2 个下载资源/);
 

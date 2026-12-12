@@ -169,6 +169,10 @@
 "移除的任务保留在这里，可以重新下载或找到文件" = "Removed tasks stay here, ready to download again";
 "清空回收站" = "Empty Trash";
 "清空回收站？" = "Empty the Trash?";
+"已选 %d 项" = "%d selected";
+"删除所选记录…" = "Delete Selected Records…";
+"删除所选回收站记录？" = "Delete selected records from Trash?";
+"删除记录" = "Delete Records";
 "清空" = "Empty";
 "%lld 条记录将被删除，之后不能再从这里重新下载。已下载的文件不受影响。" = "%lld records will be deleted and can’t be downloaded from here again. Downloaded files stay.";
 "回收站是空的" = "Trash is empty";
@@ -222,7 +226,8 @@
 "下载时不让 Mac 进入睡眠" = "Keep Mac Awake While Downloading";
 "只阻止闲置睡眠；合上盖子或手动睡眠照常" = "Only prevents idle sleep. Closing the lid still sleeps";
 "下载完成时通知" = "Notify When Finished";
-"下载完成时播放提示音" = "Play Sound When Finished";
+"下载完成时播放提示音" = "Play a sound when downloads finish";
+"字幕翻译完成时播放提示音" = "Play a sound when subtitle translation finishes";
 "登录时自动打开闪电全能下载" = "Open Shandian at Login";
 "给 AI 工具用（MCP）" = "For AI Tools (MCP)";
 "让 Claude Code 等 AI 工具提交下载、查看进度、暂停和继续。只在本机运行，不能删除任务或文件。" = "Lets AI tools such as Claude Code add downloads, check progress, pause and resume. Runs locally and cannot delete tasks or files.";
@@ -794,6 +799,7 @@
 "视频已下载，未能从原声生成字幕。" = "The video was downloaded. Transcription did not produce subtitles.";
 "正在转写语音" = "Transcribing speech";
 "已生成中英双语字幕" = "Chinese–English subtitles generated";
+"已生成双语字幕" = "Bilingual subtitles generated";
 "重试只下载原字幕，完成后可右键选择 AI 处理。" = "Retry downloads the original subtitles. Use the context menu afterward to run AI processing.";
 "未找到字幕，正在本地语音识别…" = "No subtitles found. Running local speech recognition…";
 "识别到中文原声，已跳过翻译。" = "Chinese speech detected. Translation skipped.";
@@ -847,7 +853,12 @@
 "网盘直接下载" = "Cloud Drive Direct";
 "给 Agent 工具用（MCP）" = "For Agent Tools (MCP)";
 "Agent 工具" = "Agent Tools";
-"让 Agent 助手帮你提交下载、查看进度、暂停和继续。仅在本机运行，不能删除任务或本地文件。" = "Let your Agent assistant submit downloads, check progress, pause, and resume. Runs locally only and cannot delete tasks or files.";
+"AI 能帮你做什么" = "What your AI assistant can do";
+"让 AI 助手用闪电下载文件和视频、查看进度，也可以暂停或继续普通下载。" = "Ask your AI assistant to download files and videos with Shandian and check progress. It can also pause and resume regular downloads.";
+"配好字幕翻译后，可以对助手说「把这个视频下载并翻译」或「给这个本地视频生成中英字幕」。" = "After setting up subtitle translation, try asking your assistant to download and translate a video or generate Chinese and English subtitles for a local video.";
+"第一次使用" = "Getting started";
+"点「复制配置指令」，发给支持本机 MCP 的助手。接好后发一条链接试试。" = "Click Copy Setup Instructions and send them to an assistant that supports local MCP. Once connected, try sending it a link.";
+"可接入的助手示例" = "Examples of compatible assistants";
 "一键复制通用指令" = "Copy Universal Instruction";
 "仅复制 MCP 路径" = "Copy MCP Path Only";
 "✓ 已复制通用指令" = "✓ Instruction Copied";
@@ -860,13 +871,18 @@
 "一键补齐组件" = "Install Missing Components";
 "正在下载" = "Downloading";
 "安装浏览器扩展" = "Install Browser Extension";
-"去浏览器刷新" = "Reload in Browser";
+"扩展已更新，刷新后生效。" = "Extension updated. Reload to apply.";
+"在 Chrome 扩展页，点击闪电卡片右下角的刷新图标。" = "On the Chrome Extensions page, click the reload icon at the lower right of the Shandian card.";
+"在 Edge 扩展页，点击闪电卡片上的「重新加载」。" = "On the Edge Extensions page, click Reload on the Shandian card.";
+"去默认浏览器刷新" = "Open Default Browser";
+"%@ 的闪电扩展有更新。" = "Shandian extension update for %@.";
+"扩展设置" = "Extension Settings";
 "有新版本" = "Update Available";
 "去刷新" = "Reload";
 "浏览器扩展已随软件更新，去 %@ 扩展页点一下「重新加载」即可生效" = "The browser extension was updated. Open %@ Extensions and click Reload to apply it.";
 "浏览器扩展已随软件更新，去 Chrome 扩展页点闪电卡片右下角的刷新图标 ↻ 即可生效" = "The browser extension was updated. Open Chrome Extensions and click the reload icon ↻ on the Shandian card to apply it.";
 "浏览器扩展已随软件更新，去 Edge 扩展页点闪电卡片上的「重新加载」即可生效" = "The browser extension was updated. Open Edge Extensions and click Reload on the Shandian card to apply it.";
-"一键复制配置指令" = "Copy Setup Instruction";
+"复制配置指令" = "Copy Setup Instructions";
 "✓ 已复制配置指令" = "✓ Instruction Copied";
 "操作演示" = "Interactive Demo";
 "演示 1 · 安装扩展" = "Demo 1 · Install Extension";
@@ -980,7 +996,10 @@
 "网页音视频嗅探" = "Web Media Sniffing";
 "多链接批量下载" = "Batch Link Downloads";
 "软件介绍" = "Overview";
-"快速、全能、免费无广告的开源下载工具，支持 macOS 与 Windows。无论是 B 站、抖音、小红书、微信视频号、新片场、YouTube、X、Instagram、Facebook 等常见视频，还是百度网盘、阿里云盘、夸克网盘、电影磁力链接，甚至网页音效与飞书文档里的视频，都能直接抓取或一键打包下载。常见资源想下就能下，而且速度很快。" = "A fast, versatile, free, and ad-free open-source downloader for macOS and Windows. Download videos from Bilibili, Douyin, Xiaohongshu, WeChat Channels, Xinpianchang, YouTube, X, Instagram, and Facebook, plus Baidu Netdisk, Alibaba Cloud Drive, Quark Drive, magnet/torrent links, web sound effects, and Feishu Doc videos—all in one place with fast speeds.";
+"快速、全能、免费无广告的开源下载工具，支持 macOS 与 Windows。" = "Fast, versatile, free, and ad-free open-source downloader for macOS and Windows.";
+"重试 AI 翻译" = "Retry AI Translation";
+"重新 AI 翻译" = "Re-translate with AI";
+"无论是 B 站、抖音、小红书、微信视频号、新片场、YouTube、X、Instagram、Facebook 等常见视频，还是百度网盘、阿里云盘、夸克网盘、电影磁力链接，甚至网页音效与飞书文档里的视频，都能直接抓取或一键打包下载。常见资源想下就能下，而且速度很快。" = "Download videos from Bilibili, Douyin, Xiaohongshu, WeChat Channels, Xinpianchang, YouTube, X, Instagram, and Facebook, plus Baidu Netdisk, Alibaba Cloud Drive, Quark Drive, magnet/torrent links, web sound effects, and Feishu Doc videos—all in one place with fast speeds.";
 "常见视频都能下载" = "Downloads Major Video Platforms";
 "支持 B 站、抖音、小红书、微信视频号、新片场、YouTube、X、Instagram、Facebook 等平台，还可选 AI 双语字幕。" = "Supports Bilibili, Douyin, Xiaohongshu, WeChat Channels, Xinpianchang, YouTube, X, Instagram, Facebook, and optional AI bilingual subtitles.";
 "网盘与磁力全速直下" = "Fast Cloud & Magnet Downloads";
@@ -996,6 +1015,13 @@
 "AI 双语字幕翻译" = "AI Bilingual Subtitles";
 "外语视频可自动生成中英双语字幕，支持本机免费模型或云端服务；无字幕视频也可本地转写。" = "Generates bilingual subtitles for foreign videos using free local models or cloud APIs, with optional local speech transcription.";
 "不开启也不影响下载视频和原字幕。开启后，下载外语视频时可顺手翻译成中英双语，支持本机免费模型或 DeepSeek 等云端服务。" = "Optional — video and original subtitle downloads work without enabling this. Turn on to translate foreign videos into bilingual subtitles using free local models or cloud APIs like DeepSeek.";
+"不开启也能下载视频和原字幕。" = "You can still download videos and original subtitles without enabling this.";
+"云端模型 API：通常更快，复杂对白往往译得更自然；需联网，可能按用量计费。" = "Cloud APIs: Usually faster and often more natural with complex dialogue. Requires internet access and may incur usage fees.";
+"本机模型：免费、离线，不上传字幕；通常稍慢，速度取决于所选模型和电脑性能。" = "Local models: Free and offline, without uploading subtitles. Usually slower; speed depends on the model and your Mac.";
+"翻译服务" = "Translation service";
+"云端模型 API" = "Cloud APIs";
+"本机 Ollama（免费离线）" = "Ollama on this Mac (free, offline)";
+"其他 OpenAI 兼容服务" = "Other OpenAI-compatible service";
 "视频自带字幕时，可在新建任务里选择只下原字幕或 AI 翻译。" = "When a video includes subtitles, choose original subtitles or AI translation when adding a task.";
 "体积小、速度快，8 GB 内存就能流畅用" = "Compact and fast, runs smoothly on 8 GB RAM";
 "专做翻译的轻量模型，速度快、准确度高" = "Lightweight translation model, fast and accurate";
@@ -1007,3 +1033,178 @@
 "也可以在终端运行命令下载：" = "Or download via Terminal:";
 "点已安装的模型即可切换；未安装的直接点「下载」，不用开终端。" = "Click any installed model to switch, or click Download directly without Terminal.";
 "视频没有字幕时，可用本机语音模型把原声转成字幕（可选）。只需翻译平台已有字幕时不用下载。" = "Transcribe speech locally when a video has no subtitles (optional). Not needed if you only translate existing subtitles.";
+
+"本机翻译可能需要较长时间" = "Local translation may take a while";
+"可以继续在本机处理。使用 DeepSeek 会发送字幕文本，服务商可能按用量计费。" = "You can continue on this Mac. DeepSeek receives the subtitle text and may charge based on usage.";
+"继续本机翻译" = "Continue Locally";
+"字幕 API 设置" = "Subtitle API Settings";
+"适合日常翻译和较复杂的对白" = "For general translation and more complex dialogue";
+"模型小，适合优先考虑速度和空间的短视频" = "Compact model for short clips when speed and storage matter";
+
+"已使用已有中文字幕" = "Used existing Chinese subtitles";
+
+// Manual online subtitle candidate sheet
+"查找在线字幕…" = "Find Online Subtitles…";
+"在线字幕候选" = "Online subtitle candidates";
+"只搜索片名和年份或集数，不上传视频或字幕。候选未经核验，不会自动使用。" = "Searches only the title and year or episode. No video or subtitles are uploaded. Results are not verified and will not be used automatically.";
+"发布名相同，文件未核验" = "Same release name; file not verified";
+"同片或同集，发布版本不同" = "Same movie or episode, different release";
+"打开来源页面" = "Open source page";
+"正在查找候选…" = "Looking for candidates…";
+"找到候选" = "Candidates found";
+"未找到匹配的候选" = "No matching candidates";
+"站点限制访问" = "Site limits access";
+"暂时无法查询" = "Search unavailable";
+"查询超时" = "Search timed out";
+"导出内嵌简体中文字幕" = "Export Embedded Simplified Chinese Subtitles";
+"优先使用视频自带的简中轨，不翻译，不修改原视频。" = "Export the video's original Simplified Chinese track without translating or modifying the video.";
+"视频已有内嵌简体中文字幕" = "This Video Has Embedded Simplified Chinese Subtitles";
+"只想看中文，可在播放器里选择原轨，或导出一份。需要生成双语时，选择继续翻译。" = "Select the original track in your player or export a copy. Continue translating to generate bilingual subtitles.";
+"导出原中文字幕" = "Export Original Chinese Subtitles";
+"继续翻译" = "Continue Translating";
+"正在读取内嵌中文字幕…" = "Reading embedded Chinese subtitles…";
+"已导出内嵌简体中文字幕，原视频未更改。" = "Embedded Simplified Chinese subtitles exported. The original video is unchanged.";
+"找到了内嵌简中轨，但无法导出。可在播放器中选择原轨。" = "The embedded Simplified Chinese track could not be exported. Select the original track in your player.";
+"未发现可导出的内嵌简中轨。可在播放器中查看现有字幕轨。" = "No exportable Simplified Chinese track was found. Check available tracks in your player.";
+
+"展开侧栏" = "Show Sidebar";
+"收起侧栏" = "Hide Sidebar";
+"展开侧栏（Tab）" = "Show Sidebar (Tab)";
+"收起侧栏（Tab）" = "Hide Sidebar (Tab)";
+"正在移到废纸篓…" = "Moving to Trash…";
+"未确认移到废纸篓" = "Move to Trash not confirmed";
+"旧记录，文件位置未核实" = "Older record; file location not verified";
+"未在原位置找到文件" = "File not found at the original location";
+"任务已移除，但未能将文件移到废纸篓" = "Task removed; the file could not be moved to Trash";
+"没有移除这条任务，文件未更改" = "The task wasn’t removed. The file was not changed.";
+"软件更新" = "Software Update";
+"有新版可用" = "An update is available";
+"可用版本：%@" = "Available version: %@";
+"查看更新内容" = "See What's New";
+"启动时及运行期间每 4 小时静默检查" = "Checks quietly at launch and every four hours while running";
+"立即检查" = "Check Now";
+"暂时无法检查更新" = "Couldn’t check for updates";
+"当前没有可用更新" = "No updates available";
+"上次成功检查：%@" = "Last successful check: %@";
+"尚未成功检查" = "No successful checks yet";
+"已更新到 %@" = "Updated to %@";
+"查看完整更新记录" = "See Full Release Notes";
+"发现新版本 %@" = "New Version %@ Available";
+\n"任务将移到回收站。" = "The task will be moved to the recycle bin.";\n"无法确认原文件位置" = "The original file can’t be verified.";\n
+"本次更新" = "What’s New";
+"发现新版本" = "Update Available";
+
+"切换侧栏（Tab）" = "Toggle Sidebar (Tab)";
+
+"检查更新" = "Check for Updates";
+
+"立即更新" = "Update Now";
+
+"闪电已更新" = "Shandian Updated";
+
+"查看更新记录" = "View What’s New";
+
+"显示侧栏快捷键提示" = "Show Sidebar Shortcut Hint";
+
+"切换侧栏" = "Toggle Sidebar";
+
+"显示边栏" = "Show Sidebar";
+"隐藏边栏" = "Hide Sidebar";
+"显示边栏（Tab）" = "Show Sidebar (Tab)";
+"隐藏边栏（Tab）" = "Hide Sidebar (Tab)";
+"建议核对字幕" = "Check captions";
+
+"已更新至" = "Updated to";
+"更新后将重新打开闪电，下载任务会自动继续。" = "Shandian will reopen after the update and resume your downloads.";
+"取消下载" = "Cancel Download";
+"其他方式" = "Other Options";
+"其他更新方式" = "Other Ways to Update";
+"复制 AI 更新指令" = "Copy Update Instructions for AI";
+"选择本地更新包" = "Choose Local Update ZIP";
+"复制指令后，可粘贴到支持本机操作的 AI 助手中。" = "Paste the instructions into an AI assistant that can operate your Mac.";
+"AI 助手 · 字幕部分完成" = "AI Assistant · Subtitles partially complete";
+"AI 助手 · 双语字幕已生成" = "AI Assistant · Bilingual subtitles ready";
+"暂时无法下载更新。" = "Unable to download the update.";
+"暂时无法获取安装包信息。" = "Update package details are unavailable.";
+
+"未发现需要翻译的对白，已保留原字幕" = "No spoken dialogue to translate. Original subtitles were kept.";
+
+
+
+"Facebook 视频已完成 · 100%" = "Facebook video complete · 100%";
+"Facebook 视频仍在处理" = "Processing Facebook video";
+"请打开这条 Facebook 视频的详情页，或复制该视频的分享链接" = "Open this Facebook video or copy its share link.";
+
+"未能确认下载文件属于这条 Facebook 视频，未标为完成" = "The downloaded file could not be verified as this Facebook video. It was not marked complete.";
+
+"Facebook 视频" = "Facebook video";
+
+"%@的视频" = "%@’s video";
+
+"已配置" = "Configured";
+"未安装模型" = "No model installed";
+"所选模型未安装" = "Selected model not installed";
+"已配置 · 未连接" = "Configured · disconnected";
+"未连接" = "Disconnected";
+"正在检测…" = "Checking…";
+"%@ · %@ · 当前使用" = "%@ · %@ · Selected";
+"%@ · %@" = "%@ · %@";
+"本机 Ollama" = "Ollama on this Mac";
+
+"导出剪辑用 SRT…" = "Export SRT for Editing…";
+"默认存到「SRT 字幕」子文件夹，避免播放器自动加载两份字幕。" = "Subtitles are saved in the SRT 字幕 subfolder by default so the player does not load both files.";
+"无法创建「SRT 字幕」文件夹，原字幕未更改。" = "Could not create the SRT 字幕 folder. The original subtitle was not changed.";
+"%@（剪辑用）.srt" = "%@ (Editing).srt";
+"原字幕里没有可导出的内容。" = "The subtitle has no content to export.";
+"已导出剪辑用 SRT，原字幕未更改。" = "SRT exported for editing. The original subtitle was not changed.";
+"该文件已存在，请换一个文件名，原字幕未更改。" = "That file already exists. Choose another name. The original subtitle was not changed.";
+"无法导出剪辑用 SRT，原字幕未更改。" = "Could not export the SRT. The original subtitle was not changed.";
+
+"下载原字幕" = "Download original subtitles";
+"生成双语字幕" = "Generate bilingual subtitles";
+"下载含原字幕" = "Download with subtitles";
+"下载并生成字幕" = "Download and generate subtitles";
+"前往视频字幕设置" = "Open Video Subtitle Settings";
+"AI 字幕服务未配置；仍可下载媒体，不会调用 AI。" = "AI subtitles are not configured. Media can still download without using AI.";
+"正在检查原字幕，可直接开始下载。" = "Checking for original subtitles. You can start downloading now.";
+"优先使用原字幕，缺少时尝试从原声转写。" = "Uses original subtitles first, or tries to transcribe the audio if none are found.";
+"已找到可下载的原字幕。" = "Original subtitles are available.";
+"平台没有可下载的原字幕，本机转写尚未配置。媒体仍可下载。" = "No downloadable subtitles were found and local transcription is not set up. Media can still download.";
+"没有可下载的原字幕，将先转写原声，再翻译。" = "No downloadable subtitles were found. Audio will be transcribed before translating.";
+"平台没有可下载的原字幕。" = "The site has no downloadable original subtitles.";
+"暂时无法确认原字幕，下载时会再尝试。" = "Original subtitles could not be confirmed. The app will try during download.";
+"已使用已有双语字幕" = "Used existing bilingual subtitles";
+"媒体已下载，AI 字幕服务未配置；已有原字幕已保留。" = "Media downloaded. AI subtitle service is not configured; any original subtitles were kept.";
+"媒体已下载，没有音轨，无法生成字幕。" = "Media downloaded. No audio track was found, so subtitles could not be generated.";
+"媒体已下载，没有原字幕；请在「视频字幕」设置中配置本机转写。" = "Media downloaded without original subtitles. Set up local transcription in Video Subtitle Settings.";
+"媒体已下载，未检测到可转写的对白。" = "Media downloaded. No speech suitable for transcription was detected.";
+"媒体已下载，未获取到原字幕。" = "Media downloaded. No original subtitles were retrieved.";
+
+"查看字幕历史…" = "View Subtitle History…";
+"字幕服务已切换，请重新打开菜单再确认。" = "The subtitle service changed. Reopen the menu to confirm.";
+"请先在设置中配置当前字幕服务。" = "Configure the selected subtitle service in Settings first.";
+"未找到原字幕，未重新翻译；上一版字幕未改动。" = "Original subtitles could not be found. The previous translation was not changed.";
+"重新翻译未完整完成，上一版字幕未改动。" = "Retranslation was incomplete. The previous subtitles were not changed.";
+"现有字幕已编辑或不由闪电管理，未替换。" = "Existing subtitles were edited or are not managed by Shandian. They were not replaced.";
+"无法安全归档或替换，请核对当前字幕与字幕历史。" = "Could not safely archive or replace the subtitles. Check the current track and its history.";
+
+/* Douyin browser handoff */
+"抖音视频" = "Douyin video";
+"在浏览器打开" = "Open in Browser";
+"打开抖音链接" = "Open Douyin Links";
+"下载其他链接" = "Download Other Links";
+"在浏览器打开抖音视频，网页提示时登录，再点扩展里的「下载这个视频」。" = "Open the Douyin video in your browser, sign in if prompted, then choose Download This Video in the extension.";
+"选择要在浏览器打开的抖音视频" = "Choose a Douyin Video to Open";
+" 下载后可提供本机文件继续翻译。" = " After downloading, provide the local file to translate.";
+
+/* Douyin browser batch */
+"打开抖音视频链接" = "Open Douyin Video Links";
+"未能打开链接，请重试。" = "Couldn’t open the link. Try again.";
+"还剩 %d 条抖音视频链接" = "%d Douyin video links remaining";
+"抖音视频 %d" = "Douyin video %d";
+"已选 %d 条，每次最多打开 5 条" = "%d selected. Open up to 5 at a time.";
+"选取列表前 5 条" = "Select First 5";
+"打开所选链接" = "Open Selected Links";
+"全部打开" = "Open All";
+"有链接未能打开，仍保留在列表中，可以重试。" = "Some links couldn’t open. They’re still in the list so you can retry.";
+"本批已交给浏览器 %d 条，还剩 %d 条。" = "Sent %d to the browser. %d remaining.";

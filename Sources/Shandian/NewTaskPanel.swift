@@ -1,6 +1,13 @@
 import AppKit
 import SwiftUI
 
+private final class DownloadConfirmationPanel: NSPanel {
+    var onUserClose: (() -> Void)?
+    override func close() {
+        if let onUserClose { onUserClose() } else { super.close() }
+    }
+}
+
 /// 新建任务确认框（参考迅雷）：浏览器、复制即弹、粘贴、拖入进来的链接都先到这里，
 /// 看清名字、大小、存哪、剩余空间，种子可以勾选文件，再开始下载。
 /// 「以后不再询问」后直接下载，偏好设置里可改回。
@@ -18,6 +25,33 @@ final class NewTaskPanels {
     /// （11-06 浏览器里别的扩展反复重试同一个下载，一次弹出几十个框）
     private var panelLinks: [ObjectIdentifier: [String]] = [:]
 
+    private var cancelledLinks: [String: Date] = [:]
+
+    func resetHandoffCancellation(for link: String) {
+        cancelledLinks.removeValue(forKey: DownloadStore.linkKey(link))
+    }
+
+    func handoffState(for link: String) -> String? {
+        let key = DownloadStore.linkKey(link)
+        if panels.contains(where: { panel in
+            panelLinks[ObjectIdentifier(panel)]?.contains(where: { DownloadStore.linkKey($0) == key }) == true
+        }) { return "pending" }
+        if let cancelled = cancelledLinks[key], Date().timeIntervalSince(cancelled) < 600 {
+            return "cancelled"
+        }
+        return nil
+    }
+
+    private func bringForward(_ panel: NSPanel) {
+        // 只把确认窗带到当前桌面，不改变主窗口或整个 App 的空间行为。
+        panel.orderFrontRegardless()
+        panel.makeKeyAndOrderFront(nil)
+        if !panel.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+        }
+    }
+
     /// 收掉所有确认框：重复链接时要把用户带回列表看那条任务，框还浮在上面就挡住了
     func dismissAll() {
         for p in panels { p.orderOut(nil) }
@@ -31,24 +65,32 @@ final class NewTaskPanels {
     }
 
     func present(links: [String], headers: [String: String], name: String?, store: DownloadStore, forceVideo: Bool = false, knownSize: Int64? = nil) {
-        if let open = panels.first(where: { $0.isVisible && panelLinks[ObjectIdentifier($0)] == links }) {
-            NSApp.activate(ignoringOtherApps: true)
-            open.makeKeyAndOrderFront(nil)
+        if let open = panels.first(where: { panelLinks[ObjectIdentifier($0)] == links }) {
+            bringForward(open)
             return
         }
         let model = NewTaskModel(links: links, headers: headers, name: name, store: store, forceVideo: forceVideo, knownSize: knownSize)
-        let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        let panel = DownloadConfirmationPanel(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         panelLinks[ObjectIdentifier(panel)] = links
+        cancelledLinks = cancelledLinks.filter { Date().timeIntervalSince($0.value) < 600 }
+        for link in links { cancelledLinks.removeValue(forKey: DownloadStore.linkKey(link)) }
         model.close = { [weak self, weak panel] in
             panel?.orderOut(nil)
             self?.panels.removeAll { $0 === panel }
             if let panel { self?.panelLinks[ObjectIdentifier(panel)] = nil }
         }
+        model.cancel = { [weak self, weak model] in
+            for link in links { self?.cancelledLinks[DownloadStore.linkKey(link)] = Date() }
+            model?.close()
+        }
+        panel.onUserClose = { [weak model] in model?.cancel() }
         let host = NSHostingView(rootView: NewTaskView(model: model))
         panel.contentView = host
         panel.title = L("新建下载任务")
         panel.titleVisibility = .hidden  // 标题画在内容里居中，和迅雷一致
         panel.titlebarAppearsTransparent = true
+        panel.collectionBehavior.insert(.moveToActiveSpace)
+        panel.collectionBehavior.insert(.fullScreenAuxiliary)
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.isReleasedWhenClosed = false
@@ -58,8 +100,7 @@ final class NewTaskPanels {
         // 连续来了几个，错开一点，别叠在一起看不出来
         if let last = panels.last { panel.setFrameTopLeftPoint(NSPoint(x: last.frame.minX + 24, y: last.frame.maxY - 24)) }
         panels.append(panel)
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
+        bringForward(panel)
     }
 }
 
@@ -73,6 +114,7 @@ final class NewTaskModel: ObservableObject {
     let forceVideo: Bool
     weak var store: DownloadStore?
     var close: () -> Void = {}
+    var cancel: () -> Void = {}
 
     @Published var title: String
     @Published var size: Int64 = 0
@@ -83,8 +125,7 @@ final class NewTaskModel: ObservableObject {
     @Published var dir: URL
     @Published var dontAsk = false
     @Published var video = VideoOptions.current
-    @Published var subtitleMode = SubtitleMode.original
-    @Published var generateBilingual = false
+    @Published var subtitleChoice: VideoOptions.SubtitleChoice = .none
     @Published private(set) var subtitleAvailability = SubtitleAvailability.checking
     @Published var subtitleConfig = SubtitlePolishConfig.current
 
@@ -103,7 +144,11 @@ final class NewTaskModel: ObservableObject {
         dir = Prefs.lastDir(kind) ?? defaultDir
         // 片名整理只给磁力/种子；普通文件用原文件名——这里的名字会直接当文件名交给内核，整理过会丢掉后缀
         let raw = DownloadStore.displayName(links[0])
-        title = links.count > 1 ? "" : (name ?? (kind == .magnet || kind == .torrentFile ? PrettyTitle.clean(raw) : raw))
+        if links.count == 1, kind == .videoSite, VideoSiteRunner.siteName(links[0]) == "Facebook" {
+            title = VideoSmartNamer.facebookTitle(raw: name ?? "", url: links[0])
+        } else {
+            title = links.count > 1 ? "" : (name ?? (kind == .magnet || kind == .torrentFile ? PrettyTitle.clean(raw) : raw))
+        }
         if let knownSize, knownSize > 0 { size = knownSize }
         if links.count == 1, kind == .videoSite, !VideoSiteRunner.mayHaveDownloadableSubtitles(links[0]) {
             subtitleAvailability = .unavailable
@@ -112,7 +157,18 @@ final class NewTaskModel: ObservableObject {
     }
 
     var single: Bool { links.count == 1 }
-    var canChooseSubtitles: Bool { single && !video.audioOnly && subtitleAvailability == .available }
+    var offersSubtitleChoices: Bool { single && kind == .videoSite && VideoSiteRunner.isSingleVideoSubtitleTarget(links[0]) }
+    var canRequestOriginalSubtitle: Bool { offersSubtitleChoices && subtitleAvailability != .unavailable }
+    var effectiveSubtitleChoice: VideoOptions.SubtitleChoice {
+        subtitleChoice == .original && !canRequestOriginalSubtitle ? .none : subtitleChoice
+    }
+    var downloadButtonTitle: String {
+        switch effectiveSubtitleChoice {
+        case .none: L("立即下载")
+        case .original: L("下载含原字幕")
+        case .bilingual: L("下载并生成字幕")
+        }
+    }
     var isTorrent: Bool { kind == .magnet || kind == .torrentFile }
     var selectedSize: Int64 {
         files.isEmpty ? size : selected.reduce(Int64(0)) { $0 + ($1 < files.count ? files[$1].size : 0) }
@@ -150,13 +206,19 @@ final class NewTaskModel: ObservableObject {
     }
 
     func checkSubtitleAvailability() async {
-        guard single, kind == .videoSite else { return }
+        guard offersSubtitleChoices else { return }
+        if !VideoSiteRunner.mayHaveDownloadableSubtitles(links[0]) {
+            subtitleAvailability = .unavailable
+            return
+        }
         subtitleAvailability = .checking
-        let result = await VideoSiteRunner().checkSubtitles(for: links[0], headers: headers)
+        let result = await VideoSiteRunner().checkSubtitles(for: links[0], headers: headers, acceptAdditionalLanguages: true)
         guard !Task.isCancelled else { return }
         switch result {
         case true?: subtitleAvailability = .available
-        case false?: subtitleAvailability = .unavailable
+        case false?:
+            subtitleAvailability = .unavailable
+            if subtitleChoice == .original { subtitleChoice = .none }
         case nil: subtitleAvailability = .unknown
         }
     }
@@ -203,15 +265,8 @@ final class NewTaskModel: ObservableObject {
         var videoOptions: VideoOptions?
         if kind == .videoSite {
             VideoOptions.current = video
-            videoOptions = video.withoutSubtitles
-            if canChooseSubtitles && video.subtitles {
-                videoOptions?.subtitles = true
-                videoOptions?.subtitleMode = subtitleConfig.isConfiguredForAI ? subtitleMode : .original
-            }
-            if single && !video.audioOnly && subtitleAvailability == .unavailable && generateBilingual
-                && subtitleConfig.isConfiguredForAI && SubtitleTranscriber.configuredTools != nil {
-                videoOptions?.transcribeForBilingual = true
-            }
+            videoOptions = video.forSingleVideoSubtitles(effectiveSubtitleChoice, allowed: offersSubtitleChoices,
+                                                          downloadable: canRequestOriginalSubtitle)
         }
         let rename = single && !isTorrent && title != (nameFromBrowser ?? "") && !title.isEmpty ? title : nameFromBrowser
         for l in links {
@@ -245,6 +300,7 @@ struct NewTaskView: View {
             if model.single, model.isTorrent, !model.files.isEmpty { fileTable }
             if model.kind == .videoSite { videoOptions }
             if !model.single { linkList }
+            if model.offersSubtitleChoices { subtitleOptions }
             location
             footer
         }
@@ -361,104 +417,104 @@ struct NewTaskView: View {
     }
 
     private var videoOptions: some View {
-        let config = model.subtitleConfig
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 16) {
-                Text("画质").font(.system(size: 13))
-                Picker("", selection: $model.video.maxHeight) {
-                    Text("最高").tag(0)
-                    Text("1080P").tag(1080)
-                    Text("720P").tag(720)
+        HStack(spacing: 16) {
+            if !model.video.audioOnly {
+                Text("画质").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 2) {
+                    qualitySegment("最高", height: 0)
+                    qualitySegment("1080P", height: 1080)
+                    qualitySegment("720P", height: 720)
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 200)
-                .disabled(model.video.audioOnly)
-                if model.canChooseSubtitles {
-                    Toggle("下载字幕", isOn: $model.video.subtitles).toggleStyle(.checkbox)
-                }
-                Toggle("仅音频", isOn: $model.video.audioOnly).toggleStyle(.checkbox)
+                .padding(2)
+                .frame(width: 200)
+                .background(Theme.text.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(Text("画质"))
             }
-            if model.single && !model.video.audioOnly && !model.canChooseSubtitles {
-                subtitleStatus
-                if model.subtitleAvailability == .unavailable {
-                    Toggle("从原声生成中英双语字幕", isOn: $model.generateBilingual)
-                        .toggleStyle(.checkbox)
-                        .disabled(!config.isConfiguredForAI || SubtitleTranscriber.configuredTools == nil)
-                    if !config.isConfiguredForAI || SubtitleTranscriber.configuredTools == nil {
-                        HStack(spacing: 6) {
-                            Text("在设置中配置本地语音转写和 AI 字幕服务后可用。")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Button("去配置 →") {
-                                NewTaskPanels.shared.lowerPanelsForSettings()
-                                SettingsNavigation.shared.open(.subtitles)
-                            }
-                            .buttonStyle(.plain)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.tint)
-                        }
-                    } else if model.generateBilingual {
-                        Text("中文原声会跳过。其他语言先在本机转写，再生成中英双语字幕。")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text(config.usageNotice)
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            if model.canChooseSubtitles && model.video.subtitles {
-                HStack(spacing: 8) {
-                    Picker("字幕处理", selection: $model.subtitleMode) {
-                        ForEach(SubtitleMode.userChoices, id: \.self) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-                    .fixedSize()
-                    .disabled(!config.isConfiguredForAI)
-                    if model.subtitleMode.isAI && config.isConfiguredForAI {
-                        Text(config.provider.displayName + " · " + config.model)
-                            .foregroundStyle(Theme.sub).lineLimit(1)
-                    } else if !config.isConfiguredForAI {
-                        Text("可在设置中启用并配置 AI 字幕服务")
-                            .foregroundStyle(Theme.sub).lineLimit(1)
-                        Button("去配置 →") {
-                            NewTaskPanels.shared.lowerPanelsForSettings()
-                            SettingsNavigation.shared.open(.subtitles)
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.tint)
-                    }
-                }
-                if model.subtitleMode.isAI && config.isConfiguredForAI {
-                    Text(config.usageNotice)
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if model.subtitleMode == .translate {
-                        Text(config.bilingual ? L("外语字幕生成中外双语 SRT，中文字幕做校对。") : L("外语字幕生成简体中文 SRT，中文字幕做校对。"))
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                } else if model.subtitleMode == .original {
-                    Text(L("原字幕不调用 AI。可在完成后右键翻译。"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
+            Toggle("仅音频", isOn: $model.video.audioOnly).toggleStyle(.checkbox)
         }
         .font(.system(size: 13))
     }
 
-    private var subtitleStatus: some View {
-        HStack(spacing: 8) {
-            switch model.subtitleAvailability {
-            case .checking:
-                ProgressView().controlSize(.mini)
-                Text("正在检查可用字幕，可直接下载视频。")
-            case .unavailable:
-                Text("没有可下载的字幕轨，可直接下载视频。")
-            case .unknown:
-                Text("暂时无法确认是否有字幕，可直接下载视频。")
-                Button("重新检查") { Task { await model.checkSubtitleAvailability() } }.controlSize(.small)
-            case .available:
-                EmptyView()
+    private func qualitySegment(_ name: String, height: Int) -> some View {
+        let selected = model.video.maxHeight == height
+        return Button { model.video.maxHeight = height } label: {
+            Text(L(name))
+                .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? Color.white : Theme.text)
+                .frame(maxWidth: .infinity)
+                .frame(height: 25)
+                .background(selected ? Theme.tint : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var subtitleOptions: some View {
+        let config = model.subtitleConfig
+        return VStack(alignment: .leading, spacing: 8) {
+            Divider().overlay(Theme.line)
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("字幕").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text)
+                HStack(spacing: 6) {
+                    ForEach(VideoOptions.SubtitleChoice.allCases) { choice in
+                        let selected = choice == model.effectiveSubtitleChoice
+                        let available = choice != .original || model.canRequestOriginalSubtitle
+                        Button { model.subtitleChoice = choice } label: {
+                            Text(choice.title)
+                                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(available ? Theme.text : Theme.sub)
+                                .padding(.horizontal, 10)
+                                .frame(height: 25)
+                                .background(selected ? Theme.tint.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Theme.tint.opacity(0.26) : Theme.line))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!available)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+            }
+            Text(subtitleHint).font(.system(size: 12)).foregroundStyle(Theme.sub)
+                .fixedSize(horizontal: false, vertical: true)
+            if model.effectiveSubtitleChoice == .bilingual {
+                if config.isConfiguredForAI {
+                    Text(config.usageNotice).font(.system(size: 11.5)).foregroundStyle(Theme.sub)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !config.isConfiguredForAI || (model.subtitleAvailability == .unavailable && SubtitleTranscriber.configuredTools == nil) {
+                    Button("前往视频字幕设置") {
+                        NewTaskPanels.shared.lowerPanelsForSettings()
+                        SettingsNavigation.shared.open(.subtitles)
+                    }
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.tint)
+                }
             }
         }
-        .font(.caption).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var subtitleHint: String {
+        let choice = model.effectiveSubtitleChoice
+        if choice == .bilingual && !model.subtitleConfig.isConfiguredForAI {
+            return L("AI 字幕服务未配置；仍可下载媒体，不会调用 AI。")
+        }
+        switch model.subtitleAvailability {
+        case .checking: return L("正在检查原字幕，可直接开始下载。")
+        case .available:
+            return choice == .bilingual ? L("优先使用原字幕，缺少时尝试从原声转写。")
+                : L("已找到可下载的原字幕。")
+        case .unavailable:
+            if choice == .bilingual {
+                return SubtitleTranscriber.configuredTools == nil
+                    ? L("平台没有可下载的原字幕，本机转写尚未配置。媒体仍可下载。")
+                    : L("没有可下载的原字幕，将先转写原声，再翻译。")
+            }
+            return L("平台没有可下载的原字幕。")
+        case .unknown:
+            return L("暂时无法确认原字幕，下载时会再尝试。")
+        }
     }
 
     private var linkList: some View {
@@ -514,9 +570,9 @@ struct NewTaskView: View {
             Toggle("以后不再询问，直接下载", isOn: $model.dontAsk).toggleStyle(.checkbox).font(.system(size: 12.5))
             Spacer()
             // 取消用左上角关闭或 Esc；底部只留一个主按钮，和迅雷一样不让人犹豫点哪个
-            Button("取消") { model.close() }.keyboardShortcut(.cancelAction).opacity(0).frame(width: 0)
+            Button("取消") { model.cancel() }.keyboardShortcut(.cancelAction).opacity(0).frame(width: 0)
             Button { model.download() } label: {
-                Text("立即下载").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                Text(model.downloadButtonTitle).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
                     .frame(width: 140, height: 40)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(disabled ? AnyShapeStyle(Theme.sub.opacity(0.5)) : AnyShapeStyle(Theme.tint)))
                     .shadow(color: disabled ? .clear : Theme.tint.opacity(0.35), radius: 6, y: 2)

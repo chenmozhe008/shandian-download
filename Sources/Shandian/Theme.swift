@@ -24,6 +24,7 @@ enum Theme {
     static let track = Color.adaptive(light: rgb(0, 0, 0, 0.07), dark: rgb(255, 255, 255, 0.10))
     static let glow = Color.adaptive(light: rgb(232, 154, 0, 0.13), dark: rgb(255, 181, 38, 0.14))
     static let raised = Color.adaptive(light: rgb(255, 255, 255), dark: rgb(44, 44, 47))   // 卡片
+    static let success = Color.adaptive(light: rgb(21, 123, 65), dark: rgb(99, 219, 145))
     static let failed = Color.adaptive(light: rgb(215, 58, 46), dark: rgb(255, 105, 97))
 }
 
