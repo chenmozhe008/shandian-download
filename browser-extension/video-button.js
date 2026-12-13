@@ -14,6 +14,10 @@
   if (isBilibiliLiveHome) return;
   const isStockSite = /(^|\.)(vjshi|pixabay)\.com$/.test(hostName);
   const isPixabay = /(^|\.)pixabay\.com$/.test(hostName);
+  const isFacebook = typeof facebookVideoSelection === "function" && facebookVideoSelection(location.href).facebook;
+  const facebookDetailHelp = zh ? "未确认这条视频，请打开详情或复制分享链接" : "Video unconfirmed. Open its details or copy its share link";
+  const facebookDetailAction = zh ? "打开这条视频的详情" : "Open this video's detail page";
+
   // 信息流里的小预览不出按钮（素材站卡片尺寸较小，允许 ≥ 180×100）
   const MIN_WIDTH = isStockSite ? 180 : 400, MIN_HEIGHT = isStockSite ? 100 : 225;
   const host = document.createElement("div");
@@ -27,9 +31,14 @@
     button:disabled { cursor: default; opacity: .9; }
   </style><button type="button"></button>`;
   const button = root.querySelector("button");
-  let video = null, busy = false, hideTimer = 0, lastMove = 0;
+  let video = null, busy = false, hideTimer = 0, lastMove = 0, facebookFallback = null, fallbackTimer = 0;
 
-  const idle = () => { button.textContent = "⬇ " + words.idle; button.disabled = false; };
+  const idle = () => {
+    facebookFallback = null;
+    clearTimeout(fallbackTimer);
+    button.textContent = "⬇ " + words.idle;
+    button.disabled = false;
+  };
   idle();
 
   function isHeroBackgroundVideo(v, r) {
@@ -104,7 +113,11 @@
     if (now - lastMove < 120) return;
     lastMove = now;
     const found = largeVideoAt(e.clientX, e.clientY);
-    if (found) { clearTimeout(hideTimer); video = found; place(); } else if (video) hide(false);
+    if (found) {
+      clearTimeout(hideTimer);
+      if (facebookFallback && video !== found) idle();
+      video = found; place();
+    } else if (video) hide(false);
   }, { capture: true, passive: true });
   addEventListener("scroll", () => { if (video) place(); }, { capture: true, passive: true });
   addEventListener("resize", () => { if (video) place(); }, { passive: true });
@@ -112,20 +125,48 @@
   button.addEventListener("click", async (e) => {
     e.preventDefault(); e.stopPropagation();
     if (busy) return;
+    if (facebookFallback) {
+      const known = facebookFallback;
+      const match = video && video === known.video ? facebookVideoSelection(location.href, document, video) : null;
+      idle();
+      if (match?.url === known.url) window.open(known.url, "_blank", "noopener,noreferrer");
+      return;
+    }
     busy = true; button.disabled = true; button.textContent = words.busy;
-    let ok = false;
+    let ok = false, needsDetails = false, knownPost = null;
     try {
       const card = isStockSite && video ? stockCardInfo(video) : null;
-      if (card) {
+      if (isFacebook) {
+        const match = facebookVideoSelection(location.href, document, video);
+        if (!match.url) needsDetails = true;
+        else {
+          knownPost = { video, url: match.url };
+          const response = await chrome.runtime.sendMessage({ type: "downloadFacebookVideo", url: match.url, title: match.title, author: match.author });
+          ok = response?.ok === true;
+          needsDetails = response?.noVideo === true;
+        }
+      } else if (card) {
         ok = (await chrome.runtime.sendMessage({
           type: "downloadMedia",
           item: { url: card.src, kind: "视频", ext: "mp4", title: card.title, referrer: location.href }
         }))?.ok === true;
       } else {
-        ok = (await chrome.runtime.sendMessage({ type: "downloadPage", requireVideo: false }))?.ok === true;
+        const isDouyin = /(^|\.)douyin\.com$/.test(location.hostname);
+        const douyinID = isDouyin ? video?.closest("[data-e2e-vid]")?.getAttribute("data-e2e-vid") || "" : null;
+        const response = await chrome.runtime.sendMessage({ type: "downloadPage", requireVideo: false, douyinID });
+        ok = response?.ok === true;
+        needsDetails = isDouyin && response?.noVideo === true;
       }
     } catch (_) {}
-    button.textContent = ok ? "✓ " + words.done : words.fail;
+    if (!ok && knownPost && video === knownPost.video) {
+      facebookFallback = knownPost;
+      busy = false;
+      button.disabled = false;
+      button.textContent = facebookDetailAction;
+      fallbackTimer = setTimeout(idle, 8000);
+      return;
+    }
+    button.textContent = ok ? "✓ " + words.done : needsDetails ? (isFacebook ? facebookDetailHelp : zh ? "请先播放，或打开这条视频的详情后重试" : "Play the video or open its details and retry") : words.fail;
     setTimeout(() => { busy = false; idle(); if (!video) hide(true); }, ok ? 2500 : 4000);
   });
 })();

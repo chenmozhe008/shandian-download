@@ -6,9 +6,11 @@
 
 **Free, ad-free, open-source download manager for macOS & Windows**
 
-Built to be **fast** (multi-connection HTTP, mirror racing, stalled-BT auto-rescue) and **versatile** (**YouTube, X, Bilibili, Douyin, Facebook, Instagram, Xiaohongshu, Xinpianchang, WeChat Channels**, **Baidu / Aliyun / Quark / UC Drives**, **torrents & magnets**, **Hugging Face model repos**, **Feishu Docs batch media**, and **web audio/video sniffing** — all in one app).
+Manage downloads and follow their progress. On macOS, generate bilingual subtitles, export SRT for editing, or hand a task to a compatible AI assistant.
 
 [Download for Mac](https://github.com/chenmozhe008/shandian-download/releases/latest) · [Download for Windows](https://github.com/cgeek-dev/shandian-download/releases/latest) · [Quick Install](#quick-install) · [简体中文](README.md)
+
+**[Agent quickstart](docs/AGENT.md#english) · [Subtitle guide](docs/SUBTITLES.md#english) · [Subtitle review and limitations](docs/SUBTITLE_BENCHMARK.md)**
 
 [![Release](https://img.shields.io/github/v/release/chenmozhe008/shandian-download?color=E0992F&label=Release)](https://github.com/chenmozhe008/shandian-download/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -26,9 +28,9 @@ Built to be **fast** (multi-connection HTTP, mirror racing, stalled-BT auto-resc
 
 ## Features
 
-- **Downloads almost everything — including the hard ones**: Alongside magnet links, `.torrent` files, ed2k, and HTTP direct links, Shandian handles **YouTube, X, Bilibili, Douyin, Facebook, Instagram, Xiaohongshu (watermark-free), Xinpianchang, WeChat Channels**, **Baidu / Aliyun / Quark / UC Drives**, **Hugging Face model repository batch downloads**, **Feishu & Qingque Docs original media**, and **sound-effect / hidden web audio & video sniffing** — all managed in one app.
+- **Videos, cloud drives and common links**: Alongside magnet links, `.torrent` files, ed2k, and HTTP direct links, Shandian handles **YouTube, X, Bilibili, Douyin, Facebook, Instagram, Xiaohongshu (watermark-free), Xinpianchang, WeChat Channels**, **Baidu / Aliyun / Quark / UC Drives**, **Hugging Face model repository batch downloads**, **Feishu & Qingque Docs original media**, and **sound-effect / hidden web audio & video sniffing**. Availability depends on your permissions and the site.
 - **Fast by default, even on stalled torrents**: Multi-connection HTTP chunking, 4-way concurrent video fragments, automatic mirror racing for **GitHub & Hugging Face** with failover resume, fresh BitTorrent trackers with a fixed port, and automatic route switching to local Thunder or PikPak cloud offline when a torrent stalls at 0%.
-- **4K video with clean bilingual ASS subtitles**: Automatically saves video and subtitles into a dedicated folder. AI mode re-segments fragmented YouTube captions, keeps terminology consistent across the video, and writes a single styled bilingual `.ass` file ready to play without track conflicts.
+- **4K video with clean bilingual ASS subtitles**: Automatically saves video and subtitles into a dedicated folder. AI mode re-segments fragmented YouTube captions, keeps terminology consistent across the video, and writes a single styled bilingual `.ass` file for playback; if needed, select the bilingual track manually in your player.
 - **One-click browser extension**: Click once in Chrome or Edge to send videos, cloud drive files, Feishu/Qingque attachments, sniffed web audio (with waveform preview), or bulk page links straight to Shandian.
 - **Native on macOS & Windows**: Built with **SwiftUI on macOS** and **Tauri on Windows** (independently maintained by [@cgeek-dev](https://github.com/cgeek-dev)). Includes auto-sorted libraries, stream-while-downloading, scheduled downloads, collection drawers, and one-click updates — completely free and ad-free.
 
@@ -55,11 +57,13 @@ Use the same prompt on Mac and Windows. An agent with local terminal or desktop 
 
 Shandian uses FFmpeg to combine separate picture and sound tracks into one video file, and Deno as the JS runtime needed to parse sites such as YouTube. **You do not need to install either one yourself.** Shandian detects and fetches them automatically when a video download starts, and you can check their status under Settings → Downloads.
 
+Shandian prefers a compatible local pair of FFmpeg and ffprobe (9.1 or newer). If needed, it downloads the pinned 9.1 tools separately from [Martin Riedl’s third-party builds](https://ffmpeg.martin-riedl.de/), checks archive and executable hashes and the developer signature, and does not replace system tools. The components are GPLv3 or later. See the [build scripts](https://git.martin-riedl.de/ffmpeg/build-script) and [FFmpeg licensing](https://ffmpeg.org/legal.html).
+
 A download reports that FFmpeg is missing, or that the YouTube parsing component is missing, only when that automatic fetch fails. Work through these steps in order:
 
-1. **Use the in-app button first.** Open Settings → Downloads and choose Fetch components. The components are downloaded from overseas hosts, so turn on your system proxy and retry if it fails.
+1. **Use the in-app button first.** Open Settings → Downloads and choose Fetch components. If the connection or verification fails, retry later. Avoid downloads from unknown sites.
 2. **Ask an agent if it still fails.** With a local agent such as Codex or Claude Code, send it this request. “Shandian says FFmpeg is missing on my Mac. Check whether it’s installed. If it needs installing, tell me first. Once I confirm, install it and verify that it works.”
-3. **Install it yourself with Homebrew.** Press ⌘ + Space, search for Terminal, and open it. Type `brew install ffmpeg` and press Return. Shandian picks up FFmpeg from `/opt/homebrew/bin` and `/usr/local/bin` automatically. If Terminal can’t find `brew`, on macOS 15 or later you can install the `.pkg` from the [official Homebrew release page](https://github.com/Homebrew/brew/releases/latest). Then reopen Terminal and run the command again. On macOS 14, ask your agent to help choose a compatible FFmpeg build.
+3. **Install it yourself with Homebrew.** Press ⌘ + Space, search for Terminal, and open it. Type `brew install ffmpeg` and press Return. Shandian picks up compatible FFmpeg and ffprobe from `/opt/homebrew/bin` and `/usr/local/bin` automatically. If Terminal can’t find `brew`, on macOS 15 or later you can install the `.pkg` from the [official Homebrew release page](https://github.com/Homebrew/brew/releases/latest). Then reopen Terminal and run the command again. On macOS 14, ask your agent to help choose a compatible FFmpeg build.
 
 Retry the download once a component is in place.
 
@@ -115,7 +119,7 @@ Install the browser extension when you want to download videos, cloud-drive file
 
 ### 1. Video Downloads & Bilingual Subtitles
 
-When subtitles are enabled, Shandian creates a dedicated folder for each video. With **AI translation (Bilingual)** selected, it re-segments fragmented YouTube captions into full sentences, extracts a consistent terminology glossary, and writes a single cleanly styled bilingual **`.ass`** file (Chinese primary line on top, smaller original text below) so players like IINA, VLC, and Infuse display it cleanly out of the box without track conflicts.
+For a single video on macOS, choose no subtitles, original subtitles, or bilingual subtitles. If original captions are unavailable, local transcription can help when its components are installed. Use bilingual ASS for playback or export SRT for editing. If your player selects a different track, choose the bilingual ASS manually. See the [subtitle guide](docs/SUBTITLES.md#english).
 
 <div align="center">
 <img src="docs/images/subtitle-translation-comparison-nasa-en.png" alt="Before and after subtitle processing at 00:09.50: fragmented auto-captions vs clean bilingual ASS" width="880">
@@ -123,7 +127,7 @@ When subtitles are enabled, Shandian creates a dedicated folder for each video. 
 <sub>Real comparison at 00:09.50 (NASA public-domain trailer <em>The Europa Concept</em>): fragmented raw captions on the left vs. re-segmented bilingual ASS on the right (<a href="https://www.youtube.com/watch?v=224QFgY9PTM&t=9s">sample video</a>)</sub>
 </div>
 
-- Works with **local Ollama (free & offline)** as well as DeepSeek, Kimi, Qwen, Doubao, GLM, OpenAI, Gemini, and Claude; **Test Connection** fetches the latest model list at zero cost.
+- Use local Ollama or an online service such as DeepSeek, Kimi, Qwen, Doubao, GLM, OpenAI, Gemini or Claude. New API keys are session-only unless you choose to remember them in macOS Keychain. Connection tests and online translation may incur charges.
 - Also supports **Original subtitles only** (local cleanup, no AI) and **Audio only (M4A)**.
 
 ### 2. Automatic Route Switching for Stalled Torrents
@@ -219,11 +223,15 @@ In this Quark Drive example, select two files and click **Download with Shandian
 
 ---
 
+## Feedback (macOS)
+
+Use **About → Feedback** to [open a public GitHub issue](https://github.com/chenmozhe008/shandian-download/issues/new?template=macos-bug.yml) after signing in. You can right-click a failed task to export redacted diagnostics locally. Nothing is uploaded automatically. Review the TXT before sharing it. An assistant can draft a report for your approval; avoid posting private links, cookies, account details or raw logs.
+
 ## FAQ
 
 - **macOS "Unidentified developer" warning**: Confirm you downloaded the app from this project’s release page, then allow it once in **System Settings → Privacy & Security → Open Anyway**.
 - **Shandian cannot find FFmpeg or merge video and audio on Mac**. Shandian fetches components automatically; if that fails, see [video merging and parsing components](#mac-video-merging-and-parsing-components-ffmpeg--deno).
-- **YouTube / updates / PikPak unreachable**: Enable your system proxy or VPN (Shandian follows system proxy settings automatically).
+- **YouTube plays in a browser but rejects the download**: Playback and downloads are separate requests. Check access on the official site when it explicitly asks you to. Signing in does not guarantee download access.
 - **Cannot control local Thunder**: Enable Shandian under **System Settings → Privacy & Security → Accessibility** (toggle off and on if already enabled).
 - **Change default save folders**: Configure separate folders for torrents, video sites, and other files under **Settings → General**.
 
@@ -233,23 +241,17 @@ In this Quark Drive example, select two files and click **Download with Shandian
 
 ### Built-in Local MCP (Optional)
 
-Shandian ships a local-only MCP server so AI tools can add downloads, inspect progress, pause, and resume — **without ever deleting tasks or local files**. Copy the ready-made config from **Settings → AI Tools**:
-
-| AI Tool | Setup |
-| --- | --- |
-| **Claude Code / Codex / Gemini CLI** | Run the copied command in Terminal |
-| **ChatGPT Desktop** | Settings → MCP servers → Add server (STDIO), paste the copied command path |
-| **Claude Desktop / Cursor / VS Code / Trae / Windsurf** | Paste the generated `mcpServers` JSON into your MCP config |
+Open **Settings → Agent Tools** and copy the instructions to a client that supports local MCP. Try “List my active Shandian downloads.” Link discovery depends on the assistant; Shandian accepts links, reports progress and can generate subtitles. [All eight tools and examples](docs/AGENT.md#english).
 
 ### Building from Source
 
 - **macOS**:
   ```bash
   swift build -c release          # Build SwiftUI app
-  ./script/build_engine.sh        # Build patched Gopeed v1.9.3 engine (requires Go)
+  ./script/build_engine.sh        # Build patched Gopeed v1.9.3 engine
   ./script/build_app.sh package   # Package dist/闪电全能下载.app
   ```
-  The patched engine diff lives in `engine/shandian-gopeed-v1.9.3.patch` (skip re-verification on relaunch, global speed limit, stream-while-downloading, HTTP backoff/retry). Adjust local paths in the build scripts for your machine.
+  The patched engine diff lives in `engine/shandian-gopeed-v1.9.3.patch` (skip re-verification on relaunch, global speed limit, stream-while-downloading, HTTP backoff/retry). The default workflow cross-compiles both engine architectures on an Apple silicon Mac. Set `DEVELOPER_DIR` to a full Xcode installation and `SHANDIAN_ENGINE_BUILD_DIR` to a dedicated cache directory.
 - **Windows**: See [windows/README.md](windows/README.md).
 
 ---

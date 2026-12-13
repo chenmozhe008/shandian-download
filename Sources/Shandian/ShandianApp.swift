@@ -6,6 +6,7 @@ import SwiftUI
 struct ShandianApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var store = DownloadStore()
+    @AppStorage("showSidebarTabHint") private var showSidebarTabHint = true
 
     var body: some Scene {
         // 单个 Window：关掉窗口下载照常进行（菜单栏还在），点 Dock 图标或菜单栏「打开」叫回来
@@ -20,7 +21,7 @@ struct ShandianApp: App {
             CommandGroup(replacing: .appInfo) {
                 AboutMenuButton()
                 Button("检查更新…") { store.updates.checkFromMenu() }
-                Button("导出诊断信息…") { store.exportDiagnostics() }
+                Button("导出脱敏诊断…") { store.exportDiagnostics() }
             }
             CommandGroup(replacing: .newItem) {
                 Button("新建下载…") { store.showNewSheet = true }.keyboardShortcut("n", modifiers: .command)
@@ -30,6 +31,12 @@ struct ShandianApp: App {
                     if let s = NSPasteboard.general.string(forType: .string) { store.add(text: s) }
                 }
                 .keyboardShortcut("v", modifiers: [.command, .shift])
+            }
+            CommandGroup(replacing: .sidebar) {
+                Button(L("切换侧栏（Tab）")) {
+                    NotificationCenter.default.post(name: .shandianToggleSidebar, object: nil)
+                }
+                Toggle(L("显示侧栏快捷键提示"), isOn: $showSidebarTabHint)
             }
             CommandGroup(after: .appSettings) { BrowserMenuButton() }
         }
@@ -49,7 +56,7 @@ struct ShandianApp: App {
         .windowResizability(.contentSize)
 
         Window(L("关于闪电全能下载"), id: "about") {
-            AboutView()
+            AboutView(store: store)
         }
         .windowResizability(.contentSize)
         .windowStyle(.hiddenTitleBar)
@@ -81,6 +88,10 @@ private struct AboutMenuButton: View {
     }
 }
 
+extension Notification.Name {
+    static let shandianToggleSidebar = Self("ShandianToggleSidebar")
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var store: DownloadStore?
 
@@ -100,6 +111,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return true
     }
 
+    @MainActor
+    static func shouldHandleSidebarTab(_ event: NSEvent, in window: NSWindow?) -> Bool {
+        guard event.keyCode == 48, !event.isARepeat,
+              event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock).isEmpty,
+              let window, window.isKeyWindow, window.identifier?.rawValue == "main",
+              window.attachedSheet == nil, NSApp?.modalWindow == nil,
+              NSApp?.isFullKeyboardAccessEnabled != true else { return false }
+        return permitsSidebarTab(for: window.firstResponder)
+    }
+
+    @MainActor
+    static func permitsSidebarTab(for responder: NSResponder?) -> Bool {
+        // SwiftUI's hosting responder is not always the window or its content view.
+        // Keep native traversal for text editing, menus, and keyboard accessibility.
+        guard let responder else { return true }
+        if responder is NSText || responder is NSTextField || responder is NSComboBox || responder is NSPathControl { return false }
+        if let view = responder as? NSView {
+            var ancestor: NSView? = view
+            while let candidate = ancestor {
+                if candidate is NSSearchField || candidate is NSTextField || candidate is NSComboBox { return false }
+                ancestor = candidate.superview
+            }
+        }
+        return true
+    }
+
     /// 窗口里任何地方按 ⌘V 都能下载；焦点在输入框（搜索、新建下载）时照常粘贴文字
     func applicationDidFinishLaunching(_ notification: Notification) {
         LoginLaunch.migrate()
@@ -110,6 +147,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53, event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock).isEmpty,
                MainActor.assumeIsolated({ Self.exitMainFullScreen(event.window ?? NSApp.keyWindow, isRepeat: event.isARepeat) }) {
+                return nil
+            }
+            if MainActor.assumeIsolated({ Self.shouldHandleSidebarTab(event, in: event.window ?? NSApp.keyWindow) }) {
+                NotificationCenter.default.post(name: .shandianToggleSidebar, object: nil)
                 return nil
             }
             guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,

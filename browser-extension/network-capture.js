@@ -46,7 +46,7 @@ function classifyCapturedMedia(details) {
   if (typeof details.url !== 'string' || details.url.length > 8192) return null;
   let parsed;
   try { parsed = new URL(details.url); } catch (_) { return null; }
-  if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return null;
   // 分片不是完整媒体，不能当成独立文件下载。
   if (/\.(m4s|ts|cmfv|cmfa)(?:$)/i.test(parsed.pathname)) return null;
   const headers = details.responseHeaders || [];
@@ -116,7 +116,7 @@ function classifyCapturedMedia(details) {
     ext: type[0],
     kind: type[1],
     stream: type[2],
-    label: type[1] + ' · 本页侦测',
+    label: type[1] + ' · 本页检测',
     ...(filename ? { filename } : {}),
     ...(size > 0 ? { size } : {})
   };
@@ -266,81 +266,163 @@ function enrichCapturedTitle(tabId, url) {
   }).catch(() => {});
 }
 
+// Capture operations are serialized so a late cleanup cannot remove a new session.
+let captureOperations = Promise.resolve();
+let captureKeys = new Set();
+let captureGroups = new Map();
+let lastTitleProbe = 0;
+function changeCapture(operation) {
+  const result = captureOperations.then(operation);
+  captureOperations = result.catch(() => {});
+  return result;
+}
+let captureRevision = 0;
+function saveCapture(state) {
+  const revision = ++captureRevision;
+  captureWrites = captureWrites.then(() => {
+    if (revision !== captureRevision) return;
+    return persistCapture(state);
+  }).catch(() => {});
+  return captureWrites;
+}
+function persistCapture(state) {
+  const snapshot = state ? { ...state, items: state.items.map(x => ({ ...x, variants: x.variants ? [...x.variants] : undefined })) } : null;
+  return snapshot
+    ? chrome.storage.session.set({ [captureKey]: snapshot })
+    : chrome.storage.session.remove(captureKey);
+}
 function handleCapturedResponse(details) {
-  if (!captureState || details.tabId !== captureState.tabId || Date.now() >= captureState.expires) return;
+  if (!captureState || captureState.active === false || details.tabId !== captureState.tabId || Date.now() >= captureState.expires) return;
   const item = classifyCapturedMedia(details);
-  if (!item || captureState.items.some(x => x.url === item.url) || captureState.items.length >= 100) return;
-  captureState.items.push(item);
-  updateCaptureBadge(captureState.tabId, captureState.items.length);
-  // session 存储在浏览器内存中；停止捕获、过期、标签页关闭或浏览器退出时清除。
-  const snapshot = { ...captureState, items: [...captureState.items] };
-  captureWrites = captureWrites.then(() => chrome.storage.session.set({ [captureKey]: snapshot })).catch(() => {});
-  enrichCapturedTitle(captureState.tabId, item.url);
+  if (!item) return;
+  const key = mediaIdentity(item);
+  if (captureKeys.has(key)) return;
+  const groupKey = mediaIdentity(item, true);
+  const previous = captureGroups.get(groupKey);
+  if (previous) {
+    previous.variants ||= [];
+    if (previous.variants.length >= MEDIA_VARIANT_LIMIT) return;
+    previous.variants.push(item);
+    previous.variantCount = previous.variants.length;
+  } else {
+    if (captureState.items.length >= MEDIA_GROUP_LIMIT) {
+      const oldest = captureState.items.shift();
+      captureGroups.delete(mediaIdentity(oldest, true));
+      captureKeys.delete(mediaIdentity(oldest));
+      for (const variant of oldest.variants || []) captureKeys.delete(mediaIdentity(variant));
+      captureState.truncated = true;
+    }
+    captureState.items.push(item);
+    captureGroups.set(groupKey, item);
+    if (!captureState.truncated) updateCaptureBadge(captureState.tabId, captureState.items.length);
+  }
+  captureKeys.add(key);
+  saveCapture(captureState);
+  if (!previous && Date.now() - lastTitleProbe >= 500) {
+    lastTitleProbe = Date.now();
+    enrichCapturedTitle(captureState.tabId, item.url);
+  }
 }
 async function startNetworkCapture(tabId, pageURL, title) {
   await restoreCapture;
-  await captureWrites;
-  if (!(await chrome.permissions.contains({ permissions: ['webRequest'] }))) return false;
-  const url = new URL(pageURL);
-  if (!['http:', 'https:'].includes(url.protocol)) return false;
-  if (captureState && captureState.tabId !== tabId) updateCaptureBadge(captureState.tabId, 0);
-  // 来源页的查询参数可能包含私密数据；仅保留地址路径。
-  url.username = ''; url.password = ''; url.search = ''; url.hash = '';
-  captureState = { tabId, pageURL: url.href, title: (title || T('视频')).slice(0, 100), expires: Date.now() + captureTTL, items: [] };
-  await chrome.storage.session.set({ [captureKey]: captureState });
-  attachCaptureListener();
-  if (!captureListenerAttached) { await stopNetworkCapture(); return false; }
-  updateCaptureBadge(tabId, 0);
-  if (chrome.scripting?.executeScript) {
-    chrome.scripting.executeScript({ target: { tabId }, func: installClickTracker }).catch(() => {});
-  }
-  await chrome.alarms.create('shandian-capture-expire', { when: captureState.expires });
-  return true;
-}
-async function stopNetworkCapture() {
-  const prevTabId = captureState?.tabId;
-  captureState = null;
-  detachCaptureListener();
-  if (prevTabId != null) {
-    updateCaptureBadge(prevTabId, 0);
-    if (chrome.scripting?.executeScript) {
-      chrome.scripting.executeScript({ target: { tabId: prevTabId }, func: removeClickTracker }).catch(() => {});
+  return changeCapture(async () => {
+    if (!(await chrome.permissions.contains({ permissions: ['webRequest'] }))) return false;
+    const url = new URL(pageURL);
+    if (!['http:', 'https:'].includes(url.protocol)) return false;
+    url.username = ''; url.password = ''; url.search = ''; url.hash = '';
+    if (captureState?.tabId !== tabId || captureState?.pageURL !== url.href) {
+      const old = captureState?.tabId;
+      if (old != null) {
+        updateCaptureBadge(old, 0);
+        chrome.scripting?.executeScript({ target: { tabId: old }, func: removeClickTracker })?.catch(() => {});
+      }
+      captureState = { tabId, pageURL: url.href, title: (title || T('视频')).slice(0, 100), items: [], truncated: false };
+      captureKeys = new Set();
+      captureGroups = new Map();
     }
+    captureState.active = true;
+    captureState.expires = Date.now() + captureTTL;
+    await saveCapture(captureState);
+    attachCaptureListener();
+    if (!captureListenerAttached) { await endCapture(false); return false; }
+    updateCaptureBadge(tabId, captureState.items.length);
+    chrome.scripting?.executeScript({ target: { tabId }, func: installClickTracker })?.catch(() => {});
+    await chrome.alarms.create('shandian-capture-expire', { when: captureState.expires });
+    return true;
+  });
+}
+async function endCapture(keep) {
+  const old = captureState;
+  captureState = keep && old ? { ...old, active: false, expires: 0 } : null;
+  if (!captureState) { captureKeys = new Set(); captureGroups = new Map(); }
+  detachCaptureListener();
+  if (old) {
+    updateCaptureBadge(old.tabId, 0);
+    chrome.scripting?.executeScript({ target: { tabId: old.tabId }, func: removeClickTracker })?.catch(() => {});
   }
-  await captureWrites;
-  // 此权限只服务临时侦测，结束后主动撤销，下次需重新授权。
   await Promise.allSettled([
-    chrome.storage.session.remove(captureKey),
+    saveCapture(captureState),
     chrome.alarms.clear('shandian-capture-expire'),
     chrome.permissions.remove({ permissions: ['webRequest'] })
   ]);
 }
+async function stopNetworkCapture({ keep = false, tabId = null, expiredOnly = false } = {}) {
+  await restoreCapture;
+  return changeCapture(async () => {
+    if (tabId !== null && captureState?.tabId !== tabId) return;
+    if (expiredOnly && (!captureState || captureState.active === false || captureState.expires > Date.now())) return;
+    await endCapture(keep);
+  });
+}
+async function clearNetworkCapture(tabId) {
+  await restoreCapture;
+  return changeCapture(async () => {
+    if (captureState?.tabId !== tabId) return;
+    captureState.items = []; captureState.truncated = false;
+    captureKeys = new Set(); captureGroups = new Map();
+    updateCaptureBadge(tabId, 0);
+    await saveCapture(captureState);
+  });
+}
 async function capturedForTab(tabId) {
   await restoreCapture;
-  if (!captureState) captureState = (await chrome.storage.session.get(captureKey))[captureKey] || null;
-  if (captureState && Date.now() >= captureState.expires) await stopNetworkCapture();
-  if (!captureState || captureState.tabId !== tabId) return { active: false, items: [] };
-  return { active: true, items: captureState.items.map(item => ({ ...item, referrer: captureState.pageURL, title: captureState.title })) };
+  await captureOperations;
+  if (captureState?.active !== false && captureState?.expires <= Date.now()) {
+    await stopNetworkCapture({ keep: true, tabId: captureState.tabId, expiredOnly: true });
+  }
+  if (!captureState || captureState.tabId !== tabId) return { active: false, items: [], truncated: false };
+  const { pageURL: referrer, title } = captureState;
+  return { active: captureState.active !== false, truncated: !!captureState.truncated,
+    items: captureState.items.map(item => ({
+      ...item, referrer, title,
+      variants: (item.variants || []).map(variant => ({ ...variant, referrer, title }))
+    })) };
 }
-// 同步注册监听器，让浏览器可在 Service Worker 休眠时唤醒它。
+// Synchronous registration lets the service worker receive events from an active session.
 if (chrome.webRequest?.onHeadersReceived) attachCaptureListener();
-// 在 Service Worker 重启后恢复尚未过期的当前页捕获状态。
 const restoreCapture = chrome.storage.session.get(captureKey).then(async data => {
-  const state = data[captureKey];
-  if (!state) {
-    detachCaptureListener();
+  captureState = data[captureKey] || null;
+  if (!captureState) { detachCaptureListener(); return; }
+  for (const row of captureState.items || []) {
+    captureKeys.add(mediaIdentity(row));
+    captureGroups.set(mediaIdentity(row, true), row);
+    for (const variant of row.variants || []) captureKeys.add(mediaIdentity(variant));
+  }
+  if (captureState.active === false || Date.now() >= captureState.expires || !(await chrome.permissions.contains({ permissions: ['webRequest'] }))) {
+    await endCapture(true);
     return;
   }
-  if (Date.now() >= state.expires || !(await chrome.permissions.contains({ permissions: ['webRequest'] }))) { await stopNetworkCapture(); return; }
-  captureState = state; attachCaptureListener();
-}).catch(async () => {
-  captureState = null;
-  detachCaptureListener();
-  try { await chrome.permissions.remove({ permissions: ['webRequest'] }); } catch (_) {}
+  attachCaptureListener();
+}).catch(async () => { await endCapture(false); });
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === 'shandian-capture-expire') stopNetworkCapture({ keep: true, expiredOnly: true }).catch(() => {});
 });
-chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'shandian-capture-expire') stopNetworkCapture().catch(() => {}); });
 chrome.runtime.onStartup.addListener(() => {
-  restoreCapture.then(async () => { if (!captureState) await chrome.permissions.remove({ permissions: ['webRequest'] }); }).catch(() => {});
+  restoreCapture.then(async () => {
+    if (!captureState || captureState.active === false) await chrome.permissions.remove({ permissions: ['webRequest'] });
+  }).catch(() => {});
 });
-chrome.tabs.onRemoved.addListener(tabId => { if (captureState?.tabId === tabId) stopNetworkCapture().catch(() => {}); });
-chrome.tabs.onUpdated.addListener((tabId, change) => { if (captureState?.tabId === tabId && change.status === 'loading') stopNetworkCapture().catch(() => {}); });
+chrome.tabs.onRemoved.addListener(tabId => { stopNetworkCapture({ tabId }).catch(() => {}); });
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.status === 'loading') stopNetworkCapture({ tabId }).catch(() => {});
+});

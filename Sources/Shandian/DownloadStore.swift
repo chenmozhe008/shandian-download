@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import AppKit
 import DiskArbitration
 import SwiftUI
@@ -39,6 +40,8 @@ struct Item: Identifiable, Equatable {
     var avgSpeed: Int64 = 0     // 平滑后的速度，算剩余时间用；瞬时速度跳得厉害，行内和顶部估算会对不上
     var cleanupNotice: String?
     var subtitleNotice: String?
+    var subtitleResultStatus: SubtitlePolisher.ProcessingResult.Status? = nil
+    var failureContext: Diagnostics.Context?
     var videoStage: VideoJob.Stage?  // 视频站任务下载中处在哪一步
     var isLive = false           // 直播流录制任务（无总大小与自动完成终点）
     var waitingLastPiece = false // 离完成只差一点、速度归零在干等（末块常和没选中的小文件共用，或源很慢）
@@ -52,6 +55,7 @@ struct Item: Identifiable, Equatable {
         let label: String
         let detail: String?
         let progress: Double
+        var isTranscribing = false
     }
     var localProcessing: LocalProcessing? = nil
 
@@ -75,6 +79,25 @@ struct Item: Identifiable, Equatable {
         if let progress = archiveProgress, progress.total > 0 { return Double(progress.saved) / Double(progress.total) }
         return 0
     }
+    /// An unknown total is not a percentage. The transfer row still shows bytes and speed.
+    var rowProgressFraction: Double {
+        if status == .running, isLive || videoStage == .preparing { return 0 }
+        if let cloudProgress { return min(1, max(0, Double(cloudProgress) / 100)) }
+        return progress
+    }
+
+    var facebookRowIsWorking: Bool {
+        guard origin == "Facebook", case .video = source, status == .running else { return false }
+        return videoStage == .preparing || videoStage == .merging || videoStage == .converting
+            || ((videoStage == .video || videoStage == .audio) && total <= 0 && progress <= 0)
+    }
+
+    var rowShowsFinishingProgress: Bool {
+        status == .running && (videoStage == .merging
+            || (videoStage == .converting && progress <= 0.05)
+            || archiveProgress?.packing == true)
+    }
+
     var isResolvingState: Bool { if case .resolving = status { return true }; return false }
     var isActive: Bool { if case .done = status { return false }; return true }
 }
@@ -103,20 +126,64 @@ final class DownloadStore: ObservableObject {
     @Published var showNewSheet = false
     @Published var newLinksText = ""
     @Published var clipboardLinks: [String]?     // 剪贴板里发现的新链接（一段文字里可能有多个）
-    /// 顶部提示（重复链接、失败原因）。默认停 9 秒；带按钮的（重复链接 → 定位任务）停 15 秒，
-    /// 给用户看清字、也来得及点按钮（11-01 用户反馈：原来 6 秒一闪、太小，根本没注意到）
-    @Published var notice: String? {
-        didSet {
-            noticeTimer?.cancel()
-            guard notice != nil else { return }
-            if noticeAction?.forText == notice, noticeAction?.keepVisible == true { return }
-            let seconds = Self.noticeNeedsAttention(notice ?? "") ? 20 : (noticeAction?.forText == notice ? 15 : 9)
-            noticeTimer = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
-                if !Task.isCancelled { self?.notice = nil; self?.noticeAction = nil }
-            }
+    enum NoticeKind { case info, progress, success, warning }
+
+    struct Banner {
+        let text: String
+        let kind: NoticeKind
+        let transferComplete: Bool
+    }
+
+    @Published private(set) var banner: Banner?
+
+    var notice: String? {
+        get { banner?.text }
+        set { showNotice(newValue) }
+    }
+
+    private func showNotice(_ text: String?, kind: NoticeKind? = nil, transferComplete: Bool = false) {
+        noticeTimer?.cancel()
+        guard let text else {
+            banner = nil
+            return
+        }
+        let kind = kind ?? (Self.noticeNeedsAttention(text) ? .warning : .info)
+        banner = Banner(text: text, kind: kind, transferComplete: transferComplete)
+        if noticeAction?.forText == text, noticeAction?.keepVisible == true { return }
+        let seconds = transferComplete ? 2 : (kind == .warning ? 20 : (noticeAction?.forText == text ? 15 : 9))
+        noticeTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.notice = nil
+            self?.noticeAction = nil
         }
     }
+
+    private func showMCPResult(_ reply: MCPSubtitleReply) {
+        guard let path = reply.subtitlePath, reply.subtitleStatus == "done" || reply.subtitleStatus == "partial" else { return }
+        let file = URL(fileURLWithPath: path)
+        let partial = reply.subtitleStatus == "partial"
+        let title = partial ? L("AI 助手 · 字幕部分完成") : L("AI 助手 · 双语字幕已生成")
+        let message = title + " · " + file.lastPathComponent + (partial ? " · " + (reply.message ?? "") : "")
+        noticeAction = NoticeAction(title: L("在访达中显示"), forText: message, run: {
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        })
+        showNotice(message, kind: partial ? .warning : .success)
+    }
+
+    private func showSubtitleResult(_ message: String, status: SubtitlePolisher.ProcessingResult.Status,
+                                    playsTranslationSound: Bool = false) {
+        switch status {
+        case .success:
+            showNotice(message, kind: .success)
+            if playsTranslationSound { Self.playProcessingSound() }
+        case .warning:
+            showNotice(message, kind: .warning)
+        case .skipped:
+            showNotice(message, kind: .info)
+        }
+    }
+
     static func noticeNeedsAttention(_ text: String) -> Bool {
         ["失败", "无法", "出错", "不足", "过期", "没找到", "连不上", "failed", "can't", "couldn't", "error", "not enough", "expired", "not found"]
             .contains { text.lowercased().contains($0) }
@@ -128,11 +195,73 @@ final class DownloadStore: ObservableObject {
         var forText: String
         var run: () -> Void
         var keepVisible = false
+        var help: String? = nil
     }
     @Published var noticeAction: NoticeAction?
     private var noticeTimer: Task<Void, Never>?
     @Published var hoveredID: String?
     @Published var removalTarget: Item?          // 等待确认移除的任务
+    struct SubtitleDiscoveryTarget: Identifiable {
+        var id: String { release.signature }
+        let release: MovieSubtitleLookup.Release
+    }
+    @Published var subtitleDiscoveryTarget: SubtitleDiscoveryTarget?
+    private var embeddedChineseExports: Set<URL> = []
+
+    func exportEditingSRT(from source: URL, video: URL) {
+        let panel = NSSavePanel()
+        panel.title = L("导出剪辑用 SRT…")
+        panel.message = L("默认存到「SRT 字幕」子文件夹，避免播放器自动加载两份字幕。")
+        if let format = UTType(filenameExtension: "srt") { panel.allowedContentTypes = [format] }
+        panel.allowsOtherFileTypes = false
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = String(format: L("%@（剪辑用）.srt"), video.deletingPathExtension().lastPathComponent)
+        let outputFolder = video.deletingLastPathComponent().appendingPathComponent("SRT 字幕", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: outputFolder, withIntermediateDirectories: true)
+            panel.directoryURL = outputFolder
+        } catch {
+            showNotice(L("无法创建「SRT 字幕」文件夹，原字幕未更改。"), kind: .warning)
+            return
+        }
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do {
+            let ass = try String(contentsOf: source, encoding: .utf8)
+            guard let srt = SubtitlePolisher.editingSRT(from: ass) else {
+                showNotice(L("原字幕里没有可导出的内容。"), kind: .warning)
+                return
+            }
+            try Data(srt.utf8).write(to: destination, options: .withoutOverwriting)
+            showNotice(L("已导出剪辑用 SRT，原字幕未更改。"), kind: .success)
+        } catch CocoaError.fileWriteFileExists {
+            showNotice(L("该文件已存在，请换一个文件名，原字幕未更改。"), kind: .warning)
+        } catch {
+            showNotice(L("无法导出剪辑用 SRT，原字幕未更改。"), kind: .warning)
+        }
+    }
+
+    func exportEmbeddedChinese(for video: URL) {
+        let key = video.standardizedFileURL
+        guard embeddedChineseExports.insert(key).inserted else { return }
+        showNotice(L("正在读取内嵌中文字幕…"), kind: .progress)
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                guard let track = SubtitlePolisher.embeddedSimplifiedTrack(for: key) else {
+                    return (false, nil as URL?)
+                }
+                return (true, SubtitlePolisher.extractEmbeddedSubtitle(for: key, selectedSimplifiedTrack: track))
+            }.value
+            guard let self else { return }
+            self.embeddedChineseExports.remove(key)
+            if let file = result.1 {
+                self.showSubtitleResult(L("已导出内嵌简体中文字幕，原视频未更改。"), status: .success)
+                NSWorkspace.shared.activateFileViewerSelecting([file])
+            } else {
+                self.showSubtitleResult(result.0 ? L("找到了内嵌简中轨，但无法导出。可在播放器中选择原轨。")
+                    : L("未发现可导出的内嵌简中轨。可在播放器中查看现有字幕轨。"), status: .warning)
+            }
+        }
+    }
     @Published var folderDrawerTarget: Item?     // 展开查看文件夹/合集文件抽屉的目标任务
     private var updatingMultiSelection = false
     @Published var selectedID: String? {         // 列表里单击选中的任务（高亮、键盘操作对象）
@@ -189,62 +318,84 @@ final class DownloadStore: ObservableObject {
         selectedIDs.removeAll()
     }
 
-    func polishSubtitles(for videoURL: URL, mode: SubtitleMode, config: SubtitlePolishConfig = .current) {
-        guard !mode.isAI || config.isConfiguredForAI else {
+    func polishSubtitles(for videoURL: URL, mode: SubtitleMode, config: SubtitlePolishConfig = .current,
+                         preservePreviousTranslation: Bool = false,
+                         onCompletion: ((SubtitlePolisher.ProcessingResult) -> Void)? = nil) {
+        // Translation can complete with an aligned existing Chinese sidecar.
+        guard mode == .translate || !mode.isAI || config.isConfiguredForAI else {
             notice = L("请在设置中启用并配置 AI 字幕服务")
+            onCompletion?(.init(notice ?? L("AI 字幕服务尚未配置"), .warning))
             return
         }
         let pathKey = videoURL.path
         let jobIndex = videoJobs.firstIndex { $0.filePath == pathKey && $0.state == .done }
         if localProcessingByPath[pathKey] != nil || (jobIndex.map { videoJobs[$0].subtitleProcessing == true } == true) {
             notice = L("此视频的字幕正在处理")
+            onCompletion?(.init(L("此视频的字幕正在处理"), .skipped))
             return
         }
-        notice = mode.progressTitle
+        showNotice(mode.progressTitle, kind: .progress)
         localProcessingByPath[pathKey] = Item.LocalProcessing(label: L("正在翻译字幕"), detail: L("准备中…"), progress: 0.05)
         if let jobIndex, mode.isAI {
             var job = videoJobs[jobIndex]
             job.subtitleProcessing = true
+            job.subtitleResultStatus = nil
             job.stage = .translating
             job.progress = 0.05
             job.subtitleNotice = notice
-            updateVideo(job)
+            videoJobs[jobIndex] = job
+            saveVideos()
+            rebuild()
         } else {
             rebuild()
         }
-        let useChineseEnglish = mode == .translate && jobIndex.map { videoJobs[$0].options?.transcribeForBilingual == true } == true
+        let singleVideoSubtitleRequest = jobIndex.map { videoJobs[$0].options?.explicitSingleSubtitleRequest == true } == true
+        let useChineseEnglish = mode == .translate && !singleVideoSubtitleRequest
+            && jobIndex.map { videoJobs[$0].options?.transcribeForBilingual == true } == true
         let onTranscribeProgress: @Sendable (Double) -> Void = { [weak self] pct in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.localProcessingByPath[pathKey] != nil else { return }
                 self.localProcessingByPath[pathKey] = Item.LocalProcessing(
                     label: L("正在转写语音"),
                     detail: L("本地识别语音中…"),
-                    progress: max(0.05, min(0.99, 0.05 + pct * 0.94))
+                    progress: max(0.05, min(0.99, 0.05 + pct * 0.94)), isTranscribing: true
                 )
                 self.rebuild()
             }
         }
         let onTranslateProgress: @Sendable (Int, Int) -> Void = { [weak self] completed, total in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.localProcessingByPath[pathKey] != nil else { return }
                 self.localProcessingByPath[pathKey] = Item.LocalProcessing(
                     label: L("正在翻译字幕"),
-                    detail: "\(completed)/\(total) " + L("条"),
+                    detail: "\(completed * 100 / max(1, total))%",
                     progress: max(0.05, min(0.99, Double(completed) / Double(max(1, total))))
                 )
                 self.rebuild()
             }
         }
-        Task { [weak self] in
-            if SubtitlePolisher.findSubtitle(for: videoURL) == nil && !SubtitlePolisher.hasBackup(for: videoURL) {
-                let extracted = await Task.detached(priority: .userInitiated) {
-                    SubtitlePolisher.extractEmbeddedSubtitle(for: videoURL)
-                }.value
-                if extracted == nil {
+        manualSubtitleTasks[pathKey] = Task { [weak self] in
+            defer {
+                self?.manualSubtitleTasks[pathKey] = nil
+                if Task.isCancelled {
+                    self?.localProcessingByPath[pathKey] = nil
+                    self?.rebuild()
+                }
+            }
+            guard !Task.isCancelled else { return }
+            if SubtitlePolisher.findSubtitle(for: videoURL, preferForeign: mode == .translate) == nil && !SubtitlePolisher.hasBackup(for: videoURL) {
+                let extraction = Task.detached(priority: .userInitiated) {
+                    SubtitlePolisher.extractEmbeddedSubtitle(for: videoURL, preferForeign: mode == .translate)
+                }
+                let extracted = await withTaskCancellationHandler {
+                    await extraction.value
+                } onCancel: { extraction.cancel() }
+                guard !Task.isCancelled else { return }
+                if extracted == nil, config.isConfiguredForAI || !mode.isAI {
                     if let tools = SubtitleTranscriber.configuredTools {
-                        self?.localProcessingByPath[pathKey] = Item.LocalProcessing(label: L("正在转写语音"), detail: L("正在提取音轨…"), progress: 0.05)
+                        self?.localProcessingByPath[pathKey] = Item.LocalProcessing(label: L("正在转写语音"), detail: L("正在提取音轨…"), progress: 0.05, isTranscribing: true)
                         self?.rebuild()
-                        let outcome = await Task.detached(priority: .userInitiated) { () -> SubtitleTranscriber.Outcome? in
+                        let recognition = Task.detached(priority: .userInitiated) { () -> SubtitleTranscriber.Outcome? in
                             try? SubtitleTranscriber.transcribe(videoURL, tools: tools) { bin, args in
                                 let proc = Process()
                                 proc.executableURL = URL(fileURLWithPath: bin)
@@ -252,10 +403,12 @@ final class DownloadStore: ObservableObject {
                                 proc.standardOutput = FileHandle.nullDevice
                                 let errPipe = Pipe()
                                 proc.standardError = errPipe
+                                try Task.checkCancellation()
                                 try proc.run()
                                 let reader = errPipe.fileHandleForReading
                                 var pending = Data()
                                 while true {
+                                    if Task.isCancelled { if proc.isRunning { proc.terminate() }; break }
                                     let chunk = reader.availableData
                                     if chunk.isEmpty { break }
                                     pending.append(chunk)
@@ -271,66 +424,85 @@ final class DownloadStore: ObservableObject {
                                 proc.waitUntilExit()
                                 return proc.terminationStatus == 0
                             }
-                        }.value
+                        }
+                        let outcome = await withTaskCancellationHandler {
+                            await recognition.value
+                        } onCancel: { recognition.cancel() }
+                        guard !Task.isCancelled else { return }
                         if case .skippedChinese = outcome {
                             let msg = L("识别到中文原声，已跳过翻译。")
                             guard let self else { return }
                             self.localProcessingByPath.removeValue(forKey: pathKey)
-                            self.notice = msg
                             if let index = self.videoJobs.firstIndex(where: { $0.filePath == pathKey && $0.state == .done }) {
                                 var job = self.videoJobs[index]
                                 job.subtitleProcessing = nil
                                 job.stage = nil
                                 job.subtitleNotice = msg
+                                job.subtitleResultStatus = .skipped
                                 self.updateVideo(job)
                             } else {
+                                self.showSubtitleResult(msg, status: .skipped)
                                 self.rebuild()
                             }
+                            onCompletion?(.init(msg, .skipped))
                             return
                         }
                     }
                 }
             }
-            self?.localProcessingByPath[pathKey] = Item.LocalProcessing(label: L("正在翻译字幕"), detail: L("提取术语中…"), progress: 0.05)
+            guard !Task.isCancelled else { return }
+            self?.localProcessingByPath[pathKey] = Item.LocalProcessing(label: L("正在翻译字幕"), detail: L("准备中…"), progress: 0.05)
             self?.rebuild()
-            let result = await SubtitlePolisher.process(videoURL: videoURL, config: config, mode: mode, chineseEnglish: useChineseEnglish, progress: onTranslateProgress)
-                ?? L("未找到外挂或内嵌字幕，可在设置中配置本地语音识别")
-            guard let self else { return }
+            let result = await SubtitlePolisher.process(videoURL: videoURL, config: config, mode: mode,
+                                                          chineseEnglish: useChineseEnglish,
+                                                          translateChineseSource: singleVideoSubtitleRequest && mode == .translate,
+                                                          preservePreviousTranslation: preservePreviousTranslation,
+                                                          progress: onTranslateProgress)
+                ?? SubtitlePolisher.ProcessingResult(L("未找到外挂或内嵌字幕，可在设置中配置本地语音识别"), .warning)
+            guard !Task.isCancelled, let self else { return }
             self.localProcessingByPath.removeValue(forKey: pathKey)
-            self.notice = result
             if let index = self.videoJobs.firstIndex(where: { $0.filePath == pathKey && $0.state == .done }) {
                 var job = self.videoJobs[index]
                 job.subtitleProcessing = nil
                 job.stage = nil
                 job.progress = 1.0
-                job.subtitleNotice = result
-                self.updateVideo(job)
+                job.subtitleNotice = result.message
+                job.subtitleResultStatus = result.status
+                if let output = result.outputURL { job.subtitleOutputPath = output.path }
+                self.updateVideo(job, announcesSubtitleResult: false)
             } else {
                 self.rebuild()
             }
+            self.showSubtitleResult(result.message, status: result.status, playsTranslationSound: result.playsTranslationSound)
+            onCompletion?(result)
         }
     }
 
     func restoreSubtitles(for videoURL: URL) {
-        notice = SubtitlePolisher.restoreOriginal(for: videoURL) ? L("已恢复原字幕") : L("未找到原字幕备份")
+        if SubtitlePolisher.restoreOriginal(for: videoURL) {
+            showNotice(L("已恢复原字幕"), kind: .success)
+        } else {
+            showNotice(L("未找到原字幕备份"), kind: .warning)
+        }
     }
 
     private var burningSubtitlePaths = Set<String>()
     private var localProcessingByPath: [String: Item.LocalProcessing] = [:]
+    private var manualSubtitleTasks: [String: Task<Void, Never>] = [:]
 
     func burnHardSubtitles(for videoURL: URL) {
         let key = videoURL.path
         guard burningSubtitlePaths.insert(key).inserted else { return }
         guard Thumbnails.ffmpeg != nil else {
             burningSubtitlePaths.remove(key)
-            notice = L("未找到视频处理组件，无法导出带字幕视频")
+            showNotice(L("未找到视频处理组件，无法导出带字幕视频"), kind: .warning)
             return
         }
         // 原地留在「已完成」原视频卡片上显示导出进度，不跳去「正在下载」，也不新建重复卡片。
         localProcessingByPath[key] = Item.LocalProcessing(label: L("正在导出带字幕视频"), detail: nil, progress: 0.05)
         rebuild()
         noticeAction = nil
-        notice = nil
+        showNotice(L("正在导出带字幕视频"), kind: .progress)
 
         let onProgress: @Sendable (Double) -> Void = { [weak self] pct in
             Task { @MainActor in
@@ -352,11 +524,11 @@ final class DownloadStore: ObservableObject {
                 self.noticeAction = NoticeAction(title: L("在访达中显示"), forText: msg, run: {
                     NSWorkspace.shared.activateFileViewerSelecting([output])
                 })
-                self.notice = msg
+                self.showNotice(msg, kind: .success)
                 self.notifyExportDone(file: output)
             } else {
                 self.noticeAction = nil
-                self.notice = L("导出带字幕视频失败，请确认视频同目录存在字幕文件")
+                self.showNotice(L("导出带字幕视频失败，请确认视频同目录存在字幕文件"), kind: .warning)
             }
         }
     }
@@ -373,9 +545,89 @@ final class DownloadStore: ObservableObject {
     private var weChatParsingShares = Set<String>()
     private let host = EngineHost()
     private let videoRunner = VideoSiteRunner()
+    private var queuedVideos: [UUID: @MainActor () -> Void] = [:]
+    private var nativeStarts: [String: @MainActor () async -> Void] = [:]
+    private var admission = TransferAdmission()
+    private var batchChime = BatchChime()
+    private var heldSubmissions = false
+    private var inFlightSubmissions: Set<String> { admission.submitting.union(admission.awaitingPoll) }
+
+    private func enqueueVideo(_ job: VideoJob, into dir: URL, headers: [String: String], config: SubtitlePolishConfig) {
+        let selected = (job.options ?? .init()).runConfig(config)
+        queuedVideos[job.id] = { [weak self] in
+            self?.videoRunner.start(job, into: dir, headers: headers, subtitleConfig: selected) { [weak self] updated in
+                Task { @MainActor in self?.updateVideo(updated) }
+            }
+        }
+        admission.enqueue(job.id.uuidString)
+    }
+
+    private func drainTransfers() {
+        if admission.waiting.isEmpty { heldSubmissions = false; return }
+        guard !heldSubmissions else { return }
+        var occupied = videoJobs.filter { ($0.state == .running || $0.subtitleProcessing == true) && queuedVideos[$0.id] == nil }.count
+        occupied += engineItems.filter { $0.status == .running || $0.status == .waiting || $0.isResolvingState }.count
+        while let next = admission.next(limit: Prefs.maxRunning, active: occupied) {
+            if let start = nativeStarts.removeValue(forKey: next) {
+                Task {
+                    if pending.contains(where: { $0.id == next }) { await start() }
+                    admission.release(next)
+                    if pending.contains(where: { $0.id == next }) { dropPending(next) }
+                    rebuild()
+                }
+            } else {
+                admission.release(next)
+                if let uuid = UUID(uuidString: next), let start = queuedVideos.removeValue(forKey: uuid) {
+                    occupied += 1
+                    start()
+                }
+            }
+        }
+    }
+
+    private func endBatchMember(_ id: String, succeeded: Bool, translated: Bool = false) {
+        switch batchChime.finish(id, succeeded: succeeded, translated: translated) {
+        case .translation where Prefs.processingSound: Self.playProcessingSound()
+        case .translation, .download: if Prefs.doneSound { Self.playDoneSound() }
+        case .none: break
+        }
+    }
+
+    private let receiptGate = NativeReceiptGate()
+
+    private func submitNative(_ ticket: String, restoreID: String?,
+                              create: @MainActor () async throws -> String) async throws -> String? {
+        let existing = Set(engineItems.map(\.id)).union(admission.awaitingPoll)
+        let result = try await receiptGate.submit(ticket: ticket, knownIDs: existing,
+            pending: { self.pending.contains(where: { $0.id == ticket }) },
+            create: create,
+            withdraw: { id in try await self.host.client.delete(id, withFiles: false) },
+            accepted: { id, finishedEarly in
+                self.admission.release(ticket, receipt: finishedEarly ? nil : id)
+                self.batchChime.accepted(ticket, as: id)
+                self.acceptRestored(restoreID)
+                if finishedEarly {
+                    if self.batchChime.contains(id) { self.endBatchMember(id, succeeded: true) }
+                    else if Prefs.doneSound { Self.playDoneSound() }
+                }
+            },
+            releaseUnmatched: { if Prefs.doneSound { Self.playDoneSound() } })
+        switch result {
+        case .accepted(let id): return id
+        case .duplicate:
+            if pending.contains(where: { $0.id == ticket }) { notice = L("任务已存在，未重复添加。") }
+        case .cancelled: await poll()
+        case .withdrawalFailed:
+            notice = L("任务已提交，未能撤回。请检查下载列表。")
+            await poll()
+        }
+        return nil
+    }
+
     private var weChatTasks: [UUID: Task<Void, Never>] = [:]
     private let sleepGuard = SleepGuard()
     private var videoJobs: [VideoJob] = []
+    private var mcpSubtitleJobs: [UUID: MCPSubtitleJob] = [:]
     private let archives = ArchiveDownloads()
     private var readingFeishuDocuments: Set<URL> = []
     private let baiduDownloads = BaiduDownloads()
@@ -389,29 +641,43 @@ final class DownloadStore: ObservableObject {
         var title: String? = nil; var verifyExisting: Bool? = nil; var replacingThunderID: String? = nil
     }
     private var pendingRecords: [String: PendingRecord] = [:]
-    private var pendingFile: URL { EngineConfig.supportDir.appendingPathComponent("pending.json") }
+    private var pendingRecordFile = VideoRecordFile(url: EngineConfig.supportDir.appendingPathComponent("pending.json"))
+    private var deferredPendingRecords = [PendingRecord]()
+    private var replayingPending = false
 
-    private func savePending() {
-        if let data = try? JSONEncoder().encode(Array(pendingRecords.values)) { try? PrivateFile.write(data, to: pendingFile) }
+    @discardableResult private func savePending() -> Bool {
+        if replayingPending { return true } // The on-disk list stays intact during a synchronous replay.
+        guard (try? pendingRecordFile.save(deferredPendingRecords + Array(pendingRecords.values))) == true else {
+            notice = L("待解析任务记录无法保存，已保留原记录。")
+            return false
+        }
+        return true
     }
 
     private func dropPending(_ id: String) {
+        admission.cancel(id)
+        nativeStarts[id] = nil
+        endBatchMember(id, succeeded: false)
         pending.removeAll { $0.id == id }
-        pendingRecords[id] = nil
-        savePending()
+        if pendingRecords.removeValue(forKey: id) != nil { savePending() }
     }
 
     /// 启动时把上次没解析完的接着解析
     private func restorePending() {
-        guard let data = try? Data(contentsOf: pendingFile),
-              let list = try? JSONDecoder().decode([PendingRecord].self, from: data), !list.isEmpty else { return }
-        try? FileManager.default.removeItem(at: pendingFile)
+        guard !deferredPendingRecords.isEmpty, pendingRecordFile.canWrite else { return }
+        let list = deferredPendingRecords
+        deferredPendingRecords = []
+        replayingPending = true
         for r in list {
+            let count = pendingRecords.count
             let carry = r.carryDownloaded.map { (downloaded: $0, total: r.carryTotal ?? $0) }
             start(link: r.link, headers: r.headers, name: r.name, dir: URL(fileURLWithPath: r.dir), selectFiles: r.selectFiles,
                   carry: carry, title: r.title, originLink: r.originLink, verifyExisting: r.verifyExisting ?? false,
                   replacingThunderID: r.replacingThunderID)
+            if pendingRecords.count == count { deferredPendingRecords.append(r) }
         }
+        replayingPending = false
+        savePending()
     }
     private var engineItems: [Item] = []
     private var lastStatus: [String: Item.Status] = [:]
@@ -452,7 +718,8 @@ final class DownloadStore: ObservableObject {
         }
     }
     struct CloudLocalFile: Codable, Equatable { var path: String; var size: Int64 }
-    @Published private var cloudJobs: [CloudJob] = DownloadStore.loadCloud()
+    @Published private var cloudJobs: [CloudJob] = []
+    private var cloudRecordFile = VideoRecordFile(url: EngineConfig.supportDir.appendingPathComponent("cloud.json"), iso8601: true)
     var cloudCleanupCount: Int { cloudJobs.filter { $0.cleanupReady == true }.count }
     private var protectedEngineIDs: Set<String> {
         Set(thunderJobs.compactMap(\.sourceEngineID) + cloudJobs.compactMap(\.engineID)
@@ -460,17 +727,12 @@ final class DownloadStore: ObservableObject {
             + cloudJobs.filter { $0.preparingPulls == true }.flatMap { $0.pulling ?? [] })
     }
     private var cloudPolling = false
-    private static var cloudFile: URL { EngineConfig.supportDir.appendingPathComponent("cloud.json") }
-    private static func loadCloud() -> [CloudJob] {
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        return (try? Data(contentsOf: cloudFile)).flatMap { try? dec.decode([CloudJob].self, from: $0) } ?? []
-    }
     @discardableResult private func saveCloud() -> Bool {
-        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
-        do {
-            try PrivateFile.write(enc.encode(cloudJobs), to: Self.cloudFile)
-            return true
-        } catch { return false }
+        guard (try? cloudRecordFile.save(cloudJobs)) == true else {
+            notice = L("云盘任务记录无法保存，原文件已保留。")
+            return false
+        }
+        return true
     }
 
     static func createCloudPulls(_ files: [PikPak.RemoteFile], create: (PikPak.RemoteFile) async throws -> String,
@@ -523,35 +785,122 @@ final class DownloadStore: ObservableObject {
     struct RemovedRecord: Codable, Identifiable, Equatable {
         var id: String; var title: String; var origin: String; var link: String
         var path: String?; var size: Int64; var removedAt: Date; var filesTrashed: Bool
+        var identity: FileIdentity? = nil
+        var moveResult: MoveResult? = nil
+
+        enum MoveResult: String, Codable { case notRequested, pending, confirmed, failed }
+
+        var hasDownloadLink: Bool { !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        var revealURL: URL? {
+            guard moveResult != .confirmed, moveResult != .pending, !filesTrashed,
+                  let path, let identity, identity == FileIdentity.at(URL(fileURLWithPath: path)) else { return nil }
+            return URL(fileURLWithPath: path)
+        }
+
+        var stateLabel: String {
+            if moveResult == .confirmed { return L("文件已移到废纸篓") }
+            if moveResult == .pending { return L("正在移到废纸篓…") }
+            if moveResult == .failed { return L("未确认移到废纸篓") }
+            if moveResult == nil { return L("旧记录，文件位置未核实") }
+            return revealURL == nil ? L("未在原位置找到文件") : L("文件还在原位置")
+        }
     }
-    @Published private(set) var removedRecords: [RemovedRecord] = DownloadStore.loadRemoved()
-    private static var removedFile: URL { EngineConfig.supportDir.appendingPathComponent("removed.json") }
-    private static func loadRemoved() -> [RemovedRecord] {
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        return (try? Data(contentsOf: removedFile)).flatMap { try? dec.decode([RemovedRecord].self, from: $0) } ?? []
+
+    struct FileIdentity: Codable, Equatable, Sendable {
+        let device: UInt64
+        let inode: UInt64
+        let createdAtMillis: Int64?
+
+        static func at(_ url: URL) -> Self? {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let type = attrs[.type] as? FileAttributeType, type == .typeRegular || type == .typeDirectory,
+                  let dev = attrs[.systemNumber] as? NSNumber,
+                  let inode = attrs[.systemFileNumber] as? NSNumber else { return nil }
+            return .init(device: dev.uint64Value, inode: inode.uint64Value, createdAtMillis: (attrs[.creationDate] as? Date).map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) })
+        }
     }
-    private func saveRemoved() {
-        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
-        if let d = try? enc.encode(removedRecords) { try? PrivateFile.write(d, to: Self.removedFile) }
+    @Published private(set) var removedRecords: [RemovedRecord] = []
+    private var committedRemoved: [RemovedRecord] = []
+    private var removedRecordFile = VideoRecordFile(url: EngineConfig.supportDir.appendingPathComponent("removed.json"), iso8601: true)
+
+    private func loadTaskRecords() {
+        do { cloudJobs = try cloudRecordFile.load(CloudJob.self) }
+        catch { notice = L("云盘任务记录无法读取，已保护原文件。") }
+        do { deferredPendingRecords = try pendingRecordFile.load(PendingRecord.self) }
+        catch { notice = L("待解析记录无法读取，已保护原文件。") }
+        do {
+            removedRecords = try removedRecordFile.load(RemovedRecord.self).map { record in
+                var record = record
+                if record.moveResult == .pending { record.moveResult = .failed }
+                return record
+            }
+            committedRemoved = removedRecords
+        } catch { notice = L("回收站记录无法读取，已保护原文件。") }
     }
-    private func recordRemoval(_ item: Item, filesTrashed: Bool) {
-        let link = item.link.isEmpty ? (videoJobs.first { "\($0.id.uuidString)" == item.id }?.url ?? "") : item.link
-        removedRecords.insert(RemovedRecord(id: UUID().uuidString, title: item.title, origin: item.origin, link: link,
-                                            path: (item.location ?? item.file)?.path, size: item.total, removedAt: Date(),
-                                            filesTrashed: filesTrashed), at: 0)
-        if removedRecords.count > 500 { removedRecords.removeLast(removedRecords.count - 500) }
+
+    @discardableResult private func saveRemoved() -> Bool {
+        guard (try? removedRecordFile.save(removedRecords)) == true else {
+            removedRecords = committedRemoved
+            notice = L("回收站记录无法保存，已保留上一份记录。")
+            return false
+        }
+        committedRemoved = removedRecords
+        return true
+    }
+
+    private func acceptRestored(_ id: String?) {
+        guard let id, let index = removedRecords.firstIndex(where: { $0.id == id }) else { return }
+        removedRecords.remove(at: index)
         saveRemoved()
     }
+    func linkForRemovedItem(_ item: Item) -> String {
+        item.link.isEmpty ? (videoJobs.first { $0.id.uuidString == item.id }?.url ?? "") : item.link
+    }
+
+    private func recordRemoval(_ item: Item, path: URL?, identity: FileIdentity?, moveResult: RemovedRecord.MoveResult) -> String? {
+        let link = linkForRemovedItem(item)
+        let key = UUID().uuidString
+        removedRecords.insert(RemovedRecord(id: key, title: item.title, origin: item.origin, link: link,
+                                            path: path?.path, size: item.total, removedAt: Date(),
+                                            filesTrashed: false, identity: identity, moveResult: moveResult), at: 0)
+
+        return saveRemoved() ? key : nil
+    }
+
+    private func updateMoveResult(_ outcome: RemovedRecord.MoveResult, for key: String) {
+        guard let i = removedRecords.firstIndex(where: { $0.id == key }) else { return }
+        removedRecords[i].moveResult = outcome
+        removedRecords[i].filesTrashed = outcome == .confirmed
+        saveRemoved()
+        if outcome == .failed { notice = L("任务已移除，但未能将文件移到废纸篓") }
+    }
+
     func redownload(_ r: RemovedRecord) {
-        guard !r.link.isEmpty else { notice = L("这条记录没有保存链接，无法重新下载"); return }
+        guard r.hasDownloadLink else { notice = L("这条记录没有保存链接，无法重新下载"); return }
         if LinkKind.isWeChatChannelShare(r.link) || LinkKind.baiduShareURL(r.link) != nil
             || LinkKind.quarkShareURL(r.link) != nil || LinkKind.alipanShareURL(r.link) != nil {
             request([r.link]); return
         }
-        removedRecords.removeAll { $0.id == r.id }; saveRemoved()
-        request([r.link])
+        request([r.link], restoreID: r.id)
     }
+    func revealRemovedRecord(_ r: RemovedRecord) {
+        guard let url = removedRecords.first(where: { $0.id == r.id })?.revealURL else {
+            notice = L("无法确认原文件位置")
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
     func deleteRecord(_ r: RemovedRecord) { removedRecords.removeAll { $0.id == r.id }; saveRemoved() }
+    // 只删除回收站记录；不触碰原文件、macOS 废纸篓或下载任务。
+    func deleteRecords(withIDs ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        let countBefore = removedRecords.count
+        removedRecords.removeAll { ids.contains($0.id) && $0.moveResult != .pending }
+        if removedRecords.count != countBefore { saveRemoved() }
+    }
+
     func clearRecords() { removedRecords.removeAll(); saveRemoved() }
     private var rescuePrompted = Set<String>()
     private var rescueWaitingKey: String?
@@ -603,38 +952,23 @@ final class DownloadStore: ObservableObject {
         }
     }
 
-    /// 诊断信息：只有版本、设置和计数，不写任务名
-    func exportDiagnostics() {
-        var status: [String: Int] = [:]
-        for item in items {
-            let name: String = switch item.status {
-            case .running: "下载中"
-            case .paused: "已暂停"
-            case .waiting: "排队"
-            case .resolving: "解析中"
-            case .failed: L("失败")
-            case .done: L("已完成")
-            }
-            status[name, default: 0] += 1
-        }
-        let disk = (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? 0
-        let seen = (UserDefaults.standard.dictionary(forKey: BrowserExtension.seenKey) as? [String: Date] ?? [:]).keys.sorted().joined(separator: "、")
-        let log = (try? String(contentsOf: EngineConfig.supportDir.appendingPathComponent("engine.log"), encoding: .utf8)) ?? ""
-        let report = """
-        \(AppInfo.diagnostics)
-        芯片：\(UpdateChecker.isAppleSilicon ? "Apple 芯片" : "Intel")
-        系统盘可用：\(Int64(disk).bytesText)
-        内核状态：\(engineState)
-        任务：\(status.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: "，"))
-        迅雷：已安装 \(ThunderBridge.installed)，运行中 \(ThunderBridge.isRunning)，任务 \(thunderJobs.filter { !$0.done }.count) 条未完成
-        PikPak：已关联 \(PikPak.loggedInUser != nil)，登录失效 \(PikPak.sessionInvalid)，云盘任务 \(cloudJobs.count) 条
-        自动转交：云盘 \(Prefs.autoCloud)，迅雷 \(Prefs.autoThunder)；已换路救回 \(UserDefaults.standard.integer(forKey: Self.rescuedKey)) 条
-        浏览器扩展连接记录：\(seen.isEmpty ? "无" : seen)
+    private var recentFailures = Diagnostics.Recent()
 
-        ---- 内核日志（最后 300 行，已去掉路径、链接和令牌）----
-        \(Diagnostics.sanitize(Diagnostics.lastLines(log, count: 300), secrets: [engineToken]))
-        """
-        Diagnostics.save(report: report)
+    func hasRecentFailure(at now: Date) -> Bool {
+        !recentFailures.snapshot(items, now: now).isEmpty
+    }
+
+    func exportDiagnostics(for item: Item? = nil) {
+        let selectedID = item?.id
+        Diagnostics.save(selected: selectedID != nil) {
+            self.recentFailures.snapshot(self.items, selectedID: selectedID)
+        }
+    }
+
+    func feedbackVideoLink(for item: Item) -> YouTubeVideoLink? {
+        guard case .video(let id) = item.source, case .failed = item.status,
+              let video = videoJobs.first(where: { $0.id == id }) else { return nil }
+        return YouTubeVideoLink(video.url)
     }
 
     /// 下不动时的出路：迅雷排前面（本机直连、不花代理流量），云盘写明会消耗代理流量。
@@ -845,7 +1179,7 @@ final class DownloadStore: ObservableObject {
     }
     private var seenClipboard = Set<String>()
     private var pollTask: Task<Void, Never>?
-    private let videosFile = EngineConfig.supportDir.appendingPathComponent("videos.json")
+    private var videoRecordFile = VideoRecordFile(url: EngineConfig.supportDir.appendingPathComponent("videos.json"))
 
     nonisolated static let panHosts: [(String, String)] = [("baidupcs.com", "百度网盘"), ("baidu.com", "百度网盘"), ("quark.cn", "夸克网盘"),
         ("aliyundrive", "阿里云盘"), ("alipan", "阿里云盘"), ("123pan", "123 云盘"), ("123684", "123 云盘"), ("189.cn", "天翼云盘"),
@@ -899,7 +1233,8 @@ final class DownloadStore: ObservableObject {
         Task {
             guard let tasks = try? await host.client.tasks() else { return }
             for t in tasks where pausedForEject.contains(t.id) && !protectedEngineIDs.contains(t.id) && Self.volumeAvailable(t.meta.opts?.path) {
-                try? await host.client.resume(t.id); pausedForEject.remove(t.id)
+                do { try await host.client.resume(t.id); pausedForEject.remove(t.id) }
+                catch { notice = L("磁盘已接入，部分任务未能继续。请在列表中重试。") }
             }
         }
     }
@@ -931,7 +1266,29 @@ final class DownloadStore: ObservableObject {
 
     let updates = UpdateChecker()
 
-    init() {
+    /// Only an accepted, persisted engine job can be resumed using its original ID and options.
+    private var nonResumableTasks: Bool {
+        if videoRunner.processingSubtitles || !manualSubtitleTasks.isEmpty || !localProcessingByPath.isEmpty ||
+            !embeddedChineseExports.isEmpty || !pending.isEmpty || !waitingForEngine.isEmpty ||
+            !readingFeishuDocuments.isEmpty || !weChatParsingShares.isEmpty || !weChatTasks.isEmpty ||
+            !queuedVideos.isEmpty || !inFlightSubmissions.isEmpty ||
+            videoJobs.contains(where: { $0.state == .running || $0.subtitleProcessing == true }) { return true }
+        if !removingIDs.isEmpty || WhisperModelDownloader.shared.activeModelID != nil { return true }
+        let protected = protectedEngineIDs
+        return items.contains { item in
+            switch item.status {
+            case .failed, .paused, .done: return false
+            case .running, .waiting, .resolving:
+                if case .engine(let id) = item.source { return protected.contains(id) || item.isResolvingState }
+                return true
+            }
+        }
+    }
+
+    init(startServices: Bool = true) {
+        updates.hasBlockingWork = { [weak self] in self?.nonResumableTasks ?? true }
+        guard startServices else { return }
+        loadTaskRecords()
         loadVideos()
         archives.onChange = { [weak self] in self?.rebuild() }
         archives.onNotice = { [weak self] text in self?.notice = text }
@@ -943,39 +1300,59 @@ final class DownloadStore: ObservableObject {
         NotificationCenter.default.addObserver(forName: PikPak.loginChanged, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.finishRescueAfterLogin() }
         }
-        NotificationCenter.default.addObserver(forName: Diagnostics.exportRequested, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.exportDiagnostics() }
-        }
+
         watcher = ClipboardWatcher(store: self)
         gateway = Gateway(store: self); gateway?.start()
         Task.detached { await YtDlp.ensureFresh() }
-        Task.detached(priority: .utility) { _ = await MediaRuntime.ensureFFmpeg() }
+        Task.detached(priority: .utility) { _ = MediaRuntime.ffmpegPath }
         BrowserExtension.install()
-        updates.checkIfDue()
+        updates.startAutomaticChecks()
         checkExtensionReloadPrompt()
         NotificationCenter.default.addObserver(forName: BrowserExtension.statusChanged, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.checkExtensionReloadPrompt() }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.checkClipboard() }
+            Task { @MainActor in
+                self?.checkClipboard()
+                self?.checkExtensionReloadPrompt()
+                self?.showPendingSecondaryBrowserReload()
+            }
         }
     }
 
     private func checkExtensionReloadPrompt() {
         guard notice == nil, let browser = BrowserExtension.needsReloadBrowser else { return }
-        let text: String
-        if browser == "Chrome" {
-            text = L("浏览器扩展已随软件更新，去 Chrome 扩展页点闪电卡片右下角的刷新图标 ↻ 即可生效")
-        } else {
-            text = L("浏览器扩展已随软件更新，去 Edge 扩展页点闪电卡片上的「重新加载」即可生效")
-        }
-        noticeAction = NoticeAction(title: L("去浏览器刷新"), forText: text, run: { [weak self] in
-            BrowserExtension.dismissReloadPrompt()
-            BrowserExtension.openExtensionsPage(for: browser)
+        let prompt = BrowserExtension.reloadNotice(for: browser)
+        noticeAction = NoticeAction(title: prompt.action, forText: prompt.text, run: { [weak self] in
             self?.notice = nil
             self?.noticeAction = nil
-        }, keepVisible: true)
-        notice = text
+            // 提示出现后，用户可能在系统设置里换了默认浏览器。
+            guard let currentDefault = BrowserExtension.needsReloadBrowser else { return }
+            BrowserExtension.dismissReloadPrompt(for: currentDefault)
+            BrowserExtension.openExtensionsPage(for: currentDefault)
+        }, keepVisible: true, help: prompt.help)
+        notice = prompt.text
+    }
+
+    private var pendingSecondaryBrowserReload: String?
+
+    /// 只记录真正交来任务的备用浏览器。不抢前台；切回闪电时再显示。
+    func suggestSecondaryBrowserReload(for browser: String) {
+        guard BrowserExtension.secondaryReloadVersion(for: browser) != nil else { return }
+        pendingSecondaryBrowserReload = browser
+        showPendingSecondaryBrowserReload()
+    }
+
+    private func showPendingSecondaryBrowserReload() {
+        guard NSApp.isActive, notice == nil, let browser = pendingSecondaryBrowserReload else { return }
+        pendingSecondaryBrowserReload = nil
+        guard let version = BrowserExtension.secondaryReloadVersion(for: browser) else { return }
+        let message = String(format: L("%@ 的闪电扩展有更新。"), browser)
+        noticeAction = NoticeAction(title: L("扩展设置"), forText: message, run: {
+            SettingsNavigation.shared.open(.browser)
+        }, help: BrowserExtension.reloadNotice(for: browser).help)
+        showNotice(message, kind: .info)
+        BrowserExtension.markSecondaryReloadNotice(for: browser, version: version)
     }
 
     // MARK: 启动与轮询
@@ -995,6 +1372,7 @@ final class DownloadStore: ObservableObject {
 
     /// 偏好设置改了同时下载数等，重新写进内核
     func reapplyEngineSettings() {
+        rebuild()
         guard engineState == .running else { return }
         Task { await host.client.applySettings(defaultDir: Folders.downloads.path) }
     }
@@ -1004,14 +1382,17 @@ final class DownloadStore: ObservableObject {
 
     /// 退出时暂停所有任务（内核不关），记下正在下的，下次打开接着下
     func shutdown() {
-        let running = engineItems.filter { $0.isActive && $0.status != .paused && !protectedEngineIDs.contains($0.id) }.compactMap { i -> String? in
+        let running = engineItems.filter { ($0.status == .running || $0.status == .waiting) && !protectedEngineIDs.contains($0.id) }.compactMap { i -> String? in
             if case .engine(let id) = i.source { return id }; return nil
         }
-        UserDefaults.standard.set(running, forKey: "resumeOnLaunch")
+        let paused = Set(engineItems.filter { $0.status == .paused }.map(\.id))
+        let pendingResume = Set(UserDefaults.standard.stringArray(forKey: "resumeOnLaunch") ?? [])
+        UserDefaults.standard.set(Array(pendingResume.subtracting(paused).union(running).union(pausedForEject)), forKey: "resumeOnLaunch")
         var floor: [String: Int64] = [:]
         // 取较大的：还在校验时退出，内核报的是校验进度，比真实已下的少
         for i in engineItems where i.isActive { floor[i.id] = max(i.downloaded, checkFloor[i.id] ?? 0) }
         UserDefaults.standard.set(floor, forKey: "progressAtQuit")
+        manualSubtitleTasks.values.forEach { $0.cancel() }
         videoRunner.cancelAll()
         baiduDownloads.shutdown()
         weChatTasks.values.forEach { $0.cancel() }
@@ -1023,30 +1404,49 @@ final class DownloadStore: ObservableObject {
         engineState = .starting
         engineSettled = false
         await LocalProxy.check()
-        // App 带了新内核而旧内核还在跑：暂停→记下在下的→停旧的→换新的（start 里装）→续上
+        // 先记续传、再暂停回读；任何一步未确认都不得停止旧内核或在下一次探活失败时偷换。
+        var allowReplacement = true
         if host.bundledEngineIsNewer, await host.client.isAlive() {
-            let tasks = (try? await host.client.tasks()) ?? []
-            let running = tasks.filter { ($0.status == "running" || $0.status == "ready" || $0.status == "wait") && !protectedEngineIDs.contains($0.id) }.map(\.id)
-            try? await host.client.pauseAll()
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            host.kill()
-            Self.promotePartFiles(tasks)
-            var resume = UserDefaults.standard.stringArray(forKey: "resumeOnLaunch") ?? []
-            resume.append(contentsOf: running.filter { !resume.contains($0) })
-            UserDefaults.standard.set(resume, forKey: "resumeOnLaunch")
+            do {
+                let prefs = UserDefaults.standard
+                let recorded = Set(prefs.stringArray(forKey: "resumeOnLaunch") ?? [])
+                let known = Set(engineItems.filter(\.isActive).map(\.id)).union(recorded)
+                let tasks = try await EngineHandoff.prepare(known: known, protected: protectedEngineIDs,
+                    snapshot: { try await self.host.client.handoffSnapshot() },
+                    remember: { active in
+                        let ids = recorded.union(active)
+                        prefs.set(ids.sorted(), forKey: "resumeOnLaunch")
+                        return prefs.synchronize() && Set(prefs.stringArray(forKey: "resumeOnLaunch") ?? []) == ids
+                    },
+                    pause: {
+                        try await self.host.client.pauseAll()
+                        try await Task.sleep(for: .seconds(1))
+                    })
+                host.kill()
+                guard host.confirmedStopped else { throw EngineHandoff.Failure.notPaused }
+                Self.promotePartFiles(tasks)
+            } catch {
+                allowReplacement = false
+                notice = L("暂时无法确认原任务状态，已推迟更换下载内核。")
+            }
         }
-        switch await host.start() {
+        switch await host.start(allowReplacement: allowReplacement) {
         case .running:
             engineState = .running
             await host.client.applySettings(defaultDir: Folders.downloads.path)
             // 存在没插着的硬盘上的不续，等插上（diskMounted 通知）再续
             let ids = UserDefaults.standard.stringArray(forKey: "resumeOnLaunch") ?? []
-            if let tasks = try? await host.client.tasks() {
+            if let tasks = try? await host.client.handoffSnapshot() {
+                var retry = EngineHandoff.unconfirmed(Set(ids), in: tasks)
                 for t in tasks where ids.contains(t.id) && !protectedEngineIDs.contains(t.id) {
-                    if Self.volumeAvailable(t.meta.opts?.path) { try? await host.client.resume(t.id) } else { pausedForEject.insert(t.id) }
+                    if !Self.volumeAvailable(t.meta.opts?.path) { pausedForEject.insert(t.id); continue }
+                    guard t.status == "pause" else { continue }
+                    do { try await host.client.resume(t.id) }
+                    catch { retry.insert(t.id) }
                 }
-            }
-            UserDefaults.standard.removeObject(forKey: "resumeOnLaunch")
+                UserDefaults.standard.set(Array(retry), forKey: "resumeOnLaunch")
+                if !retry.isEmpty { notice = L("部分下载未能继续，请在任务列表中点继续。") }
+            } else if !ids.isEmpty { notice = L("暂时无法核对原任务，已保留续传记录。") }
             restorePending()
             for job in cloudJobs where job.taskID.isEmpty && job.pulling == nil {
                 cloudFailed(job.id, L("云盘提交中断"))
@@ -1063,6 +1463,7 @@ final class DownloadStore: ObservableObject {
     }
 
     private func poll() async {
+        let beforePoll = admission.awaitingPoll
         var firstLoad = false
         if engineState == .running, let tasks = try? await host.client.tasks() {
             firstLoad = !engineSeeded
@@ -1081,6 +1482,8 @@ final class DownloadStore: ObservableObject {
             }
             // 已经不在内核里的任务，别再留着链接
             let alive = Set(tasks.map(\.id))
+            admission.observed(alive.union(beforePoll))
+            for orphan in beforePoll.subtracting(alive) { endBatchMember(orphan, succeeded: false) }
             if relocated.contains(where: { !alive.contains($0.key) }) {
                 relocated = relocated.filter { alive.contains($0.key) }; saveRelocated()
             }
@@ -1192,7 +1595,10 @@ final class DownloadStore: ObservableObject {
     private var thunderCheckedAt: [String: Date] = [:]
 
     private func rebuild() {
-        let videos = videoJobs.map(Self.item(from:))
+        drainTransfers()
+        let facebookTitles = VideoSmartNamer.facebookVerifiedTitles(videoJobs)
+        let waiting = Set(admission.waiting)
+        let videos = videoJobs.map { Self.item(from: $0, facebookTitles: facebookTitles) }
         let pulling = Set(cloudJobs.flatMap { $0.pulling ?? [] })
         let beingReclaimed = Set(pendingRecords.values.compactMap(\.replacingThunderID))
         var all = pending + engineItems.filter { e in
@@ -1213,6 +1619,10 @@ final class DownloadStore: ObservableObject {
         if let held = thunderHeldAt, Date().timeIntervalSince(held) > 15, thunderJobs.contains(where: { !$0.done && $0.speed > 0 }) { thunderHeldAt = nil }
         let thunderRunning = ThunderBridge.isRunning
         for k in all.indices {
+            if waiting.contains(all[k].id) {
+                all[k].status = heldSubmissions ? .paused : .waiting
+                all[k].videoStage = nil
+            }
             if let path = all[k].file?.path, let proc = localProcessingByPath[path] {
                 all[k].localProcessing = proc
             }
@@ -1267,6 +1677,18 @@ final class DownloadStore: ObservableObject {
         }
         // 从未完成变成完成；小文件一个轮询周期就下完，第一次出现就是完成的也算（启动时已有的老任务除外）
         for i in all where i.status == .done && (lastStatus[i.id].map { $0 != .done } ?? engineSeeded) { didFinish(i) }
+        for item in all where batchChime.contains(item.id) {
+            switch item.status {
+            case .done:
+                if case .video(let id) = item.source, let job = videoJobs.first(where: { $0.id == id }) {
+                    if job.subtitleProcessing != true { endBatchMember(item.id, succeeded: true, translated: job.subtitleDidTranslate == true) }
+                } else { endBatchMember(item.id, succeeded: true) }
+            case .failed:
+                if case .engine = item.source, (autoRetries[item.id]?.count ?? 0) < 3 { continue }
+                endBatchMember(item.id, succeeded: false)
+            default: break
+            }
+        }
         for i in all { lastStatus[i.id] = i.status }
         for i in all where i.category == .movie && (i.origin == "磁力" || i.origin == "种子文件" || i.origin == "迅雷") {
             thumbs.requestPoster(id: i.id, title: i.title)
@@ -1281,7 +1703,12 @@ final class DownloadStore: ObservableObject {
         for i in all where i.category == .video && !i.isActive && (i.thumbRemote == nil || thumbs.remoteFailed.contains(i.id)) {
             if let f = i.file, FileSelection.videoExt.contains(f.pathExtension.lowercased()) { thumbs.requestFrame(id: i.id, video: f, progress: 1) }
         }
-        if all != items { items = all }
+        if all != items {
+            recentFailures.update(previous: items, current: all)
+            items = all
+        } else {
+            recentFailures.expire()
+        }
     }
 
     /// 内核任务失败（断网、服务器临时出错）自动重试，间隔 30 秒、最多 3 次；还不行就留给用户手动重试
@@ -1365,16 +1792,28 @@ final class DownloadStore: ObservableObject {
         togglePause(item)
     }
 
-    /// 键盘：↑↓ 选择，空格 / 回车 暂停继续（下完的打开），Delete 移除（先确认）
+    @Published var keyboardScrollTarget: String?
+
+    func focusFirstVisibleTaskIfNeeded() {
+        let list = visibleItems
+        if let selectedID, list.contains(where: { $0.id == selectedID }) { return }
+        selectedID = list.first?.id
+        keyboardScrollTarget = selectedID
+    }
+
+    /// 键盘：↑↓ 按显示顺序选择并定位，空格 / 回车暂停继续（下完的打开）。
     func handleKey(_ key: KeyEquivalent) -> Bool {
         let list = visibleItems
         guard !list.isEmpty else { return false }
         let i = list.firstIndex { $0.id == selectedID }
         switch key {
-        case .downArrow: selectedID = list[min((i ?? -1) + 1, list.count - 1)].id
-        case .upArrow: selectedID = list[max((i ?? list.count) - 1, 0)].id
+        case .upArrow, .downArrow:
+            let next = MainTaskKey.adjacent(in: list.map(\.id), selected: selectedID, forward: key == .downArrow)
+            if next != selectedID {
+                selectedID = next
+                keyboardScrollTarget = next
+            }
         case .space, .return: if let i { primaryAction(list[i]) } else { return false }
-        case .delete, .deleteForward: if let i { removalTarget = list[i] } else { return false }
         default: return false
         }
         return true
@@ -1484,7 +1923,8 @@ final class DownloadStore: ObservableObject {
     func startWithoutAsking(_ links: [String]) {
         let downloads = handleFeishuDocuments(in: handleCloudPanShares(in: handleBaiduShares(in: handleWeChatShares(in: links))))
         if deferUntilEngineReady(downloads, then: { [weak self] in self?.startWithoutAsking(downloads) }) { return }
-        downloads.forEach { start(link: $0, showWindow: false) }
+        let batch = downloads.count > 1 ? UUID() : nil
+        downloads.forEach { start(link: $0, showWindow: false, batch: batch) }
     }
 
     private func handleBaiduShares(in links: [String]) -> [String] {
@@ -1697,11 +2137,18 @@ final class DownloadStore: ObservableObject {
         return rest
     }
 
-    func request(_ links: [String], headers: [String: String] = [:], name: String? = nil, forceVideo: Bool = false, knownSize: Int64? = nil) {
-        let otherLinks = handleFeishuDocuments(in: handleXunleiShares(in: handleCloudPanShares(in: handleBaiduShares(in: handleWeChatShares(in: links)))))
+    func request(_ links: [String], headers: [String: String] = [:], name: String? = nil, forceVideo: Bool = false, knownSize: Int64? = nil, restoreID: String? = nil) {
+        if links.count == 1, let link = links.first, LinkKind.isFacebookFeed(link) {
+            notice = L("请打开这条 Facebook 视频的详情页，或复制该视频的分享链接")
+            return
+        }
+        let downloads = links.filter { LinkKind.douyinBrowserURL($0) == nil }
+        let douyinLinks = links.filter { LinkKind.douyinBrowserURL($0) != nil }
+        if !douyinLinks.isEmpty { showDouyinBrowserNotice(douyinLinks) }
+        let otherLinks = handleFeishuDocuments(in: handleXunleiShares(in: handleCloudPanShares(in: handleBaiduShares(in: handleWeChatShares(in: downloads)))))
         guard !otherLinks.isEmpty else { return }
         if deferUntilEngineReady(otherLinks, forceVideo: forceVideo, then: { [weak self] in
-            self?.request(otherLinks, headers: headers, name: name, forceVideo: forceVideo, knownSize: knownSize)
+            self?.request(otherLinks, headers: headers, name: name, forceVideo: forceVideo, knownSize: knownSize, restoreID: restoreID)
         }) { return }
         // 百度网盘单文件直链续传：若已有同名（且大小匹配）的未完成百度直链任务且已下部分分段，后台自动换链继续下，保留已下载分段
         if otherLinks.count == 1, let baiduLink = otherLinks.first,
@@ -1714,7 +2161,7 @@ final class DownloadStore: ObservableObject {
             seenClipboard.insert(l)
             if let existing = items.first(where: { $0.linkKey == Self.linkKey(l) }) {
                 // 之前失败的同一个链接再交过来：当作重试，不挡
-                if case .failed = existing.status { retry(existing); notice = String(localized: "重新下载「\(existing.title)」"); continue }
+                if case .failed = existing.status { retry(existing); continue }
                 // 已完成但原文件已被删或移走：自动清掉旧失效记录，放行重新下载
                 if !existing.isActive && existing.fileGone {
                     remove(existing, moveFiles: false)
@@ -1736,9 +2183,10 @@ final class DownloadStore: ObservableObject {
             notice = String(localized: "\(dupes.count) 个链接已在列表里，已跳过")
         }
         if NewTaskPanels.ask {
-            NewTaskPanels.shared.present(links: fresh, headers: headers, name: name, store: self, forceVideo: forceVideo, knownSize: fresh.count == 1 ? knownSize : nil)
+            NewTaskPanels.shared.present(links: fresh, headers: headers, name: name, store: self, forceVideo: forceVideo, knownSize: fresh.count == 1 ? knownSize : nil, restoreID: restoreID)
         } else {
-            fresh.forEach { start(link: $0, headers: headers, name: fresh.count == 1 ? name : nil, forceVideo: forceVideo) }
+            let batch = fresh.count > 1 ? UUID() : nil
+            fresh.forEach { start(link: $0, headers: headers, name: fresh.count == 1 ? name : nil, forceVideo: forceVideo, restoreID: restoreID, batch: batch) }
         }
     }
 
@@ -1793,8 +2241,13 @@ final class DownloadStore: ObservableObject {
     /// carry 用于从迅雷收回：任务解析、校验期间先把迅雷已经下好的量显示出来，别让用户以为从头再来；
     /// title 同样用于收回——本地种子文件名是 `.magent_<hash>.torrent`，不能拿它当标题；
     /// originLink 也用于收回：建任务用本地种子，但原始磁力要留着给右键菜单用
-    func start(link: String, headers: [String: String] = [:], name: String? = nil, dir chosen: URL? = nil, forceVideo: Bool = false, selectFiles chosenFiles: [Int]? = nil, carry: (downloaded: Int64, total: Int64)? = nil, title givenTitle: String? = nil, originLink: String? = nil, verifyExisting: Bool = false, replacingThunderID: String? = nil, showWindow: Bool = true, videoOptions: VideoOptions? = nil, subtitleConfig: SubtitlePolishConfig = .current, forceNew: Bool = false) {
+    func start(link: String, headers: [String: String] = [:], name: String? = nil, dir chosen: URL? = nil, forceVideo: Bool = false, selectFiles chosenFiles: [Int]? = nil, carry: (downloaded: Int64, total: Int64)? = nil, title givenTitle: String? = nil, originLink: String? = nil, verifyExisting: Bool = false, replacingThunderID: String? = nil, showWindow: Bool = true, videoOptions: VideoOptions? = nil, subtitleConfig: SubtitlePolishConfig = .current, forceNew: Bool = false, mcpVideoID: UUID? = nil, restoreID: String? = nil, batch: UUID? = nil) {
+        if LinkKind.douyinBrowserURL(link) != nil { showDouyinBrowserNotice([link]); return }
         if LinkKind.isWeChatChannelShare(link) { requestWeChatDownload(link); return }
+        if LinkKind.isFacebookFeed(link) {
+            notice = L("请打开这条 Facebook 视频的详情页，或复制该视频的分享链接")
+            return
+        }
         if let share = LinkKind.quarkShareURL(link) ?? LinkKind.alipanShareURL(link) {
             startCloudPanShare(url: share, passcode: LinkKind.sharePasscode(in: share)); return
         }
@@ -1819,6 +2272,7 @@ final class DownloadStore: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         if kind == .videoSite {
+            guard permitsTrackedVideoDownload() else { return }
             let isLive = LinkKind.isLiveStreamURL(link)
             if isLive {
                 let alert = NSAlert()
@@ -1829,17 +2283,24 @@ final class DownloadStore: ObservableObject {
                 NSApp.activate(ignoringOtherApps: true)
                 guard alert.runModal() == .alertSecondButtonReturn else { return }
             }
-            var job = VideoJob(url: link, title: link, site: VideoSiteRunner.siteName(link), options: videoOptions ?? VideoOptions.current, outputDirectory: dir.path)
+            let site = VideoSiteRunner.siteName(link)
+            let title = site == "Facebook" && LinkKind.facebookVideoID(link) != nil
+                ? VideoSmartNamer.facebookTitle(raw: name ?? "", url: link) : link
+            var job = VideoJob(url: link, title: title, site: site, options: videoOptions ?? VideoOptions.current, outputDirectory: dir.path)
             if isLive { job.isLive = true }
-            videoJobs.append(job); saveVideos(); rebuild()
+            if let mcpVideoID { job.id = mcpVideoID }
+            videoJobs.append(job)
+            guard saveVideos() else { videoJobs.removeAll { $0.id == job.id }; return }
+            acceptRestored(restoreID)
+            batchChime.register(job.id.uuidString, group: batch)
+            enqueueVideo(job, into: dir, headers: headers, config: subtitleConfig)
+            rebuild()
             selectedID = job.id.uuidString
             notice = isLive
                 ? String(localized: "已开始录制：\(L(VideoSiteRunner.siteName(link))) 直播")
                 : String(localized: "已添加：\(L(VideoSiteRunner.siteName(link))) 视频")
             if showWindow { presentActiveWindow() }
-            videoRunner.start(job, into: dir, headers: headers, subtitleConfig: subtitleConfig) { [weak self] updated in
-                Task { @MainActor in self?.updateVideo(updated) }
-            }
+
             return
         }
 
@@ -1848,8 +2309,9 @@ final class DownloadStore: ObservableObject {
         if kind == .magnet || kind == .torrentFile {
             // 先解析文件列表，只勾主视频和字幕；磁力要先从网络拿到种子信息
             let shown = givenTitle ?? Self.displayName(link)
-            var placeholder = Item(id: "pending-" + UUID().uuidString, source: .pending, title: PrettyTitle.clean(shown), rawTitle: shown,
-                                   origin: kind == .magnet ? "磁力" : "种子文件", category: .movie, status: .resolving(Date()),
+            let pendingCategory: Category = MediaLibraryCategory.screenWork(shown) ? .movie : .other
+            var placeholder = Item(id: "pending-" + UUID().uuidString, source: .pending, title: pendingCategory == .movie ? PrettyTitle.clean(shown) : shown, rawTitle: shown,
+                                   origin: kind == .magnet ? "磁力" : "种子文件", category: pendingCategory, status: .resolving(Date()),
                                    downloaded: carry?.downloaded ?? 0, total: max(carry?.total ?? 0, carry?.downloaded ?? 0),
                                    speed: 0, file: nil, createdAt: Date(), thumbRemote: nil, linkKey: key)
             placeholder.link = originLink ?? (localTorrent ? "" : link)
@@ -1857,12 +2319,20 @@ final class DownloadStore: ObservableObject {
             pendingRecords[placeholder.id] = PendingRecord(link: link, headers: headers, name: name, dir: dir.path, selectFiles: chosenFiles, originLink: originLink,
                                                           carryDownloaded: carry?.downloaded, carryTotal: carry?.total, title: givenTitle,
                                                           verifyExisting: verifyExisting, replacingThunderID: replacingThunderID)
-            savePending()
+            guard savePending() else {
+                pending.removeAll { $0.id == placeholder.id }
+                pendingRecords[placeholder.id] = nil
+                rebuild()
+                return
+            }
             selectedID = placeholder.id
             notice = String(localized: "已添加：\(placeholder.title)")
             if showWindow { presentActiveWindow() }
-            Task {
-                // 网页上的种子链接：内核会把它当普通文件下载，先取回种子再按本地种子交给内核
+            let ticket = placeholder.id
+            batchChime.register(ticket, group: batch)
+            admission.enqueue(ticket)
+            nativeStarts[ticket] = { [weak self] in
+                guard let self else { return }
                 var url = url
                 if kind == .torrentFile, !localTorrent {
                     guard let data = await Self.fetchTorrent(link) else {
@@ -1878,7 +2348,9 @@ final class DownloadStore: ObservableObject {
                 }
                 guard pending.contains(where: { $0.id == placeholder.id }) else { return }  // 解析期间被移除了
                 do {
-                    let id = try await host.client.create(url: url, directory: dir.path, selectFiles: select, verifyExisting: verifyExisting)
+                    guard let id = try await submitNative(ticket, restoreID: restoreID, create: {
+                        try await self.host.client.create(url: url, directory: dir.path, selectFiles: select, verifyExisting: verifyExisting)
+                    }) else { return }
                     remember(id, originLink: originLink, carry: carry)
                     if let replacingThunderID, let previous = thunderJobs.first(where: { $0.id == replacingThunderID }) {
                         // 新任务读到之前先藏着，整个收回过程列表里始终只有一行，不闪（11-05 用户：多出两行又消失）
@@ -1899,10 +2371,20 @@ final class DownloadStore: ObservableObject {
                 dropPending(placeholder.id)
                 await poll()
             }
+            rebuild()
         } else {
             let shownName = name ?? Self.displayName(link)
+            let ticket = "submission-" + UUID().uuidString
+            var row = Item(id: ticket, source: .pending, title: shownName, rawTitle: shownName,
+                           origin: URL(string: link)?.host ?? L("下载"), category: .other, status: .waiting,
+                           downloaded: 0, total: 0, speed: 0, file: nil, createdAt: Date(), thumbRemote: nil, linkKey: key)
+            row.link = link
+            pending.append(row)
+            batchChime.register(ticket, group: batch)
+            admission.enqueue(ticket)
             if showWindow { presentActiveWindow() }
-            Task {
+            nativeStarts[ticket] = { [weak self] in
+                guard let self else { return }
                 do {
                     var targetURL = url
                     var targetHeaders = headers
@@ -1913,7 +2395,11 @@ final class DownloadStore: ObservableObject {
                             targetHeaders = GitHubMirror.mirrorHeaders(headers)
                         }
                     }
-                    let id = try await host.client.create(url: targetURL, directory: dir.path, headers: targetHeaders, name: name)
+                    guard pending.contains(where: { $0.id == ticket }) else { return }
+                    guard let id = try await submitNative(ticket, restoreID: restoreID, create: {
+                        try await self.host.client.create(url: targetURL, directory: dir.path, headers: targetHeaders, name: name)
+                    }) else { return }
+                    dropPending(ticket)
                     if GitHubMirror.isSupported(url) {
                         mirrorTried[id, default: []].insert(targetURL)
                         if !headers.isEmpty { mirrorOriginalHeaders[id] = headers }
@@ -1923,6 +2409,7 @@ final class DownloadStore: ObservableObject {
                 } catch { notice = String(localized: "添加失败：\(error.localizedDescription)") }
                 await poll()
             }
+            rebuild()
         }
     }
 
@@ -1988,6 +2475,8 @@ final class DownloadStore: ObservableObject {
     func toggleAll() {
         Task {
             if allPaused {
+                heldSubmissions = false
+                rebuild()
                 for item in items where item.status == .paused {
                     if case .archive(let id) = item.source { archives.resume(id) }
                 }
@@ -1999,6 +2488,7 @@ final class DownloadStore: ObservableObject {
                     notice = await ThunderBridge.setAllTasks(paused: false) ? L("已全部继续，迅雷里之前暂停的任务也会一起开始") : L("闪电的任务已继续；迅雷没能自动开始，请到迅雷点「全部开始」")
                 }
             } else {
+                heldSubmissions = !admission.waiting.isEmpty
                 for item in items where item.status == .running {
                     if case .archive(let id) = item.source { archives.pause(id) }
                 }
@@ -2033,39 +2523,107 @@ final class DownloadStore: ObservableObject {
         }
     }
 
-    /// 移除任务；moveFiles 为真时把文件移到废纸篓（不直接删除）
+    /// Only the task's own file/folder is considered; shared download roots are never recycled.
+    static func removalTarget(for item: Item) -> URL? {
+        if item.fileGone { return nil }
+        if case .pending = item.source { return nil }
+        if case .cloud = item.source { return nil }
+        let fallback: URL?
+        if case .thunder = item.source, item.location?.lastPathComponent == item.rawTitle {
+            fallback = item.location
+        } else { fallback = nil }
+        guard let file = item.file ?? fallback else { return nil }
+        let root = file.standardizedFileURL.resolvingSymlinksInPath()
+        let protected = [Folders.videos, Folders.downloads, FileManager.default.homeDirectoryForCurrentUser]
+        if protected.contains(where: { $0.standardizedFileURL.resolvingSymlinksInPath().path == root.path })
+            || root.pathComponents.count < 3 { return nil }
+        if case .video = item.source { return videoTrashTarget(for: file) }
+        if let location = item.location {
+            let directory = location.standardizedFileURL.resolvingSymlinksInPath()
+            let trusted = !protected.contains(where: { $0.standardizedFileURL.resolvingSymlinksInPath().path == directory.path })
+                && directory.pathComponents.count >= 3
+            // Confirm the specific project folder contains the known file. Never trust a generic
+            // destination directory retained by an older task.
+            let knownDirectory: Bool
+            if case .engine = item.source { knownDirectory = true }
+            else { knownDirectory = directory.lastPathComponent == item.rawTitle }
+            if trusted && (directory.path == root.path || (root.path.hasPrefix(directory.path + "/") && knownDirectory)) {
+                return location
+            }
+        }
+        return file
+    }
+
+    /// Remove the task first, then only mark the file recycled after macOS confirms the exact move.
+    private var removingIDs = Set<String>()
     func remove(_ item: Item, moveFiles: Bool) {
-        let file = item.location ?? item.file
-        if case .pending = item.source {} else { recordRemoval(item, filesTrashed: moveFiles) }
+        if case .pending = item.source { dropPending(item.id); rebuild(); return }
+        guard !removingIDs.contains(item.id) else { return }
+        let target = Self.removalTarget(for: item)
+        let originalIdentity = target.flatMap(FileIdentity.at)
+        let linkSnapshot = videoJobs.first { $0.id.uuidString == item.id }?.url
+        var recordItem = item
+        if recordItem.link.isEmpty, let linkSnapshot { recordItem.link = linkSnapshot }
+        // Persist the reversible record before deleting anything, and retract it if the source refuses.
+        guard let key = recordRemoval(recordItem, path: target, identity: originalIdentity,
+                                      moveResult: moveFiles ? .pending : .notRequested) else { return }
+        removingIDs.insert(item.id)
+        func rollbackRemoval() {
+            removingIDs.remove(item.id)
+            removedRecords.removeAll { $0.id == key }
+            if saveRemoved() { notice = L("没有移除这条任务，文件未更改") }
+        }
+        func finishRemoval() {
+            removingIDs.remove(item.id)
+            endBatchMember(item.id, succeeded: false)
+            if let file = item.file { manualSubtitleTasks[file.path]?.cancel() }
+            if removedRecords.count > 500, removingIDs.isEmpty {
+                removedRecords.removeLast(removedRecords.count - 500)
+                saveRemoved()
+            }
+            guard moveFiles else { return }
+            guard let target, let originalIdentity, originalIdentity == FileIdentity.at(target) else {
+                updateMoveResult(.failed, for: key); return
+            }
+            NSWorkspace.shared.recycle([target]) { [weak self] moved, error in
+                let confirmed = error == nil && moved.count == 1 && FileIdentity.at(target) != originalIdentity
+                Task { @MainActor [weak self] in self?.updateMoveResult(confirmed ? .confirmed : .failed, for: key) }
+            }
+        }
         switch item.source {
         case .engine(let id):
             Task {
-                try? await host.client.delete(id, withFiles: false)
-                if moveFiles, let f = file { Self.trash(f) }
-                await poll()
+                do {
+                    try await host.client.delete(id, withFiles: false)
+                    finishRemoval()
+                    await poll()
+                } catch { rollbackRemoval() }
             }
         case .archive(let id):
-            archives.remove(id)
-            if moveFiles, let f = file { Self.trash(f) }
+            archives.remove(id); finishRemoval()
         case .baidu(let id):
-            baiduDownloads.remove(id)
-            if moveFiles, let f = file { Self.trash(f) }
+            baiduDownloads.remove(id); finishRemoval()
         case .video(let id):
+            let old = videoJobs
+            videoJobs.removeAll { $0.id == id }
+            guard saveVideos() else { videoJobs = old; rollbackRemoval(); return }
+            queuedVideos[id] = nil
+            admission.cancel(id.uuidString)
             videoRunner.cancel(id)
             weChatTasks.removeValue(forKey: id)?.cancel()
-            videoJobs.removeAll { $0.id == id }; saveVideos()
-            if moveFiles, let f = file { Self.trash(Self.videoTrashTarget(for: f)) }
-            rebuild()
+            finishRemoval(); rebuild()
         case .pending:
-            dropPending(item.id); rebuild()
+            return
         case .thunder(let id):
-            // 迅雷那边的任务请在迅雷里管；这里只是不再显示，选了就把文件移到废纸篓
-            if moveFiles, let f = file { Self.trash(f) }
-            forgetThunder(id)
+            forgetThunder(id); finishRemoval()
         case .cloud(let id):
             // 不再等云端；原来暂停着的 BT 任务一并移除
-            if let e = cloudJobs.first(where: { $0.id == id })?.engineID { Task { try? await host.client.delete(e, withFiles: false); await poll() } }
-            cloudJobs.removeAll { $0.id == id }; saveCloud(); rebuild()
+            let old = cloudJobs
+            let engineID = old.first(where: { $0.id == id })?.engineID
+            cloudJobs.removeAll { $0.id == id }
+            guard saveCloud() else { cloudJobs = old; rollbackRemoval(); return }
+            if let e = engineID { Task { try? await host.client.delete(e, withFiles: false); await poll() } }
+            finishRemoval(); rebuild()
         }
     }
 
@@ -2090,12 +2648,21 @@ final class DownloadStore: ObservableObject {
         }
     }
 
+    /// 菜单打开后任务仍可能完成、移除或转交。改交下载前必须核对最新状态，而不是沿用菜单里的快照。
+    static func currentUnfinishedRouteItem(_ snapshot: Item, in items: [Item]) -> Item? {
+        guard snapshot.isActive else { return nil }
+        return items.first { $0.id == snapshot.id && $0.source == snapshot.source && $0.isActive }
+    }
+
     /// 云盘离线：BT 任务先暂停（云盘失败了还能接着 BT），交给 PikPak；云端下好后按直链拉回同一个位置
-    func sendToCloud(_ item: Item, automatic: Bool = false, consented: Bool = false) {
+    func sendToCloud(_ snapshot: Item, automatic: Bool = false, consented: Bool = false) {
+        guard let candidate = Self.currentUnfinishedRouteItem(snapshot, in: items) else { return }
         guard PikPak.loggedInUser != nil else { notice = L("先在设置里登录 PikPak，才能用云盘离线"); return }
-        guard !item.link.isEmpty, !cloudJobs.contains(where: { $0.link == item.link && $0.cleanupReady != true }) else { return }
+        guard !candidate.link.isEmpty, !cloudJobs.contains(where: { $0.link == candidate.link && $0.cleanupReady != true }) else { return }
         // 取回这段走代理、吃的是用户的流量：自动转已由 queueCloudConsent 问过，手动点也先说明一次
-        guard consented || confirmCloudTraffic(item) else { return }
+        guard consented || confirmCloudTraffic(candidate) else { return }
+        // 确认框打开期间也可能下载完成。
+        guard let item = Self.currentUnfinishedRouteItem(candidate, in: items) else { return }
         cloudTried.insert(item.linkKey)
         let base = item.location ?? item.file
         let dir = (item.location != nil && item.location != item.file ? item.location?.deletingLastPathComponent() : item.file?.deletingLastPathComponent())?.path
@@ -2792,9 +3359,15 @@ final class DownloadStore: ObservableObject {
     /// 迅雷的暂停按钮我们点不到，所以先确认它确实没在写：还在写就只提醒一句，不收——
     /// 建个暂停的任务等用户去停，用户看到的是「暂停 + 进度 0」，像从头重下（11-01 用户反馈）
     func reclaimFromThunder(_ item: Item) {
-        guard case .thunder(let id) = item.source, let job = thunderJobs.first(where: { $0.id == id }) else { return }
+        guard Self.currentUnfinishedRouteItem(item, in: items) != nil,
+              case .thunder(let id) = item.source,
+              let job = thunderJobs.first(where: { $0.id == id && !$0.done }) else { return }
         notice = L("正在确认迅雷已经停下…")
         Task {
+            guard Self.currentUnfinishedRouteItem(item, in: items) != nil else {
+                notice = nil
+                return
+            }
             // 先尽量把迅雷的任务文件夹找到，否则判不了它停没停
             var probe = job
             if probe.folder == nil, let found = ThunderBridge.locateNow(probe) {
@@ -2813,7 +3386,11 @@ final class DownloadStore: ObservableObject {
                 // 在写：只能等用户去暂停；找不到文件夹：默认再等等，用户坚持才往下走
                 if state == .writing || answer != .alertFirstButtonReturn { return }
             }
-            guard var job = thunderJobs.first(where: { $0.id == id }) else { return }
+            guard Self.currentUnfinishedRouteItem(item, in: items) != nil,
+                  var job = thunderJobs.first(where: { $0.id == id && !$0.done }) else {
+                notice = nil
+                return
+            }
             let torrent = job.folder.flatMap { folder -> String? in
                 let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
                 guard let hash = job.hash else { return nil }
@@ -2876,7 +3453,9 @@ final class DownloadStore: ObservableObject {
     }
 
     func restoreOriginalFromThunder(_ item: Item) {
-        guard case .thunder(let id) = item.source, let job = thunderJobs.first(where: { $0.id == id }) else { return }
+        guard Self.currentUnfinishedRouteItem(item, in: items) != nil,
+              case .thunder(let id) = item.source,
+              let job = thunderJobs.first(where: { $0.id == id && !$0.done }) else { return }
         // 这条是搬回迅雷位置的：原任务的文件在保存目录，要先搬回去
         if let hash = job.hash, let folder = job.folder, thunderFolders[hash] == folder,
            let home = ThunderBridge.homeFolder(of: URL(fileURLWithPath: folder)) {
@@ -2983,6 +3562,23 @@ final class DownloadStore: ObservableObject {
 
     func markSeen(_ links: [String]) { links.forEach { seenClipboard.insert($0) } }
 
+    static var douyinBrowserHelp: String {
+        L("在浏览器打开抖音视频，网页提示时登录，再点扩展里的「下载这个视频」。")
+    }
+
+    private func showDouyinBrowserNotice(_ links: [String]) {
+        let message = Self.douyinBrowserHelp
+        noticeAction = NoticeAction(title: L("在浏览器打开"), forText: message, run: {
+            Self.openDouyinLinks(links)
+        }, keepVisible: true)
+        notice = message
+    }
+
+    /// 单条直接打开；多条交给浏览器批次选择，仍不创建下载任务。
+    static func openDouyinLinks(_ links: [String]) {
+        DouyinBrowserBatchPanel.shared.present(links)
+    }
+
     /// 剪贴板浮窗点「下载」
     func addFromPopup(_ links: [String]) {
         request(links)
@@ -3011,7 +3607,12 @@ final class DownloadStore: ObservableObject {
         CloudPanManager.shared.markTaskFinished(linkKey: item.linkKey)
         if case .thunder = item.source { notice = String(localized: "「\(item.title)」迅雷已下完。\(countRescue())") }
         if let f = item.location ?? item.file { Self.markQuarantine(f, source: item.link) }
-        if Prefs.doneSound { Self.playDoneSound() }
+        if Prefs.doneSound, !batchChime.contains(item.id) {
+            let hold: Bool
+            if case .engine = item.source { hold = receiptGate.holdChime(for: item.id) }
+            else { hold = false }
+            if !hold { Self.playDoneSound() }
+        }
         guard Prefs.notify else { return }
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
@@ -3029,8 +3630,7 @@ final class DownloadStore: ObservableObject {
     }
 
     private func notifyExportDone(file: URL) {
-        Self.playDoneSound()
-        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        guard Prefs.notify, Bundle.main.bundleURL.pathExtension == "app" else { return }
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             guard settings.authorizationStatus == .authorized else { return }
@@ -3044,13 +3644,31 @@ final class DownloadStore: ObservableObject {
         }
     }
 
-    /// 下载完成提示音「叮—咚」（Resources/done.wav）；同一秒内多个任务完成只响一次
+    /// 下载完成提示音；同一秒内多个任务完成只响一次。
     private static var lastSound = Date.distantPast
     private static let doneSound = Bundle.main.url(forResource: "done", withExtension: "wav").flatMap { NSSound(contentsOf: $0, byReference: true) }
-    static func playDoneSound() {
+    private static func playDoneSound() {
         guard Date().timeIntervalSince(lastSound) > 1, let s = doneSound else { return }
         lastSound = Date()
         s.stop(); s.play()
+    }
+
+    private static var lastProcessingSound = Date.distantPast
+    private static let processingSound = Bundle.main.url(forResource: "subtitle-done", withExtension: "wav").flatMap { NSSound(contentsOf: $0, byReference: true) }
+
+    private static func playProcessingSound() {
+        guard Prefs.processingSound, Date().timeIntervalSince(lastProcessingSound) > 1,
+              let sound = processingSound else { return }
+        let delay = max(0, (doneSound?.duration ?? 0) - Date().timeIntervalSince(lastSound))
+        lastProcessingSound = Date().addingTimeInterval(delay)
+        if delay == 0 {
+            sound.play()
+        } else {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(delay))
+                if Prefs.processingSound { sound.play() }
+            }
+        }
     }
 
     /// 跟浏览器一样给下载的文件打上「来自互联网」标记（com.apple.quarantine），下来的 App / 安装包打开时照常经过系统安全检查。
@@ -3183,7 +3801,7 @@ final class DownloadStore: ObservableObject {
     }
 
     func acceptWeChatHandoff(_ ticket: UUID, share: String, playable: String, title: String) -> Bool {
-        guard weChatHandoff.complete(ticket, share: share) else { return false }
+        guard permitsTrackedVideoDownload(), weChatHandoff.complete(ticket, share: share) else { return false }
         notice = nil
         noticeAction = nil
         startWeChat(share: share, playable: playable, title: title)
@@ -3191,16 +3809,19 @@ final class DownloadStore: ObservableObject {
     }
 
     func startWeChat(share: String, playable: String, title: String) {
-        guard let share = WeChatHandoff.canonicalShare(share) else { return }
+        guard permitsTrackedVideoDownload(), let share = WeChatHandoff.canonicalShare(share) else { return }
         if let existing = existingWeChatItem(share) {
             reveal(existing: existing); return
         }
+        let priorJobs = videoJobs
         if let index = videoJobs.firstIndex(where: { $0.state == .failed && WeChatHandoff.canonicalShare($0.url) == share }) {
             videoJobs.remove(at: index)
         }
         var job = VideoJob(url: share, title: title.isEmpty ? L("微信视频号") : title, site: "微信视频号")
         job.stage = .preparing
-        videoJobs.append(job); saveVideos(); rebuild(); selectedID = job.id.uuidString
+        videoJobs.append(job)
+        guard saveVideos() else { videoJobs = priorJobs; return }
+        rebuild(); selectedID = job.id.uuidString
         presentActiveWindow()
         let initial = job
         weChatTasks[job.id] = Task { [weak self] in
@@ -3239,19 +3860,36 @@ final class DownloadStore: ObservableObject {
         }
     }
 
-    private func updateVideo(_ job: VideoJob) {
+    private func updateVideo(_ job: VideoJob, announcesSubtitleResult: Bool = true) {
         guard let i = videoJobs.firstIndex(where: { $0.id == job.id }) else { return }
-        if job.state == .running && videoJobs[i].state != .running { return }
-        let subtitleProgress = job.subtitleProcessing == true && videoJobs[i].subtitleProcessing == true
-        if !subtitleProgress, let summary = job.subtitleNotice, summary != videoJobs[i].subtitleNotice { notice = summary }
-        videoJobs[i] = job
+        let previous = videoJobs[i]
+        if job.state == .running && previous.state != .running { return }
+        if job.subtitleProcessing == true, previous.subtitleResultStatus != nil { return }
+        let subtitleProgress = job.subtitleProcessing == true && previous.subtitleProcessing == true
+        let inBatch = batchChime.contains(job.id.uuidString)
+        videoJobs[i] = Diagnostics.Context.recording(job, after: previous)
         if job.state != .running && !subtitleProgress { saveVideos() }
         rebuild()
+        if Self.completedFacebookTransfer(previous: previous, current: job),
+           FileManager.default.fileExists(atPath: job.filePath ?? "") {
+            showNotice(L("Facebook 视频已完成 · 100%"), kind: .success, transferComplete: true)
+        }
+        guard announcesSubtitleResult, !subtitleProgress, let summary = job.subtitleNotice,
+              summary != previous.subtitleNotice || job.subtitleResultStatus != previous.subtitleResultStatus else { return }
+        if let status = job.subtitleResultStatus {
+            showSubtitleResult(summary, status: status, playsTranslationSound: !inBatch && job.subtitleDidTranslate == true)
+            if let id = mcpSubtitleJobs.first(where: { $0.value.videoID == job.id })?.key {
+                showMCPResult(mcpSubtitleStatus(id))
+            }
+        } else {
+            showNotice(summary, kind: job.subtitleProcessing == true ? .progress : nil)
+        }
     }
 
     private func loadVideos() {
-        guard let data = try? Data(contentsOf: videosFile),
-              let list = try? JSONDecoder().decode([VideoJob].self, from: data) else { return }
+        let list: [VideoJob]
+        do { list = try videoRecordFile.load(VideoJob.self) }
+        catch { showVideoRecordReadError(); return }
         // 上次没下完的进程已经不在了，标成失败让用户重试
         videoJobs = list.map { saved in
             var job = saved
@@ -3263,16 +3901,33 @@ final class DownloadStore: ObservableObject {
             if job.subtitleProcessing == true {
                 job.subtitleProcessing = nil
                 job.subtitleNotice = L("字幕处理未完成，可右键重试")
+                job.subtitleResultStatus = nil
             }
             return job
         }
+        Diagnostics.Context.prune(&videoJobs)
     }
 
-    private func saveVideos() {
-        if let data = try? JSONEncoder().encode(videoJobs) { try? PrivateFile.write(data, to: videosFile) }
+    @discardableResult private func saveVideos() -> Bool {
+        Diagnostics.Context.prune(&videoJobs)
+        guard (try? videoRecordFile.save(videoJobs)) == true else {
+            notice = L("视频任务记录无法保存，已保留原文件。")
+            return false
+        }
+        return true
+    }
+
+    private func showVideoRecordReadError() {
+        showNotice(L("无法读取视频下载记录，原记录已保留。普通下载不受影响。"), kind: .warning)
+    }
+
+    private func permitsTrackedVideoDownload() -> Bool {
+        guard videoRecordFile.canWrite else { showVideoRecordReadError(); return false }
+        return true
     }
 
     func retry(_ item: Item) {
+        if let url = LinkKind.douyinBrowserURL(item.link) { NSWorkspace.shared.open(url); return }
         if LinkKind.baiduShareURL(item.link) != nil || LinkKind.quarkShareURL(item.link) != nil || LinkKind.alipanShareURL(item.link) != nil {
             request([item.link]); return
         }
@@ -3281,19 +3936,41 @@ final class DownloadStore: ObservableObject {
         case .baidu(let id): baiduDownloads.retry(id)
         case .video(let id):
             // 原地重新开始；先删再 add 会被去重挡掉，任务直接消失
-            guard let i = videoJobs.firstIndex(where: { $0.id == id }) else { return }
-            if LinkKind.isWeChatChannelShare(videoJobs[i].url) { requestWeChatDownload(videoJobs[i].url); return }
-            if videoJobs[i].options?.subtitleMode?.isAI == true {
-                videoJobs[i].options?.subtitleMode = .original
-                notice = L("重试只下载原字幕，完成后可右键选择 AI 处理。")
+            guard let original = videoJobs.first(where: { $0.id == id }),
+                  original.state != .running, original.subtitleProcessing != true else { return }
+            if LinkKind.isWeChatChannelShare(original.url) { requestWeChatDownload(original.url); return }
+            let config = SubtitlePolishConfig.current
+            var confirmedAI = false
+            if original.options?.subtitleMode?.isAI == true {
+                let ask = NSAlert()
+                ask.messageText = L("重试时如何处理字幕？")
+                ask.informativeText = config.isConfiguredForAI
+                    ? config.menuServiceLabel + " · " + config.usageNotice
+                    : L("当前 AI 服务未配置。可以先下载，稍后再翻译。")
+                ask.addButton(withTitle: original.options?.subtitles == true ? L("仅下载原字幕") : L("仅下载媒体"))
+                if config.isConfiguredForAI { ask.addButton(withTitle: L("继续 AI 翻译") + " · " + config.menuServiceLabel) }
+                ask.addButton(withTitle: L("取消")).keyEquivalent = "\u{1b}"
+                let response = ask.runModal()
+                if response == .alertSecondButtonReturn, config.isConfiguredForAI { confirmedAI = true }
+                else if response != .alertFirstButtonReturn { return }
             }
-            videoJobs[i].state = .running; videoJobs[i].error = nil
-            videoJobs[i].downloaded = 0; videoJobs[i].total = 0; videoJobs[i].speed = 0
-            let dir = videoJobs[i].outputDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? Folders.videos
-            saveVideos(); rebuild()
-            videoRunner.start(videoJobs[i], into: dir) { [weak self] updated in
-                Task { @MainActor in self?.updateVideo(updated) }
+            // Re-find by ID after the modal run loop; never start a row that was removed in the meantime.
+            guard let i = videoJobs.firstIndex(where: { $0.id == id && $0.state != .running }) else { return }
+            var job = original
+            job.options = original.options?.forRetry(confirmedAI: confirmedAI)
+            job.state = .running; job.error = nil
+            job.downloaded = 0; job.total = 0; job.speed = 0
+            job.subtitleNotice = nil; job.subtitleResultStatus = nil; job.subtitleDidTranslate = nil
+            let dir = job.outputDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? Folders.videos
+            videoJobs[i] = job
+            guard saveVideos() else { videoJobs[i] = original; return }
+            var retryConfig = config
+            if retryConfig.usesLocalEndpoint {
+                retryConfig.allowsDeepSeekSubtitleReview = false
+                retryConfig.verifiesPublicSubtitleTerms = false
             }
+            enqueueVideo(job, into: dir, headers: [:], config: retryConfig)
+            rebuild()
         case .engine(let id):
             mirrorExhausted.remove(id)
             togglePause(item)
@@ -3345,7 +4022,7 @@ final class DownloadStore: ObservableObject {
 
     // MARK: 映射
 
-    private static func item(from t: EngineTask) -> Item {
+    static func item(from t: EngineTask) -> Item {
         let rawURL = t.meta.req.url
         let url = GitHubMirror.original(rawURL)
         let dir = URL(fileURLWithPath: t.meta.opts?.path ?? Folders.downloads.path)
@@ -3372,8 +4049,8 @@ final class DownloadStore: ObservableObject {
         let origin: String = host.hasSuffix("mypikpak.com") || host.contains("pikpak") ? "PikPak 云盘"
             : lower.hasPrefix("magnet:") ? "磁力" : lower.hasPrefix("data:") ? "种子文件"
             : lower.hasPrefix("ed2k:") ? "ed2k" : pan ?? host
-        let isVideo = main.map { FileSelection.videoExt.contains($0.pathExtension.lowercased()) } ?? false
-        let category: Category = pan != nil ? .cloud : (t.protocol == "bt" || lower.hasPrefix("ed2k:") || isVideo) ? .movie : .other
+        let category = MediaLibraryCategory.fromFile(main: main?.lastPathComponent,
+            labels: [t.name, resName.isEmpty ? nil : resName].compactMap { $0 }, hostedOnCloud: pan != nil || origin == "PikPak 云盘")
 
         let status: Item.Status = switch t.status {
         case "running": .running
@@ -3385,10 +4062,18 @@ final class DownloadStore: ObservableObject {
         let created = ISO8601DateFormatter.flexible.date(from: t.createdAt ?? "") ?? .distantPast
         let rawTitle = t.name?.isEmpty == false ? t.name! : resName.isEmpty ? displayName(url) : resName
         // 片名整理只给电影；普通文件保留原文件名（整理会把 . _ 换成空格、去掉后缀）
+        // HTTP responses can acquire an empty resource hash once the engine resolves them.
+        // Preserve the URL identity that the browser receipt was issued for.
+        let torrentHash = t.protocol == "bt" ? t.meta.res?.hash : nil
+        let identity = if !lower.hasPrefix("magnet:"), let torrentHash, !torrentHash.isEmpty {
+            "btih:" + torrentHash
+        } else {
+            url
+        }
         var it = Item(id: t.id, source: .engine(t.id), title: category == .movie ? PrettyTitle.clean(rawTitle) : rawTitle, rawTitle: rawTitle,
                     origin: origin, category: category, status: status, downloaded: min(t.progress.downloaded, max(total, t.progress.downloaded)),
                     total: total, speed: status == .running ? t.progress.speed : 0, file: main, createdAt: created, thumbRemote: nil,
-                    linkKey: linkKey(lower.hasPrefix("magnet:") || t.meta.res?.hash == nil ? url : "btih:" + (t.meta.res?.hash ?? "")),
+                    linkKey: linkKey(identity),
                     location: location)
         it.checking = t.shandianVerification == "checking"
         it.verificationFailed = t.shandianVerification == "failed"
@@ -3400,7 +4085,7 @@ final class DownloadStore: ObservableObject {
     }
 
     private static func item(from j: CloudJob) -> Item {
-        var it = Item(id: j.id, source: .cloud(j.id), title: j.title, rawTitle: j.title, origin: "PikPak 中转 · 云端下载", category: .movie,
+        var it = Item(id: j.id, source: .cloud(j.id), title: j.title, rawTitle: j.title, origin: "PikPak 中转 · 云端下载", category: .cloud,
                       status: .running, downloaded: Int64(Double(j.total) * Double(j.progress) / 100), total: j.total, speed: 0,
                       file: nil, createdAt: j.createdAt, thumbRemote: nil, linkKey: linkKey(j.link), location: nil)
         it.link = j.link
@@ -3418,10 +4103,13 @@ final class DownloadStore: ObservableObject {
         var got = diskEstimate ? j.bytes : max(j.checked ?? 0, j.written ?? 0)
         if total > 0 { got = min(got, total) }
         if j.done { got = total }
-        var it = Item(id: j.id, source: .thunder(j.id), title: j.title, rawTitle: j.title, origin: "迅雷", category: .movie,
+        let main = ThunderBridge.mainFile(j)
+        let category = MediaLibraryCategory.fromThunder(main: main?.lastPathComponent, name: j.name,
+            folder: folder?.lastPathComponent, title: j.title, done: j.done)
+        var it = Item(id: j.id, source: .thunder(j.id), title: j.title, rawTitle: j.title, origin: "迅雷", category: category,
                       status: j.done ? .done : (gone != nil ? .failed("") : .running),
                       downloaded: got, total: total,
-                      speed: j.done ? 0 : j.speed, file: ThunderBridge.mainFile(j), createdAt: j.createdAt, thumbRemote: nil,
+                      speed: j.done ? 0 : j.speed, file: main, createdAt: j.createdAt, thumbRemote: nil,
                       linkKey: linkKey(j.link), location: folder)
         it.link = j.link
         it.thunderHasOriginal = j.sourceEngineID != nil || j.sourcePending != nil
@@ -3431,32 +4119,65 @@ final class DownloadStore: ObservableObject {
         return it
     }
 
-    private static func item(from j: VideoJob) -> Item {
+    static func item(from j: VideoJob) -> Item {
+        item(from: j, facebookTitles: [:])
+    }
+
+    private static func item(from j: VideoJob, facebookTitles: [String: String]) -> Item {
         let status: Item.Status = switch j.state {
         case .running: .running
         case .done: .done
-        case .failed: .failed(j.error ?? L("下载失败"))
+        case .failed:
+            // 历史版本把多个原因合成了“换代理”，只修正显示，不推测真实原因或改写旧记录。
+            if j.site == "YouTube", let error = j.error, VideoRestriction.match(error) == .verification {
+                .failed(VideoRestriction.verification.message)
+            } else {
+                .failed(j.error ?? L("下载失败"))
+            }
         }
-        var it = Item(id: j.id.uuidString, source: .video(j.id), title: j.title != j.url ? j.title : j.state == .running ? L("正在读取视频信息") : displayName(j.url), rawTitle: j.title,
-                    origin: j.site, category: .video, status: status, downloaded: j.downloaded, total: j.total, speed: j.speed,
+        // Earlier versions could associate unrelated records with the same "Facebook.mp4".
+        // Leave those records/files alone, but do not let them suppress a verified new download.
+        let videoLinkKey: String
+        if j.state == .done, j.site == "Facebook", let id = LinkKind.facebookVideoID(j.url) {
+            let stem = j.filePath.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? ""
+            videoLinkKey = VideoSmartNamer.facebookFileMatches(stem, id: id) ? linkKey(j.url) : "facebook-unverified:" + j.id.uuidString
+        } else {
+            videoLinkKey = linkKey(j.url)
+        }
+        let displayTitle = j.site == "Facebook"
+            ? VideoSmartNamer.facebookListTitle(j, verifiedTitles: facebookTitles)
+            : j.title != j.url ? j.title : j.state == .running ? L("正在读取视频信息") : displayName(j.url)
+        var it = Item(id: j.id.uuidString, source: .video(j.id), title: displayTitle, rawTitle: j.title,
+                    origin: j.site, category: MediaLibraryCategory.screenWork(j.title) && j.options?.audioOnly != true ? .movie : .video,
+                    status: status, downloaded: j.downloaded, total: j.total, speed: j.speed,
                     file: j.filePath.map { URL(fileURLWithPath: $0) }, createdAt: j.createdAt, thumbRemote: j.thumbnailURL,
-                    linkKey: linkKey(j.url), subtitleNotice: j.subtitleNotice, videoStage: j.state == .running ? (j.stage ?? .preparing) : nil,
+                    linkKey: videoLinkKey, subtitleNotice: j.subtitleNotice.map(SubtitleExportCaution.compactDisplay), subtitleResultStatus: j.subtitleResultStatus, videoStage: j.state == .running ? (j.stage ?? .preparing) : nil,
                     isLive: j.isLive == true, progressOverride: j.progress)
+        if j.state == .failed { it.failureContext = j.failureContext }
         if j.state == .done, j.subtitleProcessing == true {
             let label = j.stage == .transcribing ? L("正在转写语音") : L("正在翻译字幕")
-            it.localProcessing = Item.LocalProcessing(label: label, detail: j.subtitleNotice, progress: max(0.05, min(0.99, j.progress ?? 0.05)))
+            it.localProcessing = Item.LocalProcessing(label: label, detail: j.subtitleNotice, progress: max(0.05, min(0.99, j.progress ?? 0.05)), isTranscribing: j.stage == .transcribing)
         }
         return it
     }
 
-    /// 磁力按 hash 去重（同一资源不同 tracker 参数算同一个）
+    nonisolated static func completedFacebookTransfer(previous: VideoJob, current: VideoJob) -> Bool {
+        previous.id == current.id && previous.state == .running && current.state == .done
+            && current.site == "Facebook" && current.filePath != nil
+    }
+
+    /// 磁力按 hash 去重，Facebook、YouTube 单条视频按编号去重。YouTube 编号区分大小写。
     static func linkKey(_ link: String) -> String {
+        if let id = LinkKind.facebookVideoID(link) { return "facebook-video:" + id }
+        if let video = YouTubeVideoLink(link) { return "youtube-video:" + video.id }
         let l = link.lowercased()
         if let r = l.range(of: "btih:") { return "btih:" + l[r.upperBound...].prefix(40) }
         return l
     }
 
     static func displayName(_ link: String) -> String {
+        if LinkKind.douyinBrowserURL(link) != nil { return L("抖音视频") }
+        if YouTubeVideoLink(link) != nil { return L("YouTube 视频") }
         // 磁力 dn 里的空格常写成 +（表单编码），URLComponents 不会转
         if let comps = URLComponents(string: link), let dn = comps.queryItems?.first(where: { $0.name == "dn" })?.value, !dn.isEmpty {
             return dn.replacingOccurrences(of: "+", with: " ")
@@ -3508,9 +4229,6 @@ final class DownloadStore: ObservableObject {
         return parent
     }
 
-    static func trash(_ url: URL) {
-        NSWorkspace.shared.recycle([url]) { _, _ in }
-    }
 }
 
 extension ISO8601DateFormatter {
@@ -3530,5 +4248,155 @@ enum EngineFilePaths {
             paths.insert(directory.appendingPathComponent(name), at: 0)
         }
         return paths
+    }
+}
+
+@MainActor
+extension DownloadStore {
+    private func mcpSubtitleReadiness(_ config: SubtitlePolishConfig) async -> MCPSubtitleReply {
+        if config.isConfiguredForAI && config.provider == .ollama {
+            let probe = await OllamaModelManager.fetchInstalledModels()
+            return MCPSubtitlePolicy.configState(config, localModels: probe.reachable ? probe.models : nil)
+        }
+        return MCPSubtitlePolicy.configState(config)
+    }
+
+    func handleMCPSubtitles(_ request: MCPSubtitleRequest, config configured: SubtitlePolishConfig = .current) async -> MCPSubtitleReply {
+        switch request.action {
+        case "setup":
+            if request.url != nil || request.file != nil || request.id != nil { return .init(status: "invalid") }
+            SettingsNavigation.shared.open(.subtitles)
+            return .init(status: "settings_opened", settings: MCPSubtitlePolicy.settings)
+        case "check":
+            return await mcpSubtitleReadiness(configured)
+        case "list":
+            let summaries = videoJobs.suffix(30).reversed().map { job in
+                MCPVideoSummary(id: job.id, title: job.title, videoStatus: job.state.rawValue,
+                                stage: job.stage?.rawValue, progress: job.progress,
+                                subtitleStatus: job.subtitleProcessing == true ? "running" : job.subtitleResultStatus?.rawValue,
+                                message: job.error ?? job.subtitleNotice)
+            }
+            return .init(status: "ok", videos: summaries)
+        case "status":
+            guard let id = request.id else { return .init(status: "invalid", message: "缺少任务编号。") }
+            return mcpSubtitleStatus(id)
+        case "translate":
+            break
+        default:
+            return .init(status: "invalid", message: "不支持的字幕操作。")
+        }
+
+        guard let id = request.id, (request.url == nil) != (request.file == nil) else {
+            return .init(status: "invalid", message: "请选择一个视频链接或本机视频文件。")
+        }
+        let input = request.url ?? request.file ?? ""
+        if let existing = mcpSubtitleJobs[id] {
+            return existing.input == input ? mcpSubtitleStatus(id)
+                : .init(status: "conflict", message: "任务编号已用于另一条请求。")
+        }
+        var config = configured
+        let readiness = await mcpSubtitleReadiness(config)
+        guard readiness.status == "configured" else { return readiness }
+        if let existing = mcpSubtitleJobs[id] {
+            return existing.input == input ? mcpSubtitleStatus(id)
+                : .init(status: "conflict", message: "任务编号已用于另一条请求。")
+        }
+        config.bilingual = true
+
+        let local: URL
+        if let raw = request.file {
+            guard let videoURL = MCPSubtitlePolicy.localVideo(raw) else {
+                return .init(status: "invalid", message: "找不到可读取的本机视频。请提供视频的完整路径。")
+            }
+            local = videoURL
+        } else if let raw = request.url, let link = MCPSubtitlePolicy.videoLink(raw) {
+            let key = Self.linkKey(link)
+            if let existing = videoJobs.last(where: { Self.linkKey($0.url) == key }), existing.state != .failed {
+                if existing.subtitleProcessing == true || (existing.state == .running && existing.options?.subtitleMode == .translate) {
+                    if let receipt = mcpSubtitleJobs.first(where: { $0.value.videoID == existing.id })?.key {
+                        return mcpSubtitleStatus(receipt)
+                    }
+                    mcpSubtitleJobs[id] = .init(input: input, videoID: existing.id)
+                    return mcpSubtitleStatus(id)
+                }
+                if existing.state == .running {
+                    return .init(status: "waiting_for_video", message: "这个视频正在下载。下载完成后可直接翻译，不会重复下载。")
+                }
+                guard let path = existing.filePath, let videoURL = MCPSubtitlePolicy.localVideo(path) else {
+                    return .init(status: "file_missing", message: "已有下载记录，但视频文件已不可用。请重新下载后再翻译。")
+                }
+                local = videoURL
+            } else {
+                if LinkKind.douyinBrowserURL(link) != nil {
+                    return .init(status: "browser_required", message: Self.douyinBrowserHelp + L(" 下载后可提供本机文件继续翻译。"))
+                }
+                var opts = VideoOptions.current
+                opts.audioOnly = false
+                opts.subtitles = true
+                opts.subtitleMode = .translate
+                opts.transcribeForBilingual = SubtitleTranscriber.configuredTools != nil
+                let sourceID = UUID()
+                start(link: link, showWindow: false, videoOptions: opts, subtitleConfig: config,
+                      forceNew: videoJobs.contains { Self.linkKey($0.url) == key && $0.state == .failed }, mcpVideoID: sourceID)
+                guard videoJobs.contains(where: { $0.id == sourceID }) else {
+                    return .init(status: "not_accepted", message: "闪电没有创建视频任务。请检查是否有其他任务正在处理该链接。")
+                }
+                mcpSubtitleJobs[id] = .init(input: input, videoID: sourceID)
+                return mcpSubtitleStatus(id)
+            }
+        } else {
+            return .init(status: "invalid", message: "请提供闪电支持的视频网站链接，或已下载视频的完整路径。")
+        }
+
+        if let existing = mcpSubtitleJobs.first(where: { $0.value.localVideo == local && $0.value.localResult == nil })?.key {
+            return mcpSubtitleStatus(existing)
+        }
+        if localProcessingByPath[local.path] != nil || videoJobs.contains(where: { $0.filePath == local.path && $0.subtitleProcessing == true }) {
+            return .init(status: "already_processing", message: "这个视频的字幕正在处理，不会重复翻译。")
+        }
+        mcpSubtitleJobs[id] = .init(input: input, localVideo: local)
+        polishSubtitles(for: local, mode: .translate, config: config) { [weak self] result in
+            guard let self else { return }
+            self.mcpSubtitleJobs[id]?.localResult = result
+            self.showMCPResult(self.mcpSubtitleStatus(id))
+        }
+        return mcpSubtitleStatus(id)
+    }
+
+    private func mcpSubtitleStatus(_ id: UUID) -> MCPSubtitleReply {
+        guard let receipt = mcpSubtitleJobs[id] else {
+            return .init(status: "not_found", message: "没找到这条任务回执。若闪电刚重启，请在 App 核对，不要直接重复提交。")
+        }
+        if let url = receipt.localVideo {
+            if let result = receipt.localResult { return MCPSubtitlePolicy.outcome(id: id, video: url.path, result: result) }
+            let progress = localProcessingByPath[url.path]
+            let stage = progress?.isTranscribing == true ? "transcribing" : "translating"
+            return .init(status: "running", id: id, stage: stage, progress: progress?.progress,
+                         videoStatus: "done", videoPath: url.path, subtitleStatus: "running", message: progress?.detail)
+        }
+        guard let job = videoJobs.first(where: { $0.id == receipt.videoID }) else {
+            return .init(status: "not_found", id: id, message: "视频任务已不在闪电列表。")
+        }
+        if job.state == .failed {
+            return .init(status: "finished", id: id, videoStatus: "failed", subtitleStatus: "not_started", message: job.error)
+        }
+        if job.state == .running || job.subtitleProcessing == true {
+            return .init(status: "running", id: id, stage: job.stage?.rawValue ?? "preparing",
+                         progress: job.progress, videoStatus: job.state == .done ? "done" : "running",
+                         videoPath: job.state == .done ? job.filePath : nil,
+                         subtitleStatus: job.subtitleProcessing == true ? "running" : "waiting",
+                         message: job.subtitleNotice)
+        }
+        guard let mediaPath = job.filePath, FileManager.default.isReadableFile(atPath: mediaPath) else {
+            return .init(status: "finished", id: id, videoStatus: "file_missing", subtitleStatus: "not_produced",
+                         message: "闪电没有找到可读取的成品视频。")
+        }
+        if let state = job.subtitleResultStatus {
+            let result = SubtitlePolisher.ProcessingResult(job.subtitleNotice ?? "", state,
+                            outputURL: job.subtitleOutputPath.map { URL(fileURLWithPath: $0) })
+            return MCPSubtitlePolicy.outcome(id: id, video: job.filePath, result: result)
+        }
+        return .init(status: "finished", id: id, videoStatus: "done", videoPath: job.filePath,
+                     subtitleStatus: "not_produced", message: job.subtitleNotice ?? "视频已下载，未生成双语字幕。")
     }
 }

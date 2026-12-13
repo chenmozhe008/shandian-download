@@ -2,11 +2,11 @@
 # build_app.sh [run|package] —— 编译、打包成 dist/闪电全能下载.app（run 时顺便打开）
 # ARCH=arm64|x86_64 指定芯片（默认本机）；本机以外的芯片只打包到 dist/<芯片>/，不会打开
 set -euo pipefail
-APP_NAME="闪电全能下载"; EXECUTABLE_NAME="Shandian"; BUNDLE_ID="io.github.chenmozhe008.shandian"; APP_VERSION="0.22.91"
+APP_NAME="闪电全能下载"; EXECUTABLE_NAME="Shandian"; BUNDLE_ID="io.github.chenmozhe008.shandian"; APP_VERSION="1.0.0"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 ARCH="${ARCH:-$(uname -m)}"
 case "$ARCH" in arm64) GOARCH=arm64 ;; x86_64) GOARCH=amd64 ;; *) echo "ARCH 只能是 arm64 或 x86_64"; exit 1 ;; esac
-ENGINE_BIN="${SHANDIAN_ENGINE_BIN:-/Volumes/Jack Feng/DevData/ShandianBuild/gopeed-shandian-$GOARCH}"
+ENGINE_BIN="${SHANDIAN_ENGINE_BIN:-${SHANDIAN_ENGINE_BUILD_DIR:-$HOME/Library/Caches/ShandianBuild}/gopeed-shandian-$GOARCH}"
 if [[ ! -x "$ENGINE_BIN" ]]; then
   echo "找不到可执行的下载内核：${ENGINE_BIN}。请先运行 script/build_engine.sh 编译内核。" >&2
   exit 1
@@ -36,8 +36,9 @@ if [[ "${SHANDIAN_RELEASE_BUILD:-0}" == "1" ]]; then
     echo "正式打包需要干净的工作区，以及指向当前提交的 v${APP_VERSION} 标签。" >&2
     exit 1
   fi
-  if grep -q '^## .*（开发版）$' "$ROOT/CHANGELOG.md" "$ROOT/CHANGELOG.en.md"; then
-    echo "CHANGELOG 还有开发版小节：发版前要把它们汇总进正式版这一节。" >&2
+  # 只检查打进 App 的两份更新记录中的版本标题，正文说明和本机记录不参与。
+  if ! awk '/^##[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+[[:space:]]/ && /(（开发版）|\(Development\))[[:space:]]*$/ { exit 1 }' "$ROOT/CHANGELOG.md" "$ROOT/CHANGELOG.en.md"; then
+    echo "更新记录无法读取或仍含开发版标题，请先汇总中英文正式记录。" >&2
     exit 1
   fi
   check_changelog CHANGELOG.md ""
@@ -50,6 +51,14 @@ elif [[ "${1:-}" == "--install-dev" ]]; then
   fi
   check_changelog CHANGELOG.md "（开发版）"
 fi
+
+CHECK="$ROOT/script/components.py"
+COMPONENT_ARGS=(--binary "$ENGINE_BIN" --arch "$GOARCH")
+if [[ "$DEV_BUILD" == 0 ]]; then
+  [[ -n "${SHANDIAN_COMPONENT_REVIEW:-}" ]] || { echo "请先完成正式发版上游核验。"; exit 1; }
+  COMPONENT_ARGS+=(--release --review "$SHANDIAN_COMPONENT_REVIEW")
+fi
+python3 "$CHECK" check "${COMPONENT_ARGS[@]}"
 
 TRIPLE="$ARCH-apple-macosx14.0"
 # 有外层沙箱（如编辑器内置终端）时 sandbox-exec 无法嵌套，可传 SWIFT_FLAGS=--disable-sandbox
@@ -69,8 +78,8 @@ if [[ ! -f "$ICNS" || "$ROOT/Resources/AppIcon-source.png" -nt "$ICNS" ]]; then
 fi
 
 # 固定官方目录版：首次打包下载并校验，安装包自带，运行时仍可后台更新。
-YTDLP_VERSION="2026.11.23"
-YTDLP_SHA256="43fc87fc581f64b48c366ce20b9cacb9c2949cc1ac4b9eca56fe25ac52dbb63b"
+YTDLP_VERSION=$(python3 "$CHECK" read yt-dlp.version)
+YTDLP_SHA256=$(python3 "$CHECK" read yt-dlp.zipSHA256)
 YTDLP_CACHE="$ROOT/tmp/yt-dlp-$YTDLP_VERSION"
 YTDLP_ZIP="$YTDLP_CACHE/yt-dlp_macos.zip"
 mkdir -p "$YTDLP_CACHE"
@@ -83,7 +92,7 @@ rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$EXECUTABLE_NAME"
 cp "$ICNS" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/CHANGELOG.md" "$ROOT/CHANGELOG.en.md" "$APP/Contents/Resources/"  # 「关于 → 更新记录」直接读它，英文界面读 .en
-cp "$ROOT/Resources/done.wav" "$APP/Contents/Resources/done.wav"  # 下载完成提示音（script/make_done_sound.py 生成）
+cp "$ROOT/Resources/done.wav" "$ROOT/Resources/subtitle-done.wav" "$APP/Contents/Resources/"  # 下载完成 / 字幕翻译完成
 cp -R "$ROOT/browser-extension" "$APP/Contents/Resources/BrowserExtension"  # 启动时拷到 Application Support（浏览器认固定路径）
 ditto -x -k "$YTDLP_ZIP" "$APP/Contents/Resources/yt-dlp_macos"
 test -x "$APP/Contents/Resources/yt-dlp_macos/yt-dlp_macos"
@@ -110,7 +119,7 @@ ASSETS_PLIST="$(mktemp -t shandian-assets).plist"
 xcrun actool "$ROOT/Resources/Assets.xcassets" --compile "$APP/Contents/Resources" --platform macosx \
   --minimum-deployment-target 14.0 --accent-color AccentColor --output-partial-info-plist "$ASSETS_PLIST" >/dev/null
 rm -f "$ASSETS_PLIST" "${ASSETS_PLIST%.plist}"
-BUILD_NUMBER="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+BUILD_NUMBER="258"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -147,8 +156,21 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   </array>
 </dict></plist>
 PLIST
+# 从已生成的 Info.plist 读取实际版本和构建号，不再维护第二处版本。
+python3 "$CHECK" bundle "${COMPONENT_ARGS[@]}" --resources "$APP/Contents/Resources"
 # 给 AI 工具用的 MCP 服务，先于 App 本身签名
 cp "$(dirname "$BIN")/ShandianMCP" "$APP/Contents/MacOS/shandian-mcp"
+# 签名前仅从成品副本去除调试映射，防止源码所在的个人目录进入转发包。编译目录保留原始符号。
+/usr/bin/strip -S "$APP/Contents/MacOS/$EXECUTABLE_NAME" "$APP/Contents/MacOS/shandian-mcp"
+# SwiftPM 可能把开发机 Xcode 的绝对工具链路径写进成品，只移除这类构建路径。
+for executable in "$APP/Contents/MacOS/$EXECUTABLE_NAME" "$APP/Contents/MacOS/shandian-mcp"; do
+  while IFS= read -r rpath; do
+    case "$rpath" in
+      /*/Contents/Developer/Toolchains/*.xctoolchain/usr/lib/swift*/macosx)
+        /usr/bin/install_name_tool -delete_rpath "$rpath" "$executable" ;;
+    esac
+  done < <(/usr/bin/otool -l "$executable" | awk '/cmd LC_RPATH$/ {getline; getline; sub(/^ *path /,""); sub(/ \(offset [0-9]+\)$/,""); print}')
+done
 codesign --force --sign "$CODESIGN_IDENTITY" --identifier "$BUNDLE_ID.mcp" --timestamp=none "$APP/Contents/MacOS/shandian-mcp"
 # 内核和 yt-dlp 原来是 ad-hoc 签名（identifier 是 a.out）：系统隐私授权把这种程序当「没身份的陌生人」，
 # 换成同一张证书签，身份跟着 App 走，读「下载」的授权才可能沿用（11-15 老弹授权框的诱因之一）

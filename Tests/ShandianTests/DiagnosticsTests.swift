@@ -4,7 +4,7 @@ import XCTest
 final class DiagnosticsTests: XCTestCase {
     func testPrivateDataIsRemoved() {
         let log = #"""
-        open /Volumes/Jack Feng/movies/私人片名.2026/a.mkv failed
+        open /Volumes/Test Volume/movies/私人片名.2026/a.mkv failed
         path=/Users/someone/Downloads/私人片名 2.mp4
         url magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=私人片名
         hash 08ada5a7a6183aae1e09d831df6748d566095a10
@@ -15,7 +15,7 @@ final class DiagnosticsTests: XCTestCase {
         tracker announce error code 500
         """#
         let out = Diagnostics.sanitize(log, secrets: ["engine-secret-token"])
-        for leaked in ["私人片名", "someone", "Jack Feng", "08ada5a7", "sign=abc", "AAAABBBB", "Bearer123", "abcdef", "engine-secret-token"] {
+        for leaked in ["私人片名", "someone", "Test Volume", "08ada5a7", "sign=abc", "AAAABBBB", "Bearer123", "abcdef", "engine-secret-token"] {
             XCTAssertFalse(out.contains(leaked), leaked + "\n" + out)
         }
         XCTAssertTrue(out.contains("cdn.example.com"))

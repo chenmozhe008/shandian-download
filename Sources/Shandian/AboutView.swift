@@ -6,7 +6,7 @@ import SwiftUI
 enum AppInfo {
     static let author = "@沉默者之二"
     static let repository = URL(string: "https://github.com/chenmozhe008/shandian-download")!
-    static let issues = URL(string: "https://github.com/chenmozhe008/shandian-download/issues")!
+    static let issues = URL(string: "https://github.com/chenmozhe008/shandian-download/issues/new?template=macos-bug.yml")!
     /// 卡片里显示的仓库地址，不用把整条 URL 塞进提示里
     static let repoLabel = "github.com/chenmozhe008/shandian-download"
 
@@ -23,9 +23,14 @@ enum AppInfo {
         return isDev ? "\(base) · \(L("开发版"))" : base
     }
 
-    /// 附在反馈邮件里，便于复现
-    static var diagnostics: String {
-        "闪电全能下载 \(version)（\(build)）\(isDev ? " 开发版" : "")，macOS \(ProcessInfo.processInfo.operatingSystemVersionString)"
+    /// 使用当前安装包的版本与构建号；不带主机名、用户名或系统内部构建号。
+    static func diagnostics(in bundle: Bundle = .main) -> String {
+        let info = bundle.infoDictionary ?? [:]
+        let version = info["CFBundleShortVersionString"] as? String ?? L("开发版")
+        let build = (info["CFBundleVersion"] as? String).map { "（\($0)）" } ?? ""
+        let tag = info["SDDevBuild"] as? String == "1" ? " " + L("开发版") : ""
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return "闪电全能下载 \(version)\(build)\(tag) · macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
     }
 
     /// 打开「关于」并停在指定页
@@ -50,6 +55,7 @@ final class AboutState: ObservableObject {
 }
 
 struct AboutView: View {
+    let store: DownloadStore
     @ObservedObject private var state = AboutState.shared
 
     var body: some View {
@@ -63,7 +69,7 @@ struct AboutView: View {
                 switch state.tab {
                 case .intro: IntroPage()
                 case .changelog: ChangelogPage()
-                case .feedback: FeedbackPage()
+                case .feedback: FeedbackPage(store: store)
                 }
             }
         }
@@ -81,7 +87,7 @@ private struct Header: View {
                 .shadow(color: .black.opacity(0.18), radius: 10, y: 5)
             VStack(alignment: .leading, spacing: 5) {
                 Text("闪电全能下载").font(.system(size: 26, weight: .bold))
-                Text("磁力、种子、网盘与视频网站，一个窗口下载").font(.system(size: 14, weight: .medium))
+                Text("快速、全能、免费无广告的开源下载工具，支持 macOS 与 Windows。").font(.system(size: 13.5, weight: .medium))
                 HStack(spacing: 12) {
                     Text(AppInfo.versionLabel + String(localized: "　作者 \(AppInfo.author)"))
                         .font(.system(size: 12)).opacity(0.75).monospacedDigit()
@@ -197,7 +203,7 @@ private struct IntroPage: View {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 10) {
                 SectionTitle(L("软件介绍"))
-                Text("快速、全能、免费无广告的开源下载工具，支持 macOS 与 Windows。无论是 B 站、抖音、小红书、微信视频号、新片场、YouTube、X、Instagram、Facebook 等常见视频，还是百度网盘、阿里云盘、夸克网盘、电影磁力链接，甚至网页音效与飞书文档里的视频，都能直接抓取或一键打包下载。常见资源想下就能下，而且速度很快。")
+                Text("无论是 B 站、抖音、小红书、微信视频号、新片场、YouTube、X、Instagram、Facebook 等常见视频，还是百度网盘、阿里云盘、夸克网盘、电影磁力链接，甚至网页音效与飞书文档里的视频，都能直接抓取或一键打包下载。常见资源想下就能下，而且速度很快。")
                     .font(.system(size: 13.5)).foregroundStyle(Theme.text).lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
                 OpenSourceCard().padding(.top, 4)
@@ -262,6 +268,77 @@ private struct Bullet: View {
     }
 }
 
+/// Only a real 1.0.0 history row can have a story. The story is never an update or a release note.
+private struct LaunchStoryCard: View {
+    @State private var expanded = false
+    private var paragraphs: [String] {
+        AppLanguage.isEnglish ? [
+            "I used to switch between several tools just to download one video. Even after I finally downloaded some videos from abroad, I still couldn’t understand them. I had to find subtitles and translate them. To download a movie, I even had to buy an app. I thought, now that we have AI, why not make a simple, free tool that handles all of this in one place? That’s how Shandian started.",
+            "At first I wrote it just for myself. Then my friends started installing it too. Some used it to find reference material, others to download tutorials. People would often just send me a link and ask me to download it for them. I kept tweaking the app in my spare time after work. It felt good to see a little tool I’d made for my own convenience start helping other people too. Now it’s finally the 1.0 I had in mind.",
+            "Shandian can now handle most downloads from popular video sites (including WeChat Channels), cloud drives and magnet links (a common way to share movies) in one click. Once you’ve downloaded a video in English, you can create bilingual subtitles. Even if the video has no captions, Shandian can transcribe the audio first. I spent three days fine-tuning the subtitles alone.",
+            "With local MCP support, you can now hand downloads off to an AI agent. Ask your assistant to find a video, for example, and it can pass the link straight to Shandian to download the video and create bilingual subtitles. No more switching back and forth between apps.",
+            "A lot of people think AI makes coding easy. What I learned from building Shandian is that AI changes the tools, but it doesn’t do the painstaking work of getting a product right. I had no coding experience. In the early days, I spent many evenings working through features bit by bit, making changes and testing them over and over. AI helped me get past that first hurdle and turn a small frustration into an app I could actually use. Having started from scratch, I’m happy just to have made it this far.",
+            "Shandian will stay free, ad-free and open source. If a link won’t download or you run into any other problem, please let me know. Every bit of feedback makes the app better. Sharing the code is my way of giving back to the open-source community.",
+            "This is version 1.0 for macOS. My college roommate, @cgeek-dev, independently maintains the Windows version. He put a lot of work into rebuilding it almost from scratch with Tauri. Working on Shandian has brought us back in close touch, talking things through and working together again.",
+            "I’m grateful for AI and for the incredible times we live in!"
+        ] : [
+            "以前为了下一段视频，经常得在好几个工具之间来回切。碰到国外的一些视频，好不容易下好了还是听不懂，又得另外找字幕、做翻译；下个电影还得购买付费的工具。我就想，既然都到 AI 时代了，能不能自己做一个顺手的工具，不花钱，把这些麻烦事一次解决？于是就有了闪电下载。",
+            "最早只是写来自己用，后来身边的朋友也跟着装上了。有人拿它找参考素材，有人拿来下载教程，也经常有人直接甩过来一个链接让我下载。我就在下班后的业余时间反复打磨和优化。看着一个原本图省事的小工具，慢慢也能帮别人，其实挺开心的。现在，它终于做到了我当初设想的 1.0。",
+            "目前，常见的视频网站（包括视频号）、常见网盘和磁力链接（很多电影都是磁力），基本都能在闪电里一键搞定。英文视频下完，还可以接着生成双语字幕，哪怕原视频本身没带字幕也能识别出来。光字幕这一项就反复打磨了三天。",
+            "现在它也接入了本机 MCP，可以把下载直接交给 Agent 工具。比如让 AI 帮你找一段视频，顺手就能交给闪电去下载、做双语字幕，不用自己在不同软件之间来回折腾。",
+            "很多人觉得现在有 AI 写代码很简单，但我做下来最深的感受是：AI 只是把工具换了，并没有省掉真正打磨产品的功夫。我本身没有代码基础，前期很多功能都是靠业余时间一点点熬出来的，反复改、反复测。AI 让我跨过了写代码的门槛，把一个原本嫌麻烦的小念头做成了能用的软件。能零基础把这件事做成，对我来说已经是很开心的一件事了。",
+            "闪电会继续免费、无广告、开源。用的时候遇到哪个链接下不来，或者有什么问题，都欢迎及时反馈。你的每一条反馈都会让它更好用——用开源回馈开源。",
+            "这次发布的是 macOS 1.0。Windows 版由我大学室友（@cgeek-dev）独立维护，他用 Tauri 几乎从头重构了一遍，花了不少心血，我们也因此又开始密切沟通和配合了。",
+            "感谢 AI，感谢身处的这个难以置信的时代！"
+        ]
+    }
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 8) {
+                    Image(systemName: "book").foregroundStyle(Theme.tint)
+                    Text(verbatim: AppLanguage.isEnglish ? "The story of 1.0" : "1.0 发布故事")
+                        .font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    Button {
+                        expanded.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(verbatim: AppLanguage.isEnglish
+                                 ? (expanded ? "Collapse" : "Read more")
+                                 : (expanded ? "收起全文" : "展开全文"))
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("launch-story-toggle")
+                }
+                ForEach(Array(paragraphs.prefix(expanded ? paragraphs.count : 1).enumerated()), id: \.offset) { _, text in
+                    Text(verbatim: text).font(.system(size: 13.5)).lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+            }
+        }
+    }
+}
+
+private struct LaunchNote: View {
+    let text: String
+    var body: some View {
+        let delimiter = AppLanguage.isEnglish ? ": " : "："
+        if let cut = text.range(of: delimiter), text.distance(from: text.startIndex, to: cut.lowerBound) < 28 {
+            let label = Text(verbatim: String(text[..<cut.upperBound])).fontWeight(.semibold)
+            let rest = Text(verbatim: String(text[cut.upperBound...]))
+            Text("\(label)\(rest)").font(.system(size: 13)).lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Bullet(text: text)
+        }
+    }
+}
+
 private struct ChangelogPage: View {
     @State private var online: [HistoryEntry] = []
     @State private var message: String?
@@ -269,9 +346,7 @@ private struct ChangelogPage: View {
     private let cacheKey = "shandianReleaseHistory"
 
     private var releases: [HistoryEntry] {
-        let text = Bundle.main.url(forResource: AppLanguage.isEnglish ? "CHANGELOG.en" : "CHANGELOG", withExtension: "md")
-            .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
-        return ReleaseHistory.merge(local: ReleaseHistory.local(text, includeDevelopment: AppInfo.isDev), online: online)
+        ReleaseHistory.merge(local: ReleaseHistory.bundled(), online: online)
     }
 
     @MainActor private func loadHistory() async {
@@ -301,12 +376,18 @@ private struct ChangelogPage: View {
             }
             if let message { Text(message).font(.callout).foregroundStyle(Theme.sub) }
             ForEach(Array(releases.enumerated()), id: \.element.id) { i, r in
+                let launch = !r.isDevelopment && r.version == "1.0.0"
+                if launch { LaunchStoryCard() }
                 Card {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
                             Text("v" + r.version).font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
                                 .padding(.horizontal, 10).frame(height: 24)
                                 .background(Capsule().fill(Theme.tint))
+                            if launch {
+                                Text(verbatim: AppLanguage.isEnglish ? "macOS Release" : "macOS 正式版")
+                                    .font(.system(size: 12)).foregroundStyle(Theme.sub)
+                            }
                             if i == 0 {
                                 Text("最新").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.tint)
                                     .padding(.horizontal, 8).frame(height: 22)
@@ -323,7 +404,10 @@ private struct ChangelogPage: View {
                             if !r.date.isEmpty { Text(r.date).font(.system(size: 12)).foregroundStyle(Theme.sub).monospacedDigit() }
                         }
                         VStack(alignment: .leading, spacing: 7) {
-                            ForEach(r.notes, id: \.self) { Bullet(text: $0) }
+                            ForEach(r.notes, id: \.self) { note in
+                                if launch { LaunchNote(text: note) }
+                                else { Bullet(text: note) }
+                            }
                         }
                     }
                 }
@@ -335,39 +419,90 @@ private struct ChangelogPage: View {
     }
 }
 
-private struct FeedbackPage: View {
-    @State private var copied = ""
+/// About and Settings share the same two actions. A missing failure never disables GitHub.
+struct FeedbackRoutes: View {
+    @Environment(\.openURL) private var openURL
+    private enum Route { case github, local }
+    @FocusState private var focus: Route?
+    let hasRecentFailures: Bool
+    let export: () -> Void
+
+    private func focusRing(_ route: Route) -> some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(focus == route ? Color(nsColor: .keyboardFocusIndicatorColor) : .clear, lineWidth: 3)
+            .padding(-3)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private var github: some View {
+        Button { openURL(AppInfo.issues) } label: {
+            HStack(spacing: 6) {
+                Text(L("在 GitHub 提交问题"))
+                Image(systemName: "arrow.up.right").accessibilityHidden(true)
+            }
+            .fontWeight(.semibold)
+            .foregroundStyle(Color.black)
+        }
+        .buttonStyle(ShandianPrimaryButtonStyle())
+        .focused($focus, equals: .github)
+        .overlay { focusRing(.github) }
+        .accessibilityIdentifier("feedback.github")
+        .accessibilityHint(Text(L("在浏览器中打开反馈表单。需登录，提交后公开可见。")))
+    }
+
+    private var local: some View {
+        Button(action: export) {
+            Label(L("导出脱敏诊断…"), systemImage: "square.and.arrow.down")
+                .foregroundStyle(Theme.text)
+        }
+        .buttonStyle(ShandianSecondaryButtonStyle())
+        .focused($focus, equals: .local)
+        .overlay { focusRing(.local) }
+        .accessibilityIdentifier("feedback.export")
+        .accessibilityHint(Text(L("只保存 TXT 文件，不自动上传。")))
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Card {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("使用中遇到问题，欢迎反馈").font(.system(size: 17, weight: .bold))
-                    Text("请描述问题并附上截图，在 GitHub 提交问题后便于持续跟进和查阅。").font(.system(size: 13)).foregroundStyle(Theme.sub)
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 10) {
-                        Button { NSWorkspace.shared.open(AppInfo.issues) } label: {
-                            Label("在 GitHub 提交问题", systemImage: "arrow.up.right")
-                        }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
-                        Button { NotificationCenter.default.post(name: Diagnostics.exportRequested, object: nil) } label: { Label("导出诊断信息", systemImage: "doc.text") }
-                            .controlSize(.large)
-                            .help("排查问题用。只含版本、设置和运行状态，路径、片名、链接和令牌都已去掉")
-                    }
-                    .padding(.top, 6)
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { github; local }.fixedSize()
+                VStack(alignment: .leading, spacing: 8) { github; local }
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Text("反馈时请尽量包括").font(.system(size: 14, weight: .semibold))
-                Bullet(text: L("出现问题的链接，或链接类型（磁力、视频网站等）"))
-                Bullet(text: L("任务行显示的状态或失败原因"))
-                Bullet(text: L("版本信息（可在下方一键复制）"))
+            Text(L("GitHub 反馈需登录，提交后公开可见。不附诊断也能反馈。"))
+            Text(L("可把导出的 TXT 交给 Agent 起草，确认后再用有权限的账号提交。"))
+            Divider()
+            Text(hasRecentFailures
+                 ? L("诊断包含版本、组件状态和近 24 小时内最多 5 条失败摘要，不含视频链接。不会自动上传。")
+                 : L("近 24 小时没有可导出的失败记录。仍可反馈，导出只含版本、系统和组件状态。"))
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.text.opacity(0.80))
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(Theme.text)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct LiveFeedbackRoutes: View {
+    @ObservedObject var store: DownloadStore
+    var body: some View {
+        TimelineView(.everyMinute) { _ in
+            FeedbackRoutes(hasRecentFailures: store.hasRecentFailure(at: Date())) {
+                store.exportDiagnostics()
             }
-            HStack {
-                Text(AppInfo.diagnostics).font(.system(size: 12)).foregroundStyle(Theme.sub).textSelection(.enabled)
-                Spacer()
-                Button(copied == AppInfo.diagnostics ? L("已复制") : L("复制")) { AppInfo.copy(AppInfo.diagnostics); copied = AppInfo.diagnostics }
-                    .controlSize(.small)
+        }
+    }
+}
+
+struct FeedbackPage: View {
+    let store: DownloadStore
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(L("反馈问题")).font(.system(size: 17, weight: .bold))
+                LiveFeedbackRoutes(store: store)
             }
         }
         .padding(.horizontal, 28).padding(.bottom, 26)

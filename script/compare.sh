@@ -3,7 +3,7 @@
 # 一边一边测,不同时跑:测 Gopeed 时暂停它所有其他任务;测迅雷前先退出迅雷(关自动续传)清掉旧任务。
 # 记录首字节耗时、均速,并同时记网卡总流量(明显高于被测者=有别的程序抢带宽)。
 LINK="$1"; DUR="${2:-180}"; ORDER="${3:-gt}"
-S="$HOME/Library/Caches/gopeed.sock"; BASE="/Volumes/Jack Feng/movies/_speedtest"; TD="$BASE/thunder"
+S="$HOME/Library/Caches/gopeed.sock"; BASE="${SHANDIAN_COMPARE_DIR:?请先用 SHANDIAN_COMPARE_DIR 指定独立的测速目录}"; TD="$BASE/thunder"
 mkdir -p "$BASE/gopeed" "$TD"; DLFAST="$HOME/.claude/skills/download-movie/scripts/dl_fast.sh"
 en0(){ netstat -ibn | awk '/^en0 .*Link/{print $7; exit}'; }
 mbps(){ awk -v d=$1 -v t=$2 'BEGIN{printf "%.2f",d/t/1048576}'; }

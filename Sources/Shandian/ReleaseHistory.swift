@@ -10,6 +10,13 @@ struct HistoryEntry: Identifiable, Equatable {
 }
 
 enum ReleaseHistory {
+    static func bundled() -> [HistoryEntry] {
+        let name = AppLanguage.isEnglish ? "CHANGELOG.en" : "CHANGELOG"
+        let text = Bundle.main.url(forResource: name, withExtension: "md")
+            .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        return local(text, includeDevelopment: AppInfo.isDev)
+    }
+
     static func local(_ text: String, includeDevelopment: Bool) -> [HistoryEntry] {
         var rows: [(String, [String])] = []
         for line in text.components(separatedBy: .newlines) {

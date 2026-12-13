@@ -169,6 +169,10 @@
 "移除的任务保留在这里，可以重新下载或找到文件" = "Removed tasks stay here, ready to download again";
 "清空回收站" = "Empty Trash";
 "清空回收站？" = "Empty the Trash?";
+"已选 %d 项" = "%d selected";
+"删除所选记录…" = "Delete Selected Records…";
+"删除所选回收站记录？" = "Delete selected records from Trash?";
+"删除记录" = "Delete Records";
 "清空" = "Empty";
 "%lld 条记录将被删除，之后不能再从这里重新下载。已下载的文件不受影响。" = "%lld records will be deleted and can’t be downloaded from here again. Downloaded files stay.";
 "回收站是空的" = "Trash is empty";
@@ -222,7 +226,8 @@
 "下载时不让 Mac 进入睡眠" = "Keep Mac Awake While Downloading";
 "只阻止闲置睡眠；合上盖子或手动睡眠照常" = "Only prevents idle sleep. Closing the lid still sleeps";
 "下载完成时通知" = "Notify When Finished";
-"下载完成时播放提示音" = "Play Sound When Finished";
+"下载完成时播放提示音" = "Play a sound when downloads finish";
+"字幕翻译完成时播放提示音" = "Play a sound when subtitle translation finishes";
 "登录时自动打开闪电全能下载" = "Open Shandian at Login";
 "给 AI 工具用（MCP）" = "For AI Tools (MCP)";
 "让 Claude Code 等 AI 工具提交下载、查看进度、暂停和继续。只在本机运行，不能删除任务或文件。" = "Lets AI tools such as Claude Code add downloads, check progress, pause and resume. Runs locally and cannot delete tasks or files.";
@@ -794,6 +799,7 @@
 "视频已下载，未能从原声生成字幕。" = "The video was downloaded. Transcription did not produce subtitles.";
 "正在转写语音" = "Transcribing speech";
 "已生成中英双语字幕" = "Chinese–English subtitles generated";
+"已生成双语字幕" = "Bilingual subtitles generated";
 "重试只下载原字幕，完成后可右键选择 AI 处理。" = "Retry downloads the original subtitles. Use the context menu afterward to run AI processing.";
 "未找到字幕，正在本地语音识别…" = "No subtitles found. Running local speech recognition…";
 "识别到中文原声，已跳过翻译。" = "Chinese speech detected. Translation skipped.";
@@ -847,7 +853,12 @@
 "网盘直接下载" = "Cloud Drive Direct";
 "给 Agent 工具用（MCP）" = "For Agent Tools (MCP)";
 "Agent 工具" = "Agent Tools";
-"让 Agent 助手帮你提交下载、查看进度、暂停和继续。仅在本机运行，不能删除任务或本地文件。" = "Let your Agent assistant submit downloads, check progress, pause, and resume. Runs locally only and cannot delete tasks or files.";
+"AI 能帮你做什么" = "What your AI assistant can do";
+"让 AI 助手用闪电下载文件和视频、查看进度，也可以暂停或继续普通下载。" = "Ask your AI assistant to download files and videos with Shandian and check progress. It can also pause and resume regular downloads.";
+"配好字幕翻译后，可以对助手说「把这个视频下载并翻译」或「给这个本地视频生成中英字幕」。" = "After setting up subtitle translation, try asking your assistant to download and translate a video or generate Chinese and English subtitles for a local video.";
+"第一次使用" = "Getting started";
+"点「复制配置指令」，发给支持本机 MCP 的助手。接好后发一条链接试试。" = "Click Copy Setup Instructions and send them to an assistant that supports local MCP. Once connected, try sending it a link.";
+"可接入的助手示例" = "Examples of compatible assistants";
 "一键复制通用指令" = "Copy Universal Instruction";
 "仅复制 MCP 路径" = "Copy MCP Path Only";
 "✓ 已复制通用指令" = "✓ Instruction Copied";
@@ -860,13 +871,18 @@
 "一键补齐组件" = "Install Missing Components";
 "正在下载" = "Downloading";
 "安装浏览器扩展" = "Install Browser Extension";
-"去浏览器刷新" = "Reload in Browser";
+"扩展已更新，刷新后生效。" = "Extension updated. Reload to apply.";
+"在 Chrome 扩展页，点击闪电卡片右下角的刷新图标。" = "On the Chrome Extensions page, click the reload icon at the lower right of the Shandian card.";
+"在 Edge 扩展页，点击闪电卡片上的「重新加载」。" = "On the Edge Extensions page, click Reload on the Shandian card.";
+"去默认浏览器刷新" = "Open Default Browser";
+"%@ 的闪电扩展有更新。" = "Shandian extension update for %@.";
+"扩展设置" = "Extension Settings";
 "有新版本" = "Update Available";
 "去刷新" = "Reload";
 "浏览器扩展已随软件更新，去 %@ 扩展页点一下「重新加载」即可生效" = "The browser extension was updated. Open %@ Extensions and click Reload to apply it.";
 "浏览器扩展已随软件更新，去 Chrome 扩展页点闪电卡片右下角的刷新图标 ↻ 即可生效" = "The browser extension was updated. Open Chrome Extensions and click the reload icon ↻ on the Shandian card to apply it.";
 "浏览器扩展已随软件更新，去 Edge 扩展页点闪电卡片上的「重新加载」即可生效" = "The browser extension was updated. Open Edge Extensions and click Reload on the Shandian card to apply it.";
-"一键复制配置指令" = "Copy Setup Instruction";
+"复制配置指令" = "Copy Setup Instructions";
 "✓ 已复制配置指令" = "✓ Instruction Copied";
 "操作演示" = "Interactive Demo";
 "演示 1 · 安装扩展" = "Demo 1 · Install Extension";
@@ -980,7 +996,10 @@
 "网页音视频嗅探" = "Web Media Sniffing";
 "多链接批量下载" = "Batch Link Downloads";
 "软件介绍" = "Overview";
-"快速、全能、免费无广告的开源下载工具，支持 macOS 与 Windows。无论是 B 站、抖音、小红书、微信视频号、新片场、YouTube、X、Instagram、Facebook 等常见视频，还是百度网盘、阿里云盘、夸克网盘、电影磁力链接，甚至网页音效与飞书文档里的视频，都能直接抓取或一键打包下载。常见资源想下就能下，而且速度很快。" = "A fast, versatile, free, and ad-free open-source downloader for macOS and Windows. Download videos from Bilibili, Douyin, Xiaohongshu, WeChat Channels, Xinpianchang, YouTube, X, Instagram, and Facebook, plus Baidu Netdisk, Alibaba Cloud Drive, Quark Drive, magnet/torrent links, web sound effects, and Feishu Doc videos—all in one place with fast speeds.";
+"快速、全能、免费无广告的开源下载工具，支持 macOS 与 Windows。" = "Fast, versatile, free, and ad-free open-source downloader for macOS and Windows.";
+"重试 AI 翻译" = "Retry AI Translation";
+"重新 AI 翻译" = "Re-translate with AI";
+"无论是 B 站、抖音、小红书、微信视频号、新片场、YouTube、X、Instagram、Facebook 等常见视频，还是百度网盘、阿里云盘、夸克网盘、电影磁力链接，甚至网页音效与飞书文档里的视频，都能直接抓取或一键打包下载。常见资源想下就能下，而且速度很快。" = "Download videos from Bilibili, Douyin, Xiaohongshu, WeChat Channels, Xinpianchang, YouTube, X, Instagram, and Facebook, plus Baidu Netdisk, Alibaba Cloud Drive, Quark Drive, magnet/torrent links, web sound effects, and Feishu Doc videos—all in one place with fast speeds.";
 "常见视频都能下载" = "Downloads Major Video Platforms";
 "支持 B 站、抖音、小红书、微信视频号、新片场、YouTube、X、Instagram、Facebook 等平台，还可选 AI 双语字幕。" = "Supports Bilibili, Douyin, Xiaohongshu, WeChat Channels, Xinpianchang, YouTube, X, Instagram, Facebook, and optional AI bilingual subtitles.";
 "网盘与磁力全速直下" = "Fast Cloud & Magnet Downloads";
@@ -996,6 +1015,13 @@
 "AI 双语字幕翻译" = "AI Bilingual Subtitles";
 "外语视频可自动生成中英双语字幕，支持本机免费模型或云端服务；无字幕视频也可本地转写。" = "Generates bilingual subtitles for foreign videos using free local models or cloud APIs, with optional local speech transcription.";
 "不开启也不影响下载视频和原字幕。开启后，下载外语视频时可顺手翻译成中英双语，支持本机免费模型或 DeepSeek 等云端服务。" = "Optional — video and original subtitle downloads work without enabling this. Turn on to translate foreign videos into bilingual subtitles using free local models or cloud APIs like DeepSeek.";
+"不开启也能下载视频和原字幕。" = "You can still download videos and original subtitles without enabling this.";
+"云端模型 API：通常更快，复杂对白往往译得更自然；需联网，可能按用量计费。" = "Cloud APIs: Usually faster and often more natural with complex dialogue. Requires internet access and may incur usage fees.";
+"本机模型：免费、离线，不上传字幕；通常稍慢，速度取决于所选模型和电脑性能。" = "Local models: Free and offline, without uploading subtitles. Usually slower; speed depends on the model and your Mac.";
+"翻译服务" = "Translation service";
+"云端模型 API" = "Cloud APIs";
+"本机 Ollama（免费离线）" = "Ollama on this Mac (free, offline)";
+"其他 OpenAI 兼容服务" = "Other OpenAI-compatible service";
 "视频自带字幕时，可在新建任务里选择只下原字幕或 AI 翻译。" = "When a video includes subtitles, choose original subtitles or AI translation when adding a task.";
 "体积小、速度快，8 GB 内存就能流畅用" = "Compact and fast, runs smoothly on 8 GB RAM";
 "专做翻译的轻量模型，速度快、准确度高" = "Lightweight translation model, fast and accurate";
@@ -1007,3 +1033,361 @@
 "也可以在终端运行命令下载：" = "Or download via Terminal:";
 "点已安装的模型即可切换；未安装的直接点「下载」，不用开终端。" = "Click any installed model to switch, or click Download directly without Terminal.";
 "视频没有字幕时，可用本机语音模型把原声转成字幕（可选）。只需翻译平台已有字幕时不用下载。" = "Transcribe speech locally when a video has no subtitles (optional). Not needed if you only translate existing subtitles.";
+
+"本机翻译可能需要较长时间" = "Local translation may take a while";
+"可以继续在本机处理。使用 DeepSeek 会发送字幕文本，服务商可能按用量计费。" = "You can continue on this Mac. DeepSeek receives the subtitle text and may charge based on usage.";
+"继续本机翻译" = "Continue Locally";
+"字幕 API 设置" = "Subtitle API Settings";
+"适合日常翻译和较复杂的对白" = "For general translation and more complex dialogue";
+"模型小，适合优先考虑速度和空间的短视频" = "Compact model for short clips when speed and storage matter";
+
+"已使用已有中文字幕" = "Used existing Chinese subtitles";
+
+// Manual online subtitle candidate sheet
+"查找在线字幕…" = "Find Online Subtitles…";
+"在线字幕候选" = "Online subtitle candidates";
+"只搜索片名和年份或集数，不上传视频或字幕。候选未经核验，不会自动使用。" = "Searches only the title and year or episode. No video or subtitles are uploaded. Results are not verified and will not be used automatically.";
+"发布名相同，文件未核验" = "Same release name; file not verified";
+"同片或同集，发布版本不同" = "Same movie or episode, different release";
+"打开来源页面" = "Open source page";
+"正在查找候选…" = "Looking for candidates…";
+"找到候选" = "Candidates found";
+"未找到匹配的候选" = "No matching candidates";
+"站点限制访问" = "Site limits access";
+"暂时无法查询" = "Search unavailable";
+"查询超时" = "Search timed out";
+"导出内嵌简体中文字幕" = "Export Embedded Simplified Chinese Subtitles";
+"优先使用视频自带的简中轨，不翻译，不修改原视频。" = "Export the video's original Simplified Chinese track without translating or modifying the video.";
+"视频已有内嵌简体中文字幕" = "This Video Has Embedded Simplified Chinese Subtitles";
+"只想看中文，可在播放器里选择原轨，或导出一份。需要生成双语时，选择继续翻译。" = "Select the original track in your player or export a copy. Continue translating to generate bilingual subtitles.";
+"导出原中文字幕" = "Export Original Chinese Subtitles";
+"继续翻译" = "Continue Translating";
+"正在读取内嵌中文字幕…" = "Reading embedded Chinese subtitles…";
+"已导出内嵌简体中文字幕，原视频未更改。" = "Embedded Simplified Chinese subtitles exported. The original video is unchanged.";
+"找到了内嵌简中轨，但无法导出。可在播放器中选择原轨。" = "The embedded Simplified Chinese track could not be exported. Select the original track in your player.";
+"未发现可导出的内嵌简中轨。可在播放器中查看现有字幕轨。" = "No exportable Simplified Chinese track was found. Check available tracks in your player.";
+
+"展开侧栏" = "Show Sidebar";
+"收起侧栏" = "Hide Sidebar";
+"展开侧栏（Tab）" = "Show Sidebar (Tab)";
+"收起侧栏（Tab）" = "Hide Sidebar (Tab)";
+"正在移到废纸篓…" = "Moving to Trash…";
+"未确认移到废纸篓" = "Move to Trash not confirmed";
+"旧记录，文件位置未核实" = "Older record; file location not verified";
+"未在原位置找到文件" = "File not found at the original location";
+"任务已移除，但未能将文件移到废纸篓" = "Task removed; the file could not be moved to Trash";
+"没有移除这条任务，文件未更改" = "The task wasn’t removed. The file was not changed.";
+"软件更新" = "Software Update";
+"有新版可用" = "An update is available";
+"可用版本：%@" = "Available version: %@";
+"查看更新内容" = "See What's New";
+"启动时及运行期间每 4 小时静默检查" = "Checks quietly at launch and every four hours while running";
+"立即检查" = "Check Now";
+"暂时无法检查更新" = "Couldn’t check for updates";
+"当前没有可用更新" = "No updates available";
+"上次成功检查：%@" = "Last successful check: %@";
+"尚未成功检查" = "No successful checks yet";
+"已更新到 %@" = "Updated to %@";
+"查看完整更新记录" = "See Full Release Notes";
+"发现新版本 %@" = "New Version %@ Available";
+
+"任务将移到回收站。" = "The task will be moved to the recycle bin.";
+"无法确认原文件位置" = "The original file can’t be verified.";
+
+"本次更新" = "What’s New";
+"发现新版本" = "Update Available";
+
+"切换侧栏（Tab）" = "Toggle Sidebar (Tab)";
+
+"检查更新" = "Check for Updates";
+
+"立即更新" = "Update Now";
+
+"闪电已更新" = "Shandian Updated";
+
+"查看更新记录" = "View What’s New";
+
+"显示侧栏快捷键提示" = "Show Sidebar Shortcut Hint";
+
+"切换侧栏" = "Toggle Sidebar";
+
+"显示边栏" = "Show Sidebar";
+"隐藏边栏" = "Hide Sidebar";
+"显示边栏（Tab）" = "Show Sidebar (Tab)";
+"隐藏边栏（Tab）" = "Hide Sidebar (Tab)";
+"建议核对字幕" = "Check captions";
+
+"已更新至" = "Updated to";
+"更新后将重新打开闪电，下载任务会自动继续。" = "Shandian will reopen after the update and resume your downloads.";
+"取消下载" = "Cancel Download";
+"其他方式" = "Other Options";
+"其他更新方式" = "Other Ways to Update";
+"复制 AI 更新指令" = "Copy Update Instructions for AI";
+"选择本地更新包" = "Choose Local Update ZIP";
+"复制指令后，可粘贴到支持本机操作的 AI 助手中。" = "Paste the instructions into an AI assistant that can operate your Mac.";
+"AI 助手 · 字幕部分完成" = "AI Assistant · Subtitles partially complete";
+"AI 助手 · 双语字幕已生成" = "AI Assistant · Bilingual subtitles ready";
+"暂时无法下载更新。" = "Unable to download the update.";
+"暂时无法获取安装包信息。" = "Update package details are unavailable.";
+
+"未发现需要翻译的对白，已保留原字幕" = "No spoken dialogue to translate. Original subtitles were kept.";
+
+
+
+"Facebook 视频已完成 · 100%" = "Facebook video complete · 100%";
+"Facebook 视频仍在处理" = "Processing Facebook video";
+"请打开这条 Facebook 视频的详情页，或复制该视频的分享链接" = "Open this Facebook video or copy its share link.";
+
+"未能确认下载文件属于这条 Facebook 视频，未标为完成" = "The downloaded file could not be verified as this Facebook video. It was not marked complete.";
+
+"Facebook 视频" = "Facebook video";
+
+"%@的视频" = "%@’s video";
+
+"已配置" = "Configured";
+"未安装模型" = "No model installed";
+"所选模型未安装" = "Selected model not installed";
+"已配置 · 未连接" = "Configured · disconnected";
+"未连接" = "Disconnected";
+"正在检测…" = "Checking…";
+"%@ · %@ · 当前使用" = "%@ · %@ · Selected";
+"%@ · %@" = "%@ · %@";
+"本机 Ollama" = "Ollama on this Mac";
+
+"导出剪辑用 SRT…" = "Export SRT for Editing…";
+"默认存到「SRT 字幕」子文件夹，避免播放器自动加载两份字幕。" = "Subtitles are saved in the SRT 字幕 subfolder by default so the player does not load both files.";
+"无法创建「SRT 字幕」文件夹，原字幕未更改。" = "Could not create the SRT 字幕 folder. The original subtitle was not changed.";
+"%@（剪辑用）.srt" = "%@ (Editing).srt";
+"原字幕里没有可导出的内容。" = "The subtitle has no content to export.";
+"已导出剪辑用 SRT，原字幕未更改。" = "SRT exported for editing. The original subtitle was not changed.";
+"该文件已存在，请换一个文件名，原字幕未更改。" = "That file already exists. Choose another name. The original subtitle was not changed.";
+"无法导出剪辑用 SRT，原字幕未更改。" = "Could not export the SRT. The original subtitle was not changed.";
+
+"下载原字幕" = "Download original subtitles";
+"生成双语字幕" = "Generate bilingual subtitles";
+"下载含原字幕" = "Download with subtitles";
+"下载并生成字幕" = "Download and generate subtitles";
+"前往视频字幕设置" = "Open Video Subtitle Settings";
+"AI 字幕服务未配置；仍可下载媒体，不会调用 AI。" = "AI subtitles are not configured. Media can still download without using AI.";
+"正在检查原字幕，可直接开始下载。" = "Checking for original subtitles. You can start downloading now.";
+"优先使用原字幕，缺少时尝试从原声转写。" = "Uses original subtitles first, or tries to transcribe the audio if none are found.";
+"已找到可下载的原字幕。" = "Original subtitles are available.";
+"平台没有可下载的原字幕，本机转写尚未配置。媒体仍可下载。" = "No downloadable subtitles were found and local transcription is not set up. Media can still download.";
+"没有可下载的原字幕，将先转写原声，再翻译。" = "No downloadable subtitles were found. Audio will be transcribed before translating.";
+"平台没有可下载的原字幕。" = "The site has no downloadable original subtitles.";
+"暂时无法确认原字幕，下载时会再尝试。" = "Original subtitles could not be confirmed. The app will try during download.";
+"已使用已有双语字幕" = "Used existing bilingual subtitles";
+"媒体已下载，AI 字幕服务未配置；已有原字幕已保留。" = "Media downloaded. AI subtitle service is not configured; any original subtitles were kept.";
+"媒体已下载，没有音轨，无法生成字幕。" = "Media downloaded. No audio track was found, so subtitles could not be generated.";
+"媒体已下载，没有原字幕；请在「视频字幕」设置中配置本机转写。" = "Media downloaded without original subtitles. Set up local transcription in Video Subtitle Settings.";
+"媒体已下载，未检测到可转写的对白。" = "Media downloaded. No speech suitable for transcription was detected.";
+"媒体已下载，未获取到原字幕。" = "Media downloaded. No original subtitles were retrieved.";
+
+"查看字幕历史…" = "View Subtitle History…";
+"字幕服务已切换，请重新打开菜单再确认。" = "The subtitle service changed. Reopen the menu to confirm.";
+"请先在设置中配置当前字幕服务。" = "Configure the selected subtitle service in Settings first.";
+"未找到原字幕，未重新翻译；上一版字幕未改动。" = "Original subtitles could not be found. The previous translation was not changed.";
+"重新翻译未完整完成，上一版字幕未改动。" = "Retranslation was incomplete. The previous subtitles were not changed.";
+"现有字幕已编辑或不由闪电管理，未替换。" = "Existing subtitles were edited or are not managed by Shandian. They were not replaced.";
+"无法安全归档或替换，请核对当前字幕与字幕历史。" = "Could not safely archive or replace the subtitles. Check the current track and its history.";
+
+/* Douyin browser handoff */
+"抖音视频" = "Douyin video";
+"在浏览器打开" = "Open in Browser";
+"打开抖音链接" = "Open Douyin Links";
+"下载其他链接" = "Download Other Links";
+"在浏览器打开抖音视频，网页提示时登录，再点扩展里的「下载这个视频」。" = "Open the Douyin video in your browser, sign in if prompted, then choose Download This Video in the extension.";
+"选择要在浏览器打开的抖音视频" = "Choose a Douyin Video to Open";
+" 下载后可提供本机文件继续翻译。" = " After downloading, provide the local file to translate.";
+
+/* Douyin browser batch */
+"打开抖音视频链接" = "Open Douyin Video Links";
+"未能打开链接，请重试。" = "Couldn’t open the link. Try again.";
+"还剩 %d 条抖音视频链接" = "%d Douyin video links remaining";
+"抖音视频 %d" = "Douyin video %d";
+"已选 %d 条，每次最多打开 5 条" = "%d selected. Open up to 5 at a time.";
+"选取列表前 5 条" = "Select First 5";
+"打开所选链接" = "Open Selected Links";
+"全部打开" = "Open All";
+"有链接未能打开，仍保留在列表中，可以重试。" = "Some links couldn’t open. They’re still in the list so you can retry.";
+"本批已交给浏览器 %d 条，还剩 %d 条。" = "Sent %d to the browser. %d remaining.";
+
+"无法读取视频下载记录，原记录已保留。普通下载不受影响。" = "Video download history could not be read. The original file was kept. Regular downloads are unaffected.";
+
+"此视频有年龄限制，请在 YouTube 确认年龄" = "This video is age-restricted. Verify your age on YouTube.";
+"此视频在当前地区不可用" = "This video is unavailable in your region.";
+"YouTube 拒绝了这次下载验证" = "YouTube rejected this download verification";
+"这是私密视频，请在 YouTube 确认观看权限" = "This is a private video. Check your viewing permissions on YouTube.";
+"这是会员专享视频，请在 YouTube 确认会员资格" = "Members-only video. Check your membership on YouTube.";
+"请在 YouTube 确认登录状态和观看权限" = "Check your sign-in status on YouTube and confirm your viewing permissions.";
+"YouTube 要求验证，验证原因未记录" = "YouTube requires verification. Verification reason not recorded.";
+"YouTube 拒绝访问视频资源，原因未明" = "YouTube denied access to the video. Reason unknown.";
+"连接 YouTube 失败，请稍后重试" = "Couldn’t connect to YouTube. Try again later.";
+"YouTube 暂时无法提供这个视频" = "YouTube cannot provide this video right now.";
+"网页能播放不代表闪电能下载，登录也不保证恢复。" = "Browser playback doesn't guarantee a download in Shandian, even if you sign in.";
+"在 YouTube 打开" = "Open on YouTube";
+"用默认浏览器查看原视频，不会读取登录信息或自动重试。" = "Opens the video in your default browser. Shandian won't read your login or retry automatically.";
+"YouTube 视频" = "YouTube video";
+"此视频需要登录或相应的观看权限" = "This video requires sign-in or viewing permissions.";
+
+"仍然下载失败？" = "Download still failing?";
+"补齐组件并重试" = "Install components and retry";
+"下载已取消" = "Download canceled";
+"未找到兼容的 YouTube 解析组件" = "No compatible YouTube JavaScript runtime found";
+"未能解析 YouTube 播放器" = "YouTube player parsing failed";
+"复制 YouTube 视频链接" = "Copy YouTube video link";
+"已复制视频链接，不含播放列表参数" = "Video link copied without playlist parameters";
+"仅复制当前视频地址，不含播放列表和跟踪参数。" = "Copies only the current video link, without playlist or tracking parameters.";
+"请检查可用空间或改选其他位置。" = "Check available space or select another location.";
+
+"浏览器扩展未能更新" = "Couldn’t update the browser extension";
+"请确认磁盘空间充足后重试。无需重新安装浏览器。" = "Check the available disk space, then try again. You don’t need to reinstall your browser.";
+
+"已取消" = "Cancelled";
+"无法安全读写钥匙串，原设置已保留。请解锁后重新打开设置。" = "Keychain is unavailable. Your previous settings are unchanged. Unlock your keychain and reopen Settings.";
+"密钥已保存在本机钥匙串" = "API key saved in Keychain on this Mac";
+"密钥未保存，请解锁钥匙串后重试。" = "The API key wasn’t saved. Unlock your keychain and try again.";
+"取消更新" = "Cancel Update";
+"任务完成后更新" = "Update After Tasks Finish";
+"等待视频、字幕等任务完成后再更新，普通下载保留原任务。" = "The update will wait for video and subtitle processing to finish. Regular downloads will keep their original settings.";
+"等待当前任务完成，不会中断下载或字幕处理。" = "Waiting for active tasks to finish. Downloads and subtitles won’t be interrupted.";
+"用当前服务重新翻译？" = "Translate again with the current service?";
+"部分下载未能继续，请在任务列表中点继续。" = "Some downloads couldn’t resume. Select Resume in the task list.";
+"暂时无法核对原任务，已保留续传记录。" = "Unable to check your previous tasks. Resume information has been kept.";
+"磁盘已接入，部分任务未能继续。请在列表中重试。" = "The drive is connected, but some tasks couldn’t resume. Try again in the task list.";
+"重试时如何处理字幕？" = "How should subtitles be handled on retry?";
+"当前 AI 服务未配置。可以先下载，稍后再翻译。" = "AI isn’t configured. You can download now and translate later.";
+"仅下载原字幕" = "Original Subtitles Only";
+"仅下载媒体" = "Media Only";
+"继续 AI 翻译" = "Continue AI Translation";
+"待解析任务记录无法保存，已保留原记录。" = "Couldn’t save pending tasks. The previous records are unchanged.";
+"云盘任务记录无法保存，原文件已保留。" = "Couldn’t save cloud tasks. The original file is unchanged.";
+"云盘任务记录无法读取，已保护原文件。" = "Couldn’t read cloud tasks. The original file is protected.";
+"待解析记录无法读取，已保护原文件。" = "Couldn’t read pending tasks. The original file is protected.";
+"回收站记录无法读取，已保护原文件。" = "Couldn’t read Trash history. The original file is protected.";
+"回收站记录无法保存，已保留上一份记录。" = "Couldn’t save Trash history. The previous records are unchanged.";
+"视频任务记录无法保存，已保留原文件。" = "Couldn’t save video tasks. The original file is unchanged.";
+"字幕服务已切换" = "Subtitle Service Changed";
+"当前服务未配置，下载后将保留已有原字幕。" = "The current service isn’t configured. Any original subtitles will be kept.";
+"使用当前服务" = "Use Current Service";
+"任务已存在，未重复添加。" = "This task already exists. No duplicate was added.";
+"任务已提交，未能撤回。请检查下载列表。" = "The task was submitted and couldn’t be withdrawn. Check your downloads.";
+"暂时无法确认原任务状态，已推迟更换下载内核。" = "Previous tasks could not be verified. The engine update has been deferred.";
+"未能安全更新下载内核，请检查磁盘空间和文件权限后重试。" = "The download engine could not be updated safely. Check free space and file permissions, then try again.";
+"你选择了本机接口 %@。需要验证时请填写服务的 API 密钥，不是 Mac 密码。" = "You selected a local endpoint, %@. If authentication is required, enter its API key, not your Mac password.";
+"你选了 %@ 在线翻译。请填 %@ 的 API 密钥，不是 Mac 密码。字幕和密钥只发给你选的服务，不经过闪电服务器。跳过后，视频照常下载，有原字幕也会保留。" = "You selected %@ for online translation. Enter your %@ API key, not your Mac password. Subtitles and the key go directly to the selected service, not through Shandian. Skipping translation still downloads the video and keeps any available original subtitles.";
+"旧密钥未匹配此地址，不会发送。请核对接口并另填密钥。" = "The previous key doesn’t match this address and won’t be sent. Check the endpoint and enter its key.";
+"旧版在本机设置中保存过密钥。本次使用不会搬移；勾选「记住在这台 Mac」并验证成功后才会转入钥匙串。" = "A previous version saved a key in local settings. One-time use won’t move it. Select Remember on This Mac to move it to Keychain after verification.";
+"可选择使用已存密钥，macOS 可能请求授权。输入新密钥只在本次有效，勾选记住才会替换旧密钥。" = "Using a saved key may ask for macOS permission. An entered key is used for this session only unless you choose to remember it and replace the saved key.";
+"默认仅本次打开有效，退出后失效。勾选记住后才存入本机钥匙串，macOS 可能请求授权。" = "By default, the key lasts only until you quit. Select Remember to store it in this Mac’s Keychain. macOS may ask for permission.";
+"未进行在线翻译，原字幕不变。请在「视频字幕」中使用密钥后重试。" = "Online translation skipped. Original subtitles are unchanged. Enable a key in Video Subtitles and retry.";
+"自定义服务（请核对地址）" = "Custom service (check the address)";
+"在线翻译" = "Online Translation";
+"翻译可能按用量计费。" = "Usage fees may apply.";
+"API 密钥" = "API Key";
+"记住在这台 Mac" = "Remember on This Mac";
+"使用密钥" = "Use Key";
+"跳过在线翻译" = "Skip Online Translation";
+"使用已存密钥" = "Use Saved Key";
+"删除密钥" = "Delete Key";
+"粘贴密钥" = "Paste key";
+"测试连接会向所选服务发送一条短请求，可能计费。不会保存密钥或切换模型。" = "Testing sends a short request to the selected service and may incur fees. It never saves the key or switches models.";
+"请填写有效的 HTTPS 接口地址。本机接口也可用 HTTP。请勿把密钥写在地址中。" = "Enter an HTTPS endpoint without credentials. HTTP is also supported on loopback.";
+"本次已启用，退出后需重新确认。" = "Active until you quit. Confirm again next time.";
+"已启用本机钥匙串中的密钥。" = "Active using a key in this Mac’s Keychain.";
+"仅本次使用，退出后失效。" = "Available for this session only.";
+"未启用密钥，原设置已保留。下载不受影响。" = "Key not activated. Settings are unchanged. Downloads are unaffected.";
+"已跳过在线翻译，未删除已存密钥。" = "Online translation skipped. Saved keys are unchanged.";
+"删除 %@ 已存的密钥？" = "Delete the saved key for %@?";
+"此操作也会停用本次密钥，其他服务不受影响。" = "This also deactivates the key for this session. Other services are unaffected.";
+"密钥未删除，已保留原设置。" = "Could not delete the key. Settings are unchanged.";
+"模型列表未保存，原设置已保留。" = "Could not save the model list. Settings are unchanged.";
+"字幕和密钥只发给 %@，不经过闪电服务器，服务商可能按用量计费。" = "Subtitles and your key go directly to %@, not through Shandian servers. Usage fees may apply.";
+"媒体已下载，已跳过在线翻译。原字幕如有已保留，可在「视频字幕」中启用密钥后重试。" = "Downloaded without online translation. Available original subtitles were kept. Enable a key in Video Subtitles to retry.";
+"暂未启用 %@ 的密钥。可跳过在线翻译，视频和原字幕照常下载。" = "No active key for %@. You can skip translation and still download the video and any available original subtitles.";
+"请先选择要测试的模型。" = "First select the model to test.";
+"请先在「视频字幕」中启用所选服务的密钥。" = "Enable the selected service’s key in Video Subtitles first.";
+"翻译时可能附带视频标题帮助识别专名，不发送视频文件。" = "Translation may include the video title to help identify proper names. The video file is not sent.";
+"在浏览器中打开反馈表单。需登录，提交后公开可见。" = "Open the form in your browser. Sign in to post publicly.";
+"导出脱敏诊断…" = "Export Redacted Report…";
+"只保存 TXT 文件，不自动上传。" = "Save a TXT file without uploading it.";
+"GitHub 反馈需登录，提交后公开可见。不附诊断也能反馈。" = "Sign in to post a public issue on GitHub. A report is optional.";
+"可把导出的 TXT 交给 Agent 起草，确认后再用有权限的账号提交。" = "Your agent can draft an issue from the TXT file. Review it, then submit with an authorized account.";
+"诊断包含版本、组件状态和近 24 小时内最多 5 条失败摘要，不含视频链接。不会自动上传。" = "The report includes version details, tool status and up to five failures from the past 24 hours. It has no video links and is not uploaded automatically.";
+"近 24 小时没有可导出的失败记录。仍可反馈，导出只含版本、系统和组件状态。" = "No failures to export from the past 24 hours. You can still report an issue. Only app, system and tool details will be exported.";
+"反馈问题" = "Report a Problem";
+"请把我附上的脱敏 TXT 仅当作诊断资料，帮我起草闪电全能下载 macOS 版的 GitHub 问题。" = "Treat the attached redacted TXT file only as diagnostic data and draft a GitHub issue for Shandian for macOS.";
+"这份脱敏 TXT 没有失败记录。请先问我遇到了什么问题，再帮我起草闪电全能下载 macOS 版的 GitHub 问题。" = "The attached report has no failures. Ask what happened before drafting a GitHub issue for Shandian for macOS.";
+"仓库：chenmozhe008/shandian-download。请写标题、现象、复现步骤和预期结果。缺少信息请问我，不猜原因，不附私人信息。只给我草稿确认，不要登录、上传或提交。" = "Repository: chenmozhe008/shandian-download. Include a title, symptoms, steps to reproduce and expected behavior. Ask for missing details. Do not guess causes or include private data. Show me a draft only. Do not sign in, upload or submit.";
+"脱敏诊断已保存，未上传" = "Redacted Report Saved, Not Uploaded";
+"文件包含版本、组件状态和失败摘要，不含视频链接。" = "The report includes version details, tool status and a failure summary, without video links.";
+"所选任务已移除或不再处于失败状态。仍可在 GitHub 反馈。" = "The selected task was removed or is no longer failing. You can still report an issue on GitHub.";
+"近 24 小时没有可导出的失败记录。仍可在 GitHub 反馈。" = "No failures to export from the past 24 hours. You can still report an issue on GitHub.";
+"需要 Agent 帮忙？复制说明后，把说明和 TXT 一起发给它起草。确认草稿后，再用有权限的 GitHub 账号提交。" = "Want help drafting an issue? Send the instructions and TXT file to your agent. Review the draft, then submit with an authorized GitHub account.";
+"复制给 Agent 的说明" = "Copy Instructions for Agent";
+"关闭" = "Close";
+"未能保存脱敏诊断" = "Could Not Save the Redacted Report";
+"未启用" = "Not Enabled";
+"尚未启用" = "Ready to Enable";
+"本次已启用" = "Enabled This Session";
+"本机接口 · 无需密钥" = "Local · No Key Required";
+"正在取消测试…" = "Cancelling…";
+"正在测试…" = "Testing…";
+"获取模型" = "Get Models";
+"测试连接" = "Test Connection";
+"启用已存密钥" = "Use Saved Key";
+"设置密钥" = "Set Up Key";
+"管理密钥" = "Manage Key";
+"仅删除这台 Mac 上当前服务保存的密钥，并停用本次授权。其他服务不受影响。" = "This removes the saved key for this service from this Mac and ends its session. Other services are unaffected.";
+"%@ 的 API 密钥" = "API Key for %@";
+"请填写服务商提供的 API 密钥，不是 Mac 密码。" = "Use the API key from your provider, not your Mac password.";
+"请粘贴一行完整的密钥。" = "Paste the entire key on one line.";
+"启用密钥" = "Enable Key";
+"更换密钥…" = "Replace Key…";
+"停用本次密钥" = "Stop Using Key";
+"暂停本次使用" = "Pause for Now";
+"删除已存密钥…" = "Delete Saved Key…";
+"管理 %@ 的密钥" = "Manage Key for %@";
+"完成" = "Done";
+"停用后会清除临时密钥，本机接口仍可无密钥使用。" = "The temporary key will be cleared. The local endpoint can still be used without a key.";
+"仅暂停本次打开期间该服务的新翻译，不影响下载和原字幕，已发送的请求无法撤回。" = "Pause new translations for this service in this session only. Downloads and original subtitles are unaffected. Requests already sent cannot be recalled.";
+"暂停不删除已存密钥，可重新启用；临时密钥会清除，恢复需重填。" = "Saved keys stay on this Mac and can be enabled again. Temporary keys are cleared and must be entered again.";
+"启用时 macOS 可能请求钥匙串授权。退出闪电后需重新启用。" = "macOS may ask for Keychain access when you enable this key. Enable it again after quitting Shandian.";
+"不设置也能下载视频和原字幕。默认仅本次使用，退出后失效。" = "You can still download videos and original subtitles. By default, keys are cleared when you quit.";
+"退出闪电后本次授权结束，已存密钥不会删除。" = "Quitting ends this authorization. Saved keys stay on this Mac.";
+"填写模型名称，或点「获取模型」向此服务请求列表。" = "Enter a model name or choose Get Models to request the list from this service.";
+"测试时会向本机接口发送一条短请求，不会更换模型。" = "Testing sends a short request to your local endpoint. It does not change your model.";
+"测试会获取模型列表并发送短请求，可能计费，不会切换模型。" = "Testing loads the model list and sends a short request. Charges may apply. Your model will not change.";
+"未能使用这把密钥。可以重试或更换密钥，下载不受影响。" = "The key could not be used. Retry or replace it. Downloads are unaffected.";
+"请求只发给本机接口 %@。" = "Requests go only to your local endpoint %@.";
+"翻译时，密钥、字幕和可能用到的视频标题只发给 %@，不经过闪电服务器，不发送视频文件。" = "Translations send your key, subtitles and sometimes the video title directly to %@. No video files or Shandian servers are involved.";
+"正在结束上一次测试，请稍候。" = "The previous test is stopping. Please wait.";
+"密钥未启用。可以重试或更换密钥，不影响下载和原字幕。" = "The key was not enabled. Retry or replace it. Downloads and original subtitles are unaffected.";
+"已停用本次密钥。本机接口仍可不带密钥使用。" = "The temporary key has been cleared. The local endpoint still works without a key.";
+"已暂停当前服务。下载和原字幕不受影响。" = "Paused this service. Downloads and original subtitles are unaffected.";
+"已删除当前服务保存在本机的密钥。" = "Deleted this service’s saved key from this Mac.";
+"已获取模型列表，请先选择模型再测试连接。" = "Models retrieved. Choose one before testing the connection.";
+"本次测试通过 · %@" = "Test passed · %@";
+"正在测试连接…" = "Testing Connection…";
+"正在获取模型…" = "Loading Models…";
+"连接测试成功" = "Connection Test Passed";
+"连接测试失败" = "Connection Test Failed";
+"已获取模型列表" = "Models Retrieved";
+"未获取到模型列表" = "Couldn’t Load Models";
+"%@ · 本次验证可用" = "%@ · Available in this test";
+"请先选择模型，再测试连接。" = "Select a model, then test the connection.";
+"账户余额不足（402）" = "Insufficient balance (402)";
+"账户余额不足（402）。请在服务商处检查余额与用量限额。" = "Insufficient balance (402). Check your balance and spending limit with the provider.";
+"模型未返回可用文字。请确认它支持文本对话，或选择其他模型。" = "No usable text was returned. Check that the model supports chat or choose another model.";
+"服务未提供模型列表。请手动填写模型名称。" = "The service did not return a model list. Enter a model name manually.";
+"请检查网络和接口地址，稍后再试。" = "Check your network and endpoint, then try again later.";
+"服务返回错误（%lld）" = "The service returned an error (%lld)";
+"%@。请检查服务状态，稍后再试。" = "%@. Check the service status and try again later.";
+"%@。%@" = "%@. %@";
+"服务拒绝了这把密钥（401），请确认密钥有效且已复制完整" = "The service rejected this key (401). Check that the key is valid and complete.";
+"没有权限（403），请确认密钥权限或当前代理节点" = "Access denied (403). Check your key’s permissions and network settings.";
+"请求太频繁，稍后再试" = "Too many requests. Try again later.";
+"连接不上，请检查接口地址和网络" = "Couldn’t connect. Check the endpoint and your network.";
+
+"视频合并需要 FFmpeg，部分网站解析需要 Deno。缺少时按需下载并校验。FFmpeg 由 Martin Riedl 构建，已有兼容工具不会被替换。" = "Merging tracks needs FFmpeg; some sites require Deno. Missing tools are downloaded and verified as needed. The FFmpeg build is by Martin Riedl. Existing compatible tools are not replaced.";
+"部分组件下载或校验失败。未替换原有工具，可稍后重试。" = "Some tools could not be downloaded or verified. Existing tools were not replaced. Try again later.";

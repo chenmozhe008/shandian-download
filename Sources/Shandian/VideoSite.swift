@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 /// 视频网站下载选项（参考 Downie：默认直接下最高画质，选项记住后 ⌘V 也按它来）
 struct VideoOptions: Codable, Equatable {
@@ -8,6 +9,55 @@ struct VideoOptions: Codable, Equatable {
     var audioOnly = false      // 只下音频（m4a）
     var subtitleMode: SubtitleMode?
     var transcribeForBilingual: Bool?
+    var explicitSingleSubtitleRequest: Bool?
+
+    enum SubtitleChoice: String, CaseIterable, Identifiable {
+        case none, original, bilingual
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .none: L("不下载")
+            case .original: L("下载原字幕")
+            case .bilingual: L("生成双语字幕")
+            }
+        }
+    }
+
+    func forSingleVideoSubtitles(_ choice: SubtitleChoice, allowed: Bool, downloadable: Bool) -> Self {
+        var result = withoutSubtitles
+        guard allowed, choice != .none else { return result }
+        result.explicitSingleSubtitleRequest = true
+        result.subtitles = downloadable
+        result.subtitleMode = choice == .bilingual ? .translate : .original
+        result.transcribeForBilingual = choice == .bilingual
+        return result
+    }
+
+    /// Keep one source of truth: a fallback to speech recognition never grants permission to translate.
+    var needsBilingualASR: Bool { subtitleMode == .translate && transcribeForBilingual == true }
+
+    func forRetry(confirmedAI: Bool) -> Self {
+        guard !confirmedAI else { return self }
+        var retry = self
+        retry.transcribeForBilingual = false
+        if retry.subtitleMode?.isAI == true {
+            retry.subtitleMode = retry.subtitles ? .original : nil
+            if !retry.subtitles { retry.explicitSingleSubtitleRequest = nil }
+        }
+        return retry
+    }
+
+    func runConfig(_ selected: SubtitlePolishConfig) -> SubtitlePolishConfig {
+        guard subtitleMode?.isAI == true, selected.isConfiguredForAI else {
+            var offline = SubtitlePolishConfig()
+            offline.autoCleanStructure = selected.autoCleanStructure
+            offline.skippedOnline = subtitleMode?.isAI == true && selected.canRequestKey
+            // The social-title helper historically inferred consent from the presence of a key.
+            offline.model = ""
+            return offline
+        }
+        return selected
+    }
 
     private static let key = "videoOptions"
     static var current: VideoOptions {
@@ -23,6 +73,7 @@ struct VideoOptions: Codable, Equatable {
         options.subtitles = false
         options.subtitleMode = nil
         options.transcribeForBilingual = nil
+        options.explicitSingleSubtitleRequest = nil
         return options
     }
 
@@ -33,10 +84,13 @@ struct VideoOptions: Codable, Equatable {
 
     func arguments(for rawURL: String, hasFFmpeg: Bool = MediaRuntime.ffmpegPath != nil) -> [String] {
         if audioOnly {
-            if hasFFmpeg {
-                return ["-f", "ba[ext=m4a]/ba/b", "-x", "--audio-format", "m4a"]
+            var audio = ["-f", "ba[ext=m4a]/ba/b"]
+            if hasFFmpeg { audio += ["-x", "--audio-format", "m4a"] }
+            if explicitSingleSubtitleRequest == true, subtitles, !VideoSiteRunner.isYouTube(rawURL) {
+                audio += ["--ignore-errors", "--write-subs", "--write-auto-subs", "--sub-format", "srt/vtt/best",
+                          "--sub-langs", Self.subtitleLanguages.joined(separator: ",")]
             }
-            return ["-f", "ba[ext=m4a]/ba/b"]
+            return audio
         }
         // 优先选择 macOS 原生兼容的 H.264 / HEVC + AAC，避免把 VP9 / AV1 硬封进 MP4 导致访达无缩略图、QuickTime 播不了。
         let hLimit = maxHeight > 0 ? "[height<=\(maxHeight)]" : ""
@@ -51,14 +105,22 @@ struct VideoOptions: Codable, Equatable {
         }
         if subtitles && !VideoSiteRunner.isYouTube(rawURL) {
             args += ["--write-subs", "--write-auto-subs", "--sub-format", "srt/vtt/best", "--sub-langs", Self.subtitleLanguages.joined(separator: ",")]
+            if explicitSingleSubtitleRequest == true { args += ["--ignore-errors"] }
             if subtitleMode != .translate && hasFFmpeg { args += ["--embed-subs"] }
         }
         return args
     }
 
     /// 勾选字幕时为视频建独立文件夹，视频与各语种字幕集中存放；未勾选时平铺存放。
+    func outputTemplate(for url: String) -> String {
+        guard VideoSiteRunner.siteName(url) == "Facebook" else { return outputTemplate }
+        let stem = "%(title).68s [fb-%(id)s]"
+        return (subtitles || transcribeForBilingual == true) && (!audioOnly || explicitSingleSubtitleRequest == true)
+            ? stem + "/" + stem + ".%(ext)s" : stem + ".%(ext)s"
+    }
+
     var outputTemplate: String {
-        ((subtitles || transcribeForBilingual == true) && !audioOnly)
+        ((subtitles || transcribeForBilingual == true) && (!audioOnly || explicitSingleSubtitleRequest == true))
             ? "%(title).80s/%(title).80s.%(ext)s"
             : "%(title).80s.%(ext)s"
     }
@@ -82,9 +144,15 @@ struct VideoJob: Codable, Identifiable {
     var options: VideoOptions?     // 旧记录没有这一项，按默认处理
     var outputDirectory: String?    // 重试沿用创建任务时的目录
     var subtitleNotice: String?
+    var subtitleResultStatus: SubtitlePolisher.ProcessingResult.Status?
+    var subtitleDidTranslate: Bool?
+    var subtitleOutputPath: String?
     var subtitleProcessing: Bool?
     var isLive: Bool?              // 直播流录制标记（没有总大小和自动完成终点）
     var stage: Stage?              // 下载中处在哪一步，界面据此显示（旧记录没有）
+
+    /// 只附在失败记录上，旧版 videos.json 无此字段，可继续读取。
+    var failureContext: Diagnostics.Context?
 
     enum State: String, Codable { case running, done, failed }
     /// 解析网页 → 下视频 → 下音频 → 合并（或只下音频 → 转换）→ 翻译字幕。解析、合并、翻译时没有字节进度，界面不能停在 0
@@ -100,18 +168,9 @@ struct VideoJob: Codable, Identifiable {
     }
 }
 
-/// 借鉴 DownVid 的零配置自愈模式：优先使用应用支持目录或 Homebrew 已有工具；
-/// 缺失 ffmpeg 或 JS 运行时（Deno）时自动静默拉取官方二进制到本地 bin 目录，不污染系统且不暴涨安装包体积。
+/// 只在视频任务或用户请求时补齐；不修改系统安装或旧版缓存。
 enum MediaRuntime {
     static let binDir = EngineConfig.supportDir.appendingPathComponent("bin", isDirectory: true)
-
-    private static var archSuffix: String {
-        #if arch(arm64)
-        return "arm64"
-        #else
-        return "x64"
-        #endif
-    }
 
     private static var denoTriple: String {
         #if arch(arm64)
@@ -121,42 +180,49 @@ enum MediaRuntime {
         #endif
     }
 
-    static var ffmpegPath: String? {
-        let fm = FileManager.default
-        return [
-            binDir.appendingPathComponent("ffmpeg").path,
-            "/opt/homebrew/bin/ffmpeg",
-            "/usr/local/bin/ffmpeg",
-        ].first { fm.isExecutableFile(atPath: $0) }
-    }
+    static var ffmpegPath: String? { VerifiedFFmpeg.cache.current(in: binDir)?.ffmpeg }
+    static var ffprobePath: String? { VerifiedFFmpeg.cache.current(in: binDir)?.ffprobe }
 
-    static var ffprobePath: String? {
-        let fm = FileManager.default
-        return [
-            binDir.appendingPathComponent("ffprobe").path,
-            "/opt/homebrew/bin/ffprobe",
-            "/usr/local/bin/ffprobe",
-        ].first { fm.isExecutableFile(atPath: $0) }
-    }
-
-    static var denoPath: String? {
-        let fm = FileManager.default
-        return [
-            binDir.appendingPathComponent("deno").path,
-            "/opt/homebrew/bin/deno",
-            "/usr/local/bin/deno",
-        ].first { fm.isExecutableFile(atPath: $0) }
-    }
-
-    static var nodePath: String? {
-        let fm = FileManager.default
-        return ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first { fm.isExecutableFile(atPath: $0) }
-    }
-
+    /// 不以“文件存在”判定 JS 可用：旧版本、架构不匹配或无法启动都应继续查找。
+    /// 在后台调用。版本门槛与当前随包 yt-dlp 的官方 EJS 支持表保持一致。
     static var jsRuntimeArgument: String? {
-        if let deno = denoPath { return "deno:" + deno }
-        if let node = nodePath { return "node:" + node }
+        selectRuntime(deno: [binDir.appendingPathComponent("deno").path, "/opt/homebrew/bin/deno", "/usr/local/bin/deno"],
+                      node: ["/opt/homebrew/bin/node", "/usr/local/bin/node"])
+    }
+
+    static func selectRuntime(deno: [String], node: [String]) -> String? {
+        for (name, candidates) in [("deno", deno), ("node", node)] {
+            for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+                if compatibleRuntime(name, path: path) { return "\(name):\(path)" }
+            }
+        }
         return nil
+    }
+
+    static func compatibleRuntime(_ name: String, path: String) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = ["--version"]
+        process.environment = ["PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        guard (try? process.run()) != nil else { return false }
+        guard done.wait(timeout: .now() + 3) == .success else {
+            if process.isRunning { process.terminate() }
+            return false
+        }
+        guard process.terminationStatus == 0, let data = try? output.fileHandleForReading.read(upToCount: 256),
+              let line = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).first else { return false }
+        let prefix = name == "deno" ? "deno " : "v"
+        guard line.hasPrefix(prefix),
+              let number = line.dropFirst(prefix.count).split(separator: " ").first else { return false }
+        let parts = number.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, let major = UInt(parts[0]), let minor = UInt(parts[1]), UInt(parts[2]) != nil else { return false }
+        return name == "deno" ? major > 2 || (major == 2 && minor >= 3) : name == "node" && major >= 22
     }
 
     private actor Coordinator {
@@ -165,7 +231,7 @@ enum MediaRuntime {
         private var jsTask: Task<Bool, Never>?
 
         func ensureFFmpeg() async -> Bool {
-            if MediaRuntime.ffmpegPath != nil { return true }
+            if VerifiedFFmpeg.cache.current(in: binDir, refresh: true) != nil { return true }
             if let existing = ffmpegTask { return await existing.value }
             let task = Task { await MediaRuntime.installFFmpeg() }
             ffmpegTask = task
@@ -199,8 +265,9 @@ enum MediaRuntime {
     }
 
     /// 同步预备（供后台视频下载线程在启动 yt-dlp 前调用，最多等待 60 秒）。
-    static func prepareForDownload(needsJS: Bool) {
-        if ffmpegPath != nil && (!needsJS || jsRuntimeArgument != nil) { return }
+    static func prepareForDownload(needsJS: Bool) -> String? {
+        let runtime = needsJS ? jsRuntimeArgument : nil
+        if ffmpegPath != nil && (!needsJS || runtime != nil) { return runtime }
         let sem = DispatchSemaphore(value: 0)
         Task.detached(priority: .utility) {
             async let f = ensureFFmpeg()
@@ -209,39 +276,44 @@ enum MediaRuntime {
             sem.signal()
         }
         _ = sem.wait(timeout: .now() + 60)
+        return needsJS ? runtime ?? jsRuntimeArgument : nil
     }
 
     private static func installFFmpeg() async -> Bool {
-        let fm = FileManager.default
-        try? fm.createDirectory(at: binDir, withIntermediateDirectories: true)
-        let ffmpegDest = binDir.appendingPathComponent("ffmpeg")
-        let ffprobeDest = binDir.appendingPathComponent("ffprobe")
-        let okMain = await downloadGunzipWithMirrors(
-            from: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-\(archSuffix).gz",
-            to: ffmpegDest,
-            verifyArgs: ["-version"]
-        )
-        let okProbe = await downloadGunzipWithMirrors(
-            from: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-\(archSuffix).gz",
-            to: ffprobeDest,
-            verifyArgs: ["-version"]
-        )
-        return okMain && okProbe && ffmpegPath != nil && ffprobePath != nil
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 120
+        cfg.connectionProxyDictionary = LocalProxy.sessionDictionary
+        let session = URLSession(configuration: cfg, delegate: MediaToolIntegrity.FixedSource(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        guard await VerifiedFFmpeg.install(into: binDir, session: session) else { return false }
+        return VerifiedFFmpeg.cache.current(in: binDir, refresh: true) != nil
     }
 
-    private static func installDeno() async -> Bool {
+    static func installDeno(into binDir: URL = MediaRuntime.binDir) async -> Bool {
         let fm = FileManager.default
         try? fm.createDirectory(at: binDir, withIntermediateDirectories: true)
-        let raw = "https://github.com/denoland/deno/releases/latest/download/deno-\(denoTriple).zip"
+        let raw = "https://github.com/denoland/deno/releases/download/v2.9.9/deno-\(denoTriple).zip"
         for candidate in candidateDownloadURLs(for: raw) {
-            if await downloadAndExtractDeno(from: candidate) {
+            if await downloadAndExtractDeno(from: candidate, into: binDir) {
                 return true
             }
         }
         return false
     }
 
-    private static func downloadAndExtractDeno(from url: URL) async -> Bool {
+    // 与上面的发布标签一起更新。即使经过镜像也必须在解压、执行之前匹配官方压缩包。
+    static func validDenoArchive(_ url: URL) -> Bool {
+        #if arch(arm64)
+        let expected = "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d6f8a7dcfe925e17f"
+        #else
+        let expected = "a9b39ef1fb1839eb3a5c37573f3967ce43be4ea0cc0592cacec7a924b2f9e6cb"
+        #endif
+        guard let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) else { return false }
+        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == expected
+    }
+
+    private static func downloadAndExtractDeno(from url: URL, into binDir: URL) async -> Bool {
         let fm = FileManager.default
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 20
@@ -252,8 +324,13 @@ enum MediaRuntime {
         guard let (zip, resp) = try? await session.download(from: url),
               (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
         defer { try? fm.removeItem(at: zip) }
+        return installDenoArchive(zip, into: binDir)
+    }
+
+    static func installDenoArchive(_ zip: URL, into binDir: URL) -> Bool {
+        guard validDenoArchive(zip) else { return false }
+        let fm = FileManager.default
         let staging = binDir.appendingPathComponent(".deno-stage-\(UUID().uuidString)", isDirectory: true)
-        try? fm.removeItem(at: staging)
         defer { try? fm.removeItem(at: staging) }
         let unzip = Process()
         unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
@@ -265,9 +342,14 @@ enum MediaRuntime {
         try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: extracted.path)
         guard prepareAndVerifyBinary(at: extracted, args: ["--version"]) else { return false }
         let target = binDir.appendingPathComponent("deno")
-        if fm.fileExists(atPath: target.path) { _ = try? fm.replaceItemAt(target, withItemAt: extracted) }
-        else { try? fm.moveItem(at: extracted, to: target) }
-        return fm.isExecutableFile(atPath: target.path)
+        do {
+            if fm.fileExists(atPath: target.path) {
+                _ = try fm.replaceItemAt(target, withItemAt: extracted, options: .usingNewMetadataOnly)
+            } else {
+                try fm.moveItem(at: extracted, to: target)
+            }
+        } catch { return false }
+        return compatibleRuntime("deno", path: target.path)
     }
 
     /// 官方地址优先，失败时自动回退到项目内置的 GitHub 公开镜像站
@@ -280,49 +362,6 @@ enum MediaRuntime {
             }
         }
         return list
-    }
-
-    private static func downloadGunzipWithMirrors(from raw: String, to destination: URL, verifyArgs: [String]) async -> Bool {
-        for candidate in candidateDownloadURLs(for: raw) {
-            if await downloadGunzip(from: candidate, to: destination, verifyArgs: verifyArgs) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private static func downloadGunzip(from url: URL, to destination: URL, verifyArgs: [String]) async -> Bool {
-        let fm = FileManager.default
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 120
-        cfg.connectionProxyDictionary = LocalProxy.sessionDictionary
-        let session = URLSession(configuration: cfg)
-        defer { session.finishTasksAndInvalidate() }
-        guard let (gzFile, resp) = try? await session.download(from: url),
-              (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
-        defer { try? fm.removeItem(at: gzFile) }
-        let tmp = destination.deletingLastPathComponent().appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
-        defer { try? fm.removeItem(at: tmp) }
-        let gunzip = Process()
-        gunzip.executableURL = URL(fileURLWithPath: "/usr/bin/gunzip")
-        gunzip.arguments = ["-c", gzFile.path]
-        fm.createFile(atPath: tmp.path, contents: nil, attributes: [.posixPermissions: 0o755])
-        guard let handle = try? FileHandle(forWritingTo: tmp) else { return false }
-        gunzip.standardOutput = handle
-        gunzip.standardError = FileHandle.nullDevice
-        guard (try? gunzip.run()) != nil else { try? handle.close(); return false }
-        gunzip.waitUntilExit()
-        try? handle.close()
-        guard gunzip.terminationStatus == 0,
-              let size = try? fm.attributesOfItem(atPath: tmp.path)[.size] as? Int64, size > 1_000_000 else {
-            return false
-        }
-        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmp.path)
-        guard prepareAndVerifyBinary(at: tmp, args: verifyArgs) else { return false }
-        if fm.fileExists(atPath: destination.path) { _ = try? fm.replaceItemAt(destination, withItemAt: tmp) }
-        else { try? fm.moveItem(at: tmp, to: destination) }
-        return fm.isExecutableFile(atPath: destination.path)
     }
 
     /// 清除隔离属性并实测可执行文件能否正常启动；Apple Silicon 若因签名被拒则自动 ad-hoc 签名后复测
@@ -376,13 +415,13 @@ enum YtDlp {
     static let bundled = dir.appendingPathComponent("yt-dlp_macos")
     static var packaged: URL? { Bundle.main.resourceURL?.appendingPathComponent("yt-dlp_macos/yt-dlp_macos") }
     static let legacy = EngineConfig.supportDir.appendingPathComponent("bin/yt-dlp")   // 0.14 及以前的单文件版
-    static let latestRelease = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest")!
 
     private static let packagedVersion = Bundle.main.resourceURL
         .flatMap { try? String(contentsOf: $0.appendingPathComponent("yt-dlp-version.txt"), encoding: .utf8) }?
         .trimmingCharacters(in: .whitespacesAndNewlines)
 
     static var isAvailable: Bool {
+        if VerifiedYtDlp.selected.path != nil { return true }
         let fm = FileManager.default
         if packaged.map({ fm.isExecutableFile(atPath: $0.path) }) == true { return true }
         return [bundled.path, legacy.path, "/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp"].contains {
@@ -391,6 +430,7 @@ enum YtDlp {
     }
 
     static var path: String? {
+        if let checked = VerifiedYtDlp.selected.path, FileManager.default.isExecutableFile(atPath: checked) { return checked }
         let fm = FileManager.default
         let embedded = packaged.flatMap { fm.isExecutableFile(atPath: $0.path) ? $0.path : nil }
         if fm.isExecutableFile(atPath: bundled.path) {
@@ -409,57 +449,20 @@ enum YtDlp {
         current.compare(candidate, options: .numeric) == .orderedAscending
     }
 
-    /// 只有查到有效版本时才记录检查时间，避免 GitHub 请求失败后继续用旧版等一周。
+    /// 先恢复上次已验证的新版本；查询失败不记成功时间、不改当前目录。
     static func ensureFresh() async {
-        let fm = FileManager.default
-        let installedVersion = run(["--version"])
-        let modified = (try? fm.attributesOfItem(atPath: bundled.path)[.modificationDate] as? Date) ?? .distantPast
-        let embeddedIsNewer = packagedVersion.map { version in
-            installedVersion.map { isOlder($0, than: version) } ?? true
-        } ?? false
-        guard embeddedIsNewer || Date().timeIntervalSince(modified) > 7 * 86400 else { return }
+        let fallback = [packagedVersion, run(["--ignore-config", "--no-plugin-dirs", "--version"])]
+            .compactMap { $0 }.filter(VerifiedYtDlp.validTag).max()
+        guard let fallback else { return }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.connectionProxyDictionary = LocalProxy.sessionDictionary
-        let session = URLSession(configuration: cfg)
+        cfg.httpShouldSetCookies = false
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 180
+        let session = URLSession(configuration: cfg, delegate: VerifiedYtDlp.GitHubOnly(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        var request = URLRequest(url: latestRelease, timeoutInterval: 15)
-        request.httpMethod = "HEAD"
-        guard let (_, response) = try? await session.data(for: request),
-              let http = response as? HTTPURLResponse, http.statusCode == 200,
-              let release = http.url, release.host == "github.com",
-              release.deletingLastPathComponent().path == "/yt-dlp/yt-dlp/releases/tag",
-              release.lastPathComponent.range(of: #"^\d{4}\.\d{2}\.\d{2}$"#, options: .regularExpression) != nil else { return }
-        let tag = release.lastPathComponent
-        if let installedVersion, !isOlder(installedVersion, than: tag) {
-            try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: bundled.path)
-        } else if packagedVersion.map({ !isOlder(tag, than: $0) }) ?? true {
-            await install(version: tag)
-        }
-    }
-
-    /// 下载目录版、解压后整个换上；成功后删掉旧的单文件版，并空跑一次让系统先扫描完（否则第一条视频要多等 16 秒）
-    private static func install(version: String) async {
-        let fm = FileManager.default
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.connectionProxyDictionary = LocalProxy.sessionDictionary
-        let download = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/download/\(version)/yt-dlp_macos.zip")!
-        guard let (zip, resp) = try? await URLSession(configuration: cfg).download(from: download),
-              (resp as? HTTPURLResponse)?.statusCode == 200 else { return }
-        let staging = dir.deletingLastPathComponent().appendingPathComponent(".yt-dlp-new")
-        try? fm.removeItem(at: staging)
-        let unzip = Process()
-        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        unzip.arguments = ["-x", "-k", zip.path, staging.path]
-        defer { try? fm.removeItem(at: zip) }
-        guard (try? unzip.run()) != nil else { return }
-        unzip.waitUntilExit()
-        let exe = staging.appendingPathComponent("yt-dlp_macos")
-        guard unzip.terminationStatus == 0, fm.fileExists(atPath: exe.path) else { try? fm.removeItem(at: staging); return }
-        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
-        try? fm.removeItem(at: dir)
-        guard (try? fm.moveItem(at: staging, to: dir)) != nil else { return }
-        try? fm.removeItem(at: legacy)
-        _ = run(["--version"])
+        let verified = dir.deletingLastPathComponent().appendingPathComponent("checked-yt-dlp", isDirectory: true)
+        await VerifiedYtDlp.Checker.shared.check(in: verified, fallback: fallback, session: session)
     }
 
     /// 同步跑一次，返回去掉首尾空白的输出
@@ -476,6 +479,46 @@ enum YtDlp {
     }
 }
 
+/// 只有能唯一定位单条视频的官方地址才参与归一化。绝不转发用户粘贴的查询串或重定向地址。
+struct YouTubeVideoLink {
+    let id: String
+    let officialURL: URL
+    let downloadInput: String
+
+    init?(_ raw: String) {
+        guard let url = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.user == nil, url.password == nil, url.port == nil, !url.percentEncodedPath.contains("//"),
+              let host = url.host?.lowercased(),
+              ["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"].contains(host)
+        else { return nil }
+        let path = url.percentEncodedPath.split(separator: "/")
+        let keys = (url.queryItems ?? []).filter { $0.name == "v" }
+        let candidate: String?
+        let plainWatch: Bool
+        if host == "youtu.be" {
+            guard path.count == 1, keys.isEmpty else { return nil }
+            candidate = String(path[0])
+            plainWatch = true
+        } else if path == ["watch"] {
+            guard keys.count == 1 else { return nil }
+            candidate = keys[0].value
+            plainWatch = host != "music.youtube.com"
+        } else {
+            guard path.count == 2, ["shorts", "embed", "live"].contains(path[0]), keys.isEmpty else { return nil }
+            candidate = String(path[1])
+            plainWatch = false
+        }
+        guard let candidate, candidate.utf8.count == 11,
+              candidate.range(of: #"^[a-zA-Z0-9_-]{11}$"#, options: .regularExpression) != nil,
+              let official = URL(string: "https://www.youtube.com/watch?v=" + candidate) else { return nil }
+        id = candidate
+        officialURL = official
+        // 保留直播、Shorts、嵌入页与音乐站各自的下载语义；复制和浏览器对照始终只用视频编号。
+        downloadInput = plainWatch ? official.absoluteString : raw
+    }
+}
+
 final class VideoSiteRunner: @unchecked Sendable {
     private final class Transfer {
         var process: Process?
@@ -485,18 +528,38 @@ final class VideoSiteRunner: @unchecked Sendable {
 
     private var transfers: [UUID: Transfer] = [:]
     private let lock = NSLock()
+    private var postTasks: [UUID: Task<Void, Never>] = [:]
+    var processingSubtitles: Bool { lock.withLock { !postTasks.isEmpty } }
+
+    private func processSubtitles(id: UUID, work: @escaping @Sendable () async -> Void) {
+        lock.withLock {
+            guard let transfer = transfers[id], !transfer.cancelled else { return }
+            postTasks[id] = Task.detached(priority: .utility) { [weak self] in
+                defer { self?.lock.withLock { self?.postTasks[id] = nil } }
+                guard !Task.isCancelled else { return }
+                await work()
+            }
+        }
+    }
     private let downloader: @Sendable () -> String?
+    private let prepareRuntime: @Sendable (Bool) -> String?
+    private let ffmpegPath: @Sendable () -> String?
     private let transcriptionTools: @Sendable () -> SubtitleTranscriber.Tools?
 
     init(downloader: @escaping @Sendable () -> String? = { YtDlp.path },
+         prepareRuntime: @escaping @Sendable (Bool) -> String? = { MediaRuntime.prepareForDownload(needsJS: $0) },
+         ffmpegPath: @escaping @Sendable () -> String? = { MediaRuntime.ffmpegPath },
          transcriptionTools: @escaping @Sendable () -> SubtitleTranscriber.Tools? = { SubtitleTranscriber.configuredTools }) {
         self.downloader = downloader
+        self.prepareRuntime = prepareRuntime
+        self.ffmpegPath = ffmpegPath
         self.transcriptionTools = transcriptionTools
     }
 
     static func siteName(_ url: String) -> String {
         let host = URL(string: url)?.host?.lowercased() ?? ""
-        let names: [(String, String)] = [("movie.douban.com", "豆瓣"), ("bilibili", "B 站"), ("b23.tv", "B 站"), ("youtu", "YouTube"), ("douyin", "抖音"),
+        if isYouTube(url) { return "YouTube" }
+        let names: [(String, String)] = [("movie.douban.com", "豆瓣"), ("bilibili", "B 站"), ("b23.tv", "B 站"), ("douyin", "抖音"),
                                          ("xiaohongshu", "小红书"), ("xhslink", "小红书"), ("kuaishou", "快手"), ("weibo", "微博"),
                                          ("ixigua", "西瓜视频"), ("vimeo", "Vimeo"), ("x.com", "X"), ("twitter", "X"),
                                          ("facebook.com", "Facebook"), ("fb.watch", "Facebook"), ("instagram.com", "Instagram")]
@@ -619,9 +682,10 @@ final class VideoSiteRunner: @unchecked Sendable {
         return args
     }
 
-    static func hasDownloadableSubtitles(metadata data: Data, for url: String) -> Bool? {
+    static func hasDownloadableSubtitles(metadata data: Data, for url: String, acceptAdditionalLanguages: Bool = false) -> Bool? {
         guard let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if isYouTube(url) { return !youtubeSubtitleArguments(metadata: data).isEmpty }
+        if acceptAdditionalLanguages, !youtubeSubtitleArguments(metadata: data).isEmpty { return true }
         return ["subtitles", "automatic_captions"].contains { field in
             guard let tracks = info[field] as? [String: [[String: Any]]] else { return false }
             return VideoOptions.subtitleLanguages.contains { !(tracks[$0]?.isEmpty ?? true) }
@@ -643,24 +707,17 @@ final class VideoSiteRunner: @unchecked Sendable {
     }
 
     static func youtubeVideoID(_ rawURL: String) -> String? {
-        guard let url = URL(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let host = url.host?.lowercased() else { return nil }
-        let validID: (String) -> String? = { candidate in
-            candidate.range(of: #"^[A-Za-z0-9_-]{11}$"#, options: .regularExpression) != nil ? candidate : nil
-        }
-        if host == "youtu.be" {
-            return url.path.split(separator: "/").first.flatMap { validID(String($0)) }
-        }
-        guard host == "youtube.com" || host.hasSuffix(".youtube.com") else { return nil }
-        if let v = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "v" })?.value,
-           let id = validID(v) {
-            return id
-        }
-        let segs = url.path.split(separator: "/").map(String.init)
-        if segs.count >= 2, ["shorts", "live", "embed"].contains(segs[0].lowercased()) {
-            return validID(segs[1])
-        }
-        return nil
+        YouTubeVideoLink(rawURL)?.id
+    }
+
+    /// 有单条视频 ID 的 Shorts 和带合集参数的视频仍按单条处理；
+    /// 对明显是列表、频道或作者页的 URL 不开放这一项。
+    static func isSingleVideoSubtitleTarget(_ rawURL: String) -> Bool {
+        guard let url = URL(string: rawURL), url.host != nil else { return false }
+        if isYouTube(rawURL) { return youtubeVideoID(rawURL) != nil }
+        let segments = url.pathComponents.dropFirst().map { $0.lowercased() }
+        let collectionPages: Set<String> = ["playlist", "playlists", "collection", "collections", "channel", "channels", "album", "albums"]
+        return !segments.contains(where: collectionPages.contains)
     }
 
     static func youtubeHTMLHasCaptionTracks(_ html: String) -> Bool? {
@@ -716,18 +773,19 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
     }
 
-    func checkSubtitles(for url: String, headers: [String: String]) async -> Bool? {
+    func checkSubtitles(for originalURL: String, headers: [String: String], acceptAdditionalLanguages: Bool = false) async -> Bool? {
+        let url = YouTubeVideoLink(originalURL)?.downloadInput ?? originalURL
         guard Self.mayHaveDownloadableSubtitles(url) else { return false }
-        return await SubtitleProbeCache.shared.resolve(url: url) {
+        return await SubtitleProbeCache.shared.resolve(url: acceptAdditionalLanguages && !Self.isYouTube(url) ? "single-subtitles|" + url : url) {
             if let videoID = Self.youtubeVideoID(url),
                let fast = await Self.checkYouTubeSubtitlesFast(videoID: videoID) {
                 return fast
             }
-            return await self.checkSubtitlesWithYtDlp(for: url, headers: headers)
+            return await self.checkSubtitlesWithYtDlp(for: url, headers: headers, acceptAdditionalLanguages: acceptAdditionalLanguages)
         }
     }
 
-    private func checkSubtitlesWithYtDlp(for url: String, headers: [String: String]) async -> Bool? {
+    private func checkSubtitlesWithYtDlp(for url: String, headers: [String: String], acceptAdditionalLanguages: Bool) async -> Bool? {
         guard let bin = downloader() else { return nil }
         let job = VideoJob(url: url, title: url, site: Self.siteName(url))
         lock.withLock { transfers[job.id] = Transfer() }
@@ -746,10 +804,10 @@ final class VideoSiteRunner: @unchecked Sendable {
                     if youtube {
                         extra += ["--extractor-args", "youtube:skip=hls,dash,translated_subs;player_skip=js"]
                     }
-                    let args = Self.requestArguments(for: url, headers: headers, cookies: cookies) + proxy
+                    let args = Self.requestArguments(for: url, headers: headers, cookies: cookies, jsRuntime: youtube ? MediaRuntime.jsRuntimeArgument : nil, ffmpeg: self.ffmpegPath()) + proxy
                         + extra + ["--dump-json", "--write-auto-subs", "--sub-langs", "__none__", "--", url]
                     let result = try? self.run(bin, args, id: job.id, state: JobState(job), output: nil)
-                    let available = result.flatMap { $0.code == 0 ? Self.hasDownloadableSubtitles(metadata: $0.data, for: url) : nil }
+                    let available = result.flatMap { $0.code == 0 ? Self.hasDownloadableSubtitles(metadata: $0.data, for: url, acceptAdditionalLanguages: acceptAdditionalLanguages) : nil }
                     continuation.resume(returning: available)
                 }
             }
@@ -761,14 +819,14 @@ final class VideoSiteRunner: @unchecked Sendable {
     /// 启动下载；进度、标题、封面、成品路径通过 update 回调（在后台线程）
     func start(_ job: VideoJob, into dir: URL, headers: [String: String] = [:], subtitleConfig: SubtitlePolishConfig = .current, update: @escaping @Sendable (VideoJob) -> Void) {
         let started = lock.withLock {
-            guard transfers[job.id] == nil else { return false }
+            guard transfers[job.id] == nil, postTasks[job.id] == nil else { return false }
             transfers[job.id] = Transfer()
             return true
         }
         guard started else { return }
         DispatchQueue.global(qos: .utility).async {
             defer { self.lock.withLock { self.transfers[job.id] = nil } }
-            self.download(job, into: dir, headers: headers, subtitleConfig: subtitleConfig, update: update)
+            self.download(job, into: dir, headers: headers, subtitleConfig: (job.options ?? VideoOptions()).runConfig(subtitleConfig), update: update)
         }
     }
 
@@ -776,6 +834,9 @@ final class VideoSiteRunner: @unchecked Sendable {
         var first = job
         first.filePath = nil
         first.subtitleNotice = nil
+        first.subtitleResultStatus = nil
+        first.subtitleDidTranslate = nil
+        first.subtitleOutputPath = nil
         first.subtitleProcessing = nil
         first.error = nil
         first.stage = .preparing
@@ -788,17 +849,19 @@ final class VideoSiteRunner: @unchecked Sendable {
 
         let options = job.options ?? VideoOptions()
         let youtube = Self.isYouTube(job.url)
-        MediaRuntime.prepareForDownload(needsJS: youtube)
+        let jsRuntime = prepareRuntime(youtube)
         let temporaryCookies = Self.temporaryCookieFile(headers, for: job.url)
         defer { if let temporaryCookies { try? FileManager.default.removeItem(at: temporaryCookies) } }
-        let common = Self.requestArguments(for: job.url, headers: headers, cookies: temporaryCookies)
+        // 同一任务始终使用同一份组件检测结果，避免后台安装完成时，格式选择与合并工具不一致。
+        let ffmpeg = ffmpegPath()
+        let common = Self.requestArguments(for: job.url, headers: headers, cookies: temporaryCookies, jsRuntime: jsRuntime, ffmpeg: ffmpeg)
 
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             for attempt in 0..<(youtube ? 2 : 1) {
                 let canRetry = youtube && attempt == 0
                 let proxy = youtube ? LocalProxy.youtubeYtdlpArguments() : LocalProxy.ytdlpArguments(for: job.url)
-                let completed = try downloadAttempt(bin, job: job, into: dir, options: options, common: common + proxy,
+                let completed = try downloadAttempt(bin, job: job, into: dir, options: options, common: common + proxy, hasFFmpeg: ffmpeg != nil,
                                                     state: state, subtitleConfig: subtitleConfig, canRetry: canRetry, update: update)
                 if completed { return }
                 state.beginRetry()
@@ -810,29 +873,33 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
     }
 
-    private static func requestArguments(for url: String, headers: [String: String], cookies: URL?) -> [String] {
+    private static func requestArguments(for url: String, headers: [String: String], cookies: URL?, jsRuntime: String?, ffmpeg: String?) -> [String] {
         var args = ["--no-playlist", "--newline", "--no-colors", "--encoding", "utf-8"]
         if isYouTube(url) { args += ["--ignore-config", "--abort-on-unavailable-fragments"] }
+        else if ffmpeg == nil { args += ["--ignore-config"] }
         args += SiteCookies.ytdlpArguments(for: url)
         args += safeRequestArguments(headers)
         if let cookies { args += ["--cookies", cookies.path] }
-        if let ffmpeg = MediaRuntime.ffmpegPath {
+        if let ffmpeg {
             args += ["--ffmpeg-location", URL(fileURLWithPath: ffmpeg).deletingLastPathComponent().path]
         }
-        if let js = MediaRuntime.jsRuntimeArgument {
-            args += ["--js-runtimes", js]
+        if let js = jsRuntime {
+            args += ["--no-js-runtimes", "--js-runtimes", js]
         }
         return args
     }
 
     /// 返回 false 时由调用者重新提取一次签名地址；成品由正常完成流程处理。
     private func downloadAttempt(_ bin: String, job: VideoJob, into dir: URL, options: VideoOptions,
-                                 common: [String], state: JobState, subtitleConfig: SubtitlePolishConfig,
+                                 common: [String], hasFFmpeg: Bool, state: JobState, subtitleConfig: SubtitlePolishConfig,
                                  canRetry: Bool, update: @escaping @Sendable (VideoJob) -> Void) throws -> Bool {
-        var arguments = options.arguments(for: job.url)
-        let input = ["--", job.url]
-        let output = ["-P", dir.path, "-o", options.outputTemplate]
-        let wantsSubtitles = Self.isYouTube(job.url) && options.subtitles && !options.audioOnly
+        var arguments = options.arguments(for: job.url, hasFFmpeg: hasFFmpeg)
+        let input = ["--", YouTubeVideoLink(job.url)?.downloadInput ?? job.url]
+        let output = ["-P", dir.path, "-o", options.outputTemplate(for: job.url)]
+        let explicitSubtitles = options.explicitSingleSubtitleRequest == true
+        let wantsSubtitles = options.subtitles && (Self.isYouTube(job.url) || explicitSubtitles)
+            && (!options.audioOnly || explicitSubtitles)
+        if wantsSubtitles && explicitSubtitles { arguments = options.withoutSubtitles.arguments(for: job.url, hasFFmpeg: hasFFmpeg) }
         if wantsSubtitles {
             let metadata = FileManager.default.temporaryDirectory.appendingPathComponent("shandian-video-\(job.id).json")
             defer { try? FileManager.default.removeItem(at: metadata) }
@@ -840,6 +907,17 @@ final class VideoSiteRunner: @unchecked Sendable {
                                  id: job.id, state: state, output: nil)
             guard status.code == 0 else {
                 if canRetry && state.shouldRetryYouTube { return false }
+                // 验证、权限、限流和已耗尽的网络重试不是字幕缺失，不能再请求一次视频。
+                if Self.isYouTube(job.url), !state.canFallBackAfterMetadataFailure {
+                    update(state.finish(ok: false))
+                    return true
+                }
+                if options.explicitSingleSubtitleRequest == true {
+                    if Self.isYouTube(job.url) { state.beginRetry() }
+                    return try downloadMedia(bin, common + options.withoutSubtitles.arguments(for: job.url, hasFFmpeg: hasFFmpeg) + output + input,
+                                             id: job.id, rootDir: dir, state: state, subtitleConfig: subtitleConfig,
+                                             wantsYouTubeSubtitles: true, hasTrack: false, canRetry: canRetry, update: update)
+                }
                 update(state.finish(ok: false))
                 return true
             }
@@ -847,10 +925,11 @@ final class VideoSiteRunner: @unchecked Sendable {
             let subtitles = Self.youtubeSubtitleArguments(metadata: status.data)
             arguments += subtitles
             // AI 翻译使用外挂字幕，避免播放器优先使用内嵌的英文轨。
-            if !subtitles.isEmpty && options.subtitleMode != .translate && Thumbnails.ffmpeg != nil {
+            if !subtitles.isEmpty && !options.audioOnly && options.subtitleMode != .translate && hasFFmpeg {
                 arguments += ["--embed-subs"]
             }
-            let destination = subtitles.isEmpty ? ["-P", dir.path, "-o", options.withoutSubtitles.outputTemplate] : output
+            let destination = subtitles.isEmpty && options.explicitSingleSubtitleRequest != true
+                ? ["-P", dir.path, "-o", options.withoutSubtitles.outputTemplate] : output
             return try downloadMedia(bin, common + arguments + destination + ["--load-info-json", metadata.path],
                                      id: job.id, rootDir: dir, state: state, subtitleConfig: subtitleConfig,
                                      wantsYouTubeSubtitles: true, hasTrack: !subtitles.isEmpty, canRetry: canRetry, update: update)
@@ -863,9 +942,11 @@ final class VideoSiteRunner: @unchecked Sendable {
     private func downloadMedia(_ bin: String, _ args: [String], id: UUID, rootDir: URL, state: JobState, subtitleConfig: SubtitlePolishConfig,
                                wantsYouTubeSubtitles: Bool, hasTrack: Bool, canRetry: Bool,
                                update: @escaping @Sendable (VideoJob) -> Void) throws -> Bool {
-        let progress = [
+        var progress = [
             "--progress", "--concurrent-fragments", "4",
             "--print", "before_dl:SDTITLE %(title)s",
+            "--print", "before_dl:SDMEDIAID %(id)s",
+            "--print", "before_dl:SDUPLOADER %(uploader,channel).220j",
             "--print", "before_dl:SDFMT %(format_id)s",
             "--print", "before_dl:SDSIZE %(filesize)s %(requested_formats.0.filesize)s %(requested_formats.1.filesize)s",
             "--print", "before_dl:SDTHUMB %(thumbnail)s",
@@ -874,6 +955,9 @@ final class VideoSiteRunner: @unchecked Sendable {
             "--print", "after_move:SDFILE %(filepath)s",
             "--progress-template", "download:SDPROG %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.fragment_index)s %(progress.fragment_count)s %(progress.status)s",
         ]
+        if VideoSmartNamer.isXPost(args.last ?? "") {
+            progress += ["--print", "before_dl:SDXPOST %(description).2048j"]
+        }
         let result = try run(bin, progress + args, id: id, state: state, output: { line in
             if let job = state.apply(line) { update(job) }
         })
@@ -890,21 +974,85 @@ final class VideoSiteRunner: @unchecked Sendable {
                 finished.downloaded = Int64(size)
             }
         }
-        if finished.state == .done, let path = finished.filePath,
-           let smartStem = VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig) {
+        // Only rename the newly verified output; retain the identity used to prevent cross-post reuse.
+        if finished.state == .done, finished.site == "Facebook", let path = finished.filePath {
+            if VideoSmartNamer.facebookTitleNeedsLookup(finished.title, url: finished.url),
+               let title = facebookPublicTitle(bin: bin, url: finished.url) {
+                finished.title = title
+            }
+            let file = URL(fileURLWithPath: path)
+            let stem = file.deletingPathExtension().lastPathComponent
+            let suffix = stem.range(of: #" \[fb-[0-9]+\]$"#, options: .regularExpression)
+            if let suffix {
+                var compactTitle = finished.title
+                while compactTitle.utf8.count > 175 { compactTitle.removeLast() }
+                let cleanStem = compactTitle + String(stem[suffix])
+                let renamed = VideoSmartNamer.renameIfNeeded(video: file, newStem: cleanStem, rootDir: rootDir)
+                finished.filePath = renamed.path
+            }
+        }
+        guard lock.withLock({ transfers[id]?.cancelled == false }) else { throw CancellationError() }
+        if finished.state == .done, finished.site != "Facebook", let path = finished.filePath,
+           let smartStem = VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig,
+                                                        postDescription: state.xPostDescription,
+                                                        uploader: state.mediaUploader,
+                                                        translatedVideo: finished.options?.subtitleMode == .translate) {
+            guard lock.withLock({ transfers[id]?.cancelled == false }) else { throw CancellationError() }
             let renamed = VideoSmartNamer.renameIfNeeded(video: URL(fileURLWithPath: path), newStem: smartStem, rootDir: rootDir)
             finished.filePath = renamed.path
             finished.title = renamed.deletingPathExtension().lastPathComponent
         }
-        let transcribe = finished.options?.transcribeForBilingual == true
-        guard finished.state == .done, finished.options?.subtitles == true || transcribe,
-              finished.options?.audioOnly == false, let path = finished.filePath else {
+        let explicit = finished.options?.explicitSingleSubtitleRequest == true
+        let transcribe = finished.options?.needsBilingualASR == true
+        guard finished.state == .done, explicit || finished.options?.subtitles == true || transcribe,
+              explicit || finished.options?.audioOnly == false, let path = finished.filePath else {
             update(finished)
             return true
         }
         let video = URL(fileURLWithPath: path)
         var subtitle = SubtitlePolisher.findSubtitle(for: video)
+        let checkMovieSubtitles = finished.options?.subtitles == true
+            && MovieSubtitleLookup.Release(video.lastPathComponent) != nil
+        let requestedSubtitleMode = finished.options?.subtitleMode ?? .original
+        if (checkMovieSubtitles || explicit) && subtitle == nil, finished.options?.audioOnly != true {
+            subtitle = SubtitlePolisher.extractEmbeddedSubtitle(for: video, preferForeign: requestedSubtitleMode == .translate,
+                                                               isCancelled: { self.lock.withLock { self.transfers[id]?.cancelled != false } })
+        }
+        if explicit, requestedSubtitleMode == .translate {
+            if let bilingual = SubtitlePolisher.editingSRTSource(for: video),
+               let content = try? String(contentsOf: bilingual, encoding: .utf8),
+               !SubtitlePolisher.parseASSPlainText(content).isEmpty {
+                finished.subtitleNotice = L("已使用已有双语字幕")
+                finished.subtitleResultStatus = .success
+                finished.subtitleOutputPath = bilingual.path
+                update(finished)
+                return true
+            }
+            if !subtitleConfig.isConfiguredForAI {
+                finished.subtitleNotice = subtitleConfig.skippedOnline
+                    ? L("媒体已下载，已跳过在线翻译。原字幕如有已保留，可在「视频字幕」中启用密钥后重试。")
+                    : L("媒体已下载，AI 字幕服务未配置；已有原字幕已保留。")
+                finished.subtitleResultStatus = .warning
+                update(finished)
+                return true
+            }
+        }
         if transcribe && subtitle == nil {
+            if explicit, let ffprobe = MediaRuntime.ffprobePath,
+               let probe = try? run(ffprobe, ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index",
+                                               "-of", "csv=p=0", video.path], id: id, state: state, output: nil),
+               probe.code == 0, String(decoding: probe.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                finished.subtitleNotice = L("媒体已下载，没有音轨，无法生成字幕。")
+                finished.subtitleResultStatus = .skipped
+                update(finished)
+                return true
+            }
+            if explicit && transcriptionTools() == nil {
+                finished.subtitleNotice = L("媒体已下载，没有原字幕；请在「视频字幕」设置中配置本机转写。")
+                finished.subtitleResultStatus = .warning
+                update(finished)
+                return true
+            }
             // 视频文件已下载完成，直接留在「已完成」原卡片上就地显示语音转写进度，不再退回「正在下载」。
             var working = finished
             working.state = .done
@@ -917,7 +1065,7 @@ final class VideoSiteRunner: @unchecked Sendable {
 
             let baseWorking = working
             let outcome = transcriptionTools().flatMap { tools in
-                try? SubtitleTranscriber.transcribe(video, tools: tools) { executable, args in
+                try? SubtitleTranscriber.transcribe(video, tools: tools, allowChinese: explicit, isCancelled: { self.lock.withLock { self.transfers[id]?.cancelled != false } }) { executable, args in
                     try self.run(executable, args, id: id, state: state, output: { _ in }, onStderr: { line in
                         guard let pct = SubtitleTranscriber.parseWhisperProgress(line: line) else { return }
                         var live = baseWorking
@@ -929,27 +1077,47 @@ final class VideoSiteRunner: @unchecked Sendable {
             }
             switch outcome {
             case .generated(let file): subtitle = file
+            case .noSpeech:
+                finished.subtitleNotice = L("媒体已下载，未检测到可转写的对白。")
+                finished.subtitleResultStatus = .skipped
+                update(finished)
+                return true
             case .skippedChinese:
                 finished.stage = nil
                 finished.subtitleProcessing = nil
                 finished.subtitleNotice = L("识别到中文原声，已跳过双语字幕。")
+                finished.subtitleResultStatus = .skipped
                 update(finished)
                 return true
             case nil:
                 finished.stage = nil
                 finished.subtitleProcessing = nil
                 finished.subtitleNotice = L("视频已下载，未能从原声生成字幕。")
+                finished.subtitleResultStatus = .warning
                 update(finished)
                 return true
             }
         }
         if wantsYouTubeSubtitles && subtitle == nil {
-            finished.subtitleNotice = hasTrack
-                ? L("视频已下载，字幕下载失败")
-                : L("视频已下载，未获取到原文字幕轨")
+            finished.subtitleNotice = explicit ? L("媒体已下载，未获取到原字幕。")
+                : (hasTrack ? L("视频已下载，字幕下载失败") : L("视频已下载，未获取到原文字幕轨"))
+            finished.subtitleResultStatus = .warning
         }
-        let config = subtitleConfig
-        let mode = transcribe ? .translate : finished.options?.subtitleMode ?? .original
+        if explicit && requestedSubtitleMode == .original && subtitle == nil && finished.subtitleResultStatus == nil {
+            finished.subtitleNotice = L("媒体已下载，未获取到原字幕。")
+            finished.subtitleResultStatus = .warning
+        }
+        var effectiveConfig = subtitleConfig
+        if explicit && requestedSubtitleMode == .translate {
+            effectiveConfig.bilingual = true
+            effectiveConfig.allowsDeepSeekSubtitleReview = false
+        }
+        let config = effectiveConfig
+        let mode = requestedSubtitleMode
+        if subtitle == nil && mode == .translate && finished.subtitleResultStatus == nil {
+            finished.subtitleNotice = L("视频已下载，但没有原字幕。可在设置中配置本地语音转写。")
+            finished.subtitleResultStatus = .warning
+        }
         if subtitle != nil && mode.isAI {
             // 视频文件已下完，直接在「已完成」原卡片上就地显示翻译进度条，不再占着「正在下载」。
             var translating = finished
@@ -961,33 +1129,51 @@ final class VideoSiteRunner: @unchecked Sendable {
             translating.subtitleNotice = L("提取术语中…")
             update(translating)
 
+            let downloadedSubtitle = subtitle
             let baseTranslating = translating
             let finalJob = finished
-            Task.detached(priority: .utility) {
-                let summary = await SubtitlePolisher.process(videoURL: video, config: config, mode: mode, chineseEnglish: transcribe, progress: { completed, total in
+            processSubtitles(id: id) {
+                let summary = await SubtitlePolisher.process(
+                    videoURL: video, config: config, mode: mode, chineseEnglish: transcribe && !explicit,
+                    translateChineseSource: explicit && requestedSubtitleMode == .translate,
+                    reuseOnlineChineseWithOriginal: checkMovieSubtitles, progress: { completed, total in
                     var job = baseTranslating
                     job.progress = max(0.05, min(0.99, Double(completed) / Double(max(1, total))))
-                    job.subtitleNotice = "\(completed)/\(total) " + L("条")
+                    job.subtitleNotice = "\(completed * 100 / max(1, total))%"
                     update(job)
                 })
+                guard !Task.isCancelled else { return }
+                if let source = downloadedSubtitle, let output = summary?.outputURL {
+                    SubtitlePolisher.organizeDownloadedOriginal(video: video, source: source, output: output)
+                }
                 var done = finalJob
                 done.state = .done
                 done.stage = nil
                 done.progress = 1.0
                 done.subtitleProcessing = nil
-                done.subtitleNotice = summary ?? L("字幕文件无法处理，已保留原文")
+                done.subtitleNotice = summary?.message ?? L("字幕文件无法处理，已保留原文")
+                done.subtitleResultStatus = summary?.status ?? .warning
+                done.subtitleDidTranslate = summary?.playsTranslationSound
+                done.subtitleOutputPath = summary?.outputURL?.path
                 update(done)
             }
             return true
         }
         update(finished)
-        if subtitle != nil && config.autoCleanStructure {
+        if subtitle != nil && (config.autoCleanStructure || (checkMovieSubtitles && mode == .original)) {
             let downloaded = finished
-            Task.detached(priority: .utility) {
-                let summary = await SubtitlePolisher.process(videoURL: video, config: config, mode: mode)
+            processSubtitles(id: id) {
+                let summary = await SubtitlePolisher.process(
+                    videoURL: video, config: config, mode: mode,
+                    reuseOnlineChineseWithOriginal: checkMovieSubtitles
+                )
+                guard !Task.isCancelled else { return }
                 var processed = downloaded
                 processed.subtitleProcessing = nil
-                processed.subtitleNotice = summary ?? L("字幕文件无法处理，已保留原文")
+                processed.subtitleNotice = summary?.message ?? L("字幕文件无法处理，已保留原文")
+                processed.subtitleResultStatus = summary?.status ?? .warning
+                processed.subtitleDidTranslate = summary?.playsTranslationSound
+                processed.subtitleOutputPath = summary?.outputURL?.path
                 update(processed)
             }
         }
@@ -996,15 +1182,10 @@ final class VideoSiteRunner: @unchecked Sendable {
 
     /// 兜底检查：若平台确实只提供了 VP9 / AV1 并被封装进 MP4，用 Mac 硬件编码转为标准 H.264 MP4，保证访达出缩略图、QuickTime 直接播。
     private func ensureMacCompatibleMP4(video: URL, id: UUID, state: JobState, finished: VideoJob, update: @escaping @Sendable (VideoJob) -> Void) {
-        guard video.pathExtension.lowercased() == "mp4", let ffmpeg = Thumbnails.ffmpeg else { return }
+        guard video.pathExtension.lowercased() == "mp4", let ffmpeg = ffmpegPath() else { return }
         let fm = FileManager.default
-        let ffprobeCandidates = [
-            MediaRuntime.ffprobePath,
-            URL(fileURLWithPath: ffmpeg).deletingLastPathComponent().appendingPathComponent("ffprobe").path,
-            "/opt/homebrew/bin/ffprobe",
-            "/usr/local/bin/ffprobe",
-        ].compactMap { $0 }
-        guard let ffprobe = ffprobeCandidates.first(where: fm.isExecutableFile(atPath:)),
+        guard let ffprobe = MediaRuntime.ffprobePath,
+              URL(fileURLWithPath: ffprobe).deletingLastPathComponent().path == URL(fileURLWithPath: ffmpeg).deletingLastPathComponent().path,
               let origSize = try? video.resourceValues(forKeys: [.fileSizeKey]).fileSize, origSize >= 65_536 else { return }
         guard let probe = try? run(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", video.path],
                                    id: id, state: state, output: nil),
@@ -1033,6 +1214,25 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
     }
 
+    /// Only try public metadata for an exact video whose existing title was unusable.
+    private func facebookPublicTitle(bin: String, url: String) -> String? {
+        guard LinkKind.facebookVideoID(url) != nil else { return nil }
+        let probe = VideoJob(url: url, title: url, site: "Facebook")
+        lock.withLock { transfers[probe.id] = Transfer() }
+        let timeout = DispatchWorkItem { self.cancel(probe.id) }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5, execute: timeout)
+        defer {
+            timeout.cancel()
+            lock.withLock { transfers[probe.id] = nil }
+        }
+        let args = ["--ignore-config", "--no-playlist", "--simulate", "--socket-timeout", "3",
+                    "--extractor-retries", "0", "--retries", "0", "--dump-single-json"]
+                    + LocalProxy.ytdlpArguments(for: url) + ["--", url]
+        guard let result = try? run(bin, args, id: probe.id, state: JobState(probe), output: nil),
+              result.code == 0 else { return nil }
+        return VideoSmartNamer.facebookPublicTitle(from: result.data, matching: url)
+    }
+
     private func run(_ bin: String, _ args: [String], id: UUID, state: JobState,
                      output: (@Sendable (String) -> Void)?,
                      onStderr: (@Sendable (String) -> Void)? = nil) throws -> (code: Int32, data: Data) {
@@ -1040,7 +1240,8 @@ final class VideoSiteRunner: @unchecked Sendable {
         process.executableURL = URL(fileURLWithPath: bin)
         process.arguments = args
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "\(MediaRuntime.binDir.path):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        // 只允许显式指定且已检查的媒体工具。没有可用工具时走单文件，不能从旧 PATH 降级。
+        env["PATH"] = "/usr/bin:/bin"
         process.environment = env
         process.standardInput = FileHandle.nullDevice
         let stdout = Pipe()
@@ -1193,16 +1394,64 @@ final class VideoSiteRunner: @unchecked Sendable {
     func cancel(_ id: UUID) {
         lock.withLock {
             transfers[id]?.cancelled = true
+            postTasks[id]?.cancel()
             if let process = transfers[id]?.process, process.isRunning { process.terminate() }
         }
     }
 
     func cancelAll() {
         lock.withLock {
+            for task in postTasks.values { task.cancel() }
             for transfer in transfers.values {
                 transfer.cancelled = true
                 if let process = transfer.process, process.isRunning { process.terminate() }
             }
+        }
+    }
+}
+
+/// 数值越小，证据越具体。明确的观看限制和限流优先于通用验证提示、传输错误。
+enum VideoRestriction: Int {
+    case age, privateVideo, members, region, protected, limited, bot, login, verification
+
+    static func match(_ error: String) -> Self? {
+        let lower = error.lowercased()
+        func any(_ terms: String...) -> Bool { terms.contains(where: lower.contains) }
+        if any("confirm your age", "verify your age", "age-restricted", "age restricted", "年龄限制") { return .age }
+        if any("private video", "this video is private", "私密视频") { return .privateVideo }
+        if any("members-only", "members only", "join this channel", "channel members", "会员专享") { return .members }
+        if any("not available in your country", "not available in your region", "unavailable in your region",
+               "not made this video available in your country", "当前地区") { return .region }
+        // 视频编号也可能恰好有 drm 三个字母，不能单凭编号把人机验证报成版权限制。
+        if any("widevine", "fairplay", "数字版权") || (lower.contains("drm") &&
+            lower.range(of: #"\bdrm\b"#, options: .regularExpression) != nil) { return .protected }
+        if any("http error 429", "http 429", "too many requests", "rate limit", "is limiting downloads", "限流", "限制了下载请求") { return .limited }
+        if any("not a bot", "not a robot", "拒绝了这次下载验证", "rejected this download verification") { return .bot }
+        if any("sign in to view", "sign in to watch", "log in to view", "log in to watch", "login required", "sign-in required", "must be logged in",
+               "sign in if you have been granted access", "请在 youtube 确认登录状态", "check your sign-in status on youtube") { return .login }
+        // 不能仅凭“sign in to confirm”或旧版保存的笼统提示，倒推出人机验证或年龄限制。
+        if any("sign in to confirm", "验证身份", "requires verification", "验证原因未记录", "verification reason not recorded") { return .verification }
+        return nil
+    }
+
+    var message: String {
+        switch self {
+        case .age: L("此视频有年龄限制，请在 YouTube 确认年龄")
+        case .privateVideo: L("这是私密视频，请在 YouTube 确认观看权限")
+        case .members: L("这是会员专享视频，请在 YouTube 确认会员资格")
+        case .region: L("此视频在当前地区不可用")
+        case .protected: L("此视频受数字版权保护，无法下载")
+        case .limited: L("网站限制了下载请求，请稍后重试")
+        case .bot: L("YouTube 拒绝了这次下载验证")
+        case .login: L("请在 YouTube 确认登录状态和观看权限")
+        case .verification: L("YouTube 要求验证，验证原因未记录")
+        }
+    }
+
+    var offersOriginal: Bool {
+        switch self {
+        case .age, .privateVideo, .members, .bot, .login, .verification: true
+        case .region, .protected, .limited: false
         }
     }
 }
@@ -1219,20 +1468,70 @@ final class JobState: @unchecked Sendable {
     // 速度按最近 3 秒实际下到的字节自己算：yt-dlp 每个新分块都从头估，开头几个包能报出 200 MB/s（10-29 实测）
     private var samples: [(Date, Int64)] = []
     private var lastEmit = Date.distantPast
+    private var reportedMediaID: String?
     private var lastError: String?
+    private var restriction: VideoRestriction?
     private var challengeFailed = false
     private var plannedFilePath: String?
+    private var postDescription: String?
+    private var uploader: String?
     private let lock = NSLock()
 
     var currentFilePath: String? { lock.withLock { job.filePath } }
     var plannedDestination: String? { lock.withLock { plannedFilePath } }
+    var xPostDescription: String? { lock.withLock { postDescription } }
+    var mediaUploader: String? { lock.withLock { uploader } }
     func setFilePath(_ path: String) { lock.withLock { job.filePath = path } }
 
-    init(_ job: VideoJob) { self.job = job }
+    init(_ job: VideoJob) {
+        self.job = job
+        self.facebookInitialTitle = job.site == "Facebook" ? job.title : nil
+    }
+
+    private let facebookInitialTitle: String?
+    private var facebookRawTitle: String?
+
+    private func resolvedFacebookTitle(raw: String, uploader: String? = nil) -> String {
+        let fallback = VideoSmartNamer.facebookTitle(raw: "", url: job.url)
+        let primary = VideoSmartNamer.facebookTitle(raw: raw, url: job.url)
+        if primary != fallback {
+            return VideoSmartNamer.facebookTitle(raw: raw, url: job.url, uploader: uploader)
+        }
+        let hinted = VideoSmartNamer.facebookTitle(raw: facebookInitialTitle ?? "", url: job.url)
+        if hinted != fallback { return hinted }
+        return VideoSmartNamer.facebookTitle(raw: "", url: job.url, uploader: uploader)
+    }
 
     func apply(_ line: String) -> VideoJob? {
         lock.withLock {
-            if line.hasPrefix("SDTITLE ") { job.title = String(line.dropFirst(8)) }
+            if line.hasPrefix("SDTITLE ") {
+                let raw = String(line.dropFirst(8))
+                if job.site == "Facebook" {
+                    facebookRawTitle = raw
+                    job.title = resolvedFacebookTitle(raw: raw)
+                } else {
+                    job.title = raw
+                }
+            }
+            else if line.hasPrefix("SDMEDIAID ") {
+                let identity = String(line.dropFirst(10)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if job.site == "Facebook", identity.range(of: #"^[0-9]{1,24}$"#, options: .regularExpression) != nil {
+                    reportedMediaID = identity
+                }
+                return nil
+            }
+            else if line.hasPrefix("SDUPLOADER ") {
+                if let name = try? JSONDecoder().decode(String.self, from: Data(line.dropFirst(11).utf8)),
+                   !name.isEmpty, name != "NA" { uploader = String(name.prefix(220)) }
+                return nil
+            }
+            else if line.hasPrefix("SDXPOST ") {
+                if let body = try? JSONDecoder().decode(String.self, from: Data(line.dropFirst(8).utf8)),
+                   !body.isEmpty, body != "NA" {
+                    postDescription = String(body.prefix(2_048))
+                }
+                return nil
+            }
             else if line.hasPrefix("SDTHUMB ") { let t = String(line.dropFirst(8)); job.thumbnailURL = t == "NA" ? nil : t }
             else if line.hasPrefix("SDISLIVE ") {
                 let flag = String(line.dropFirst(9)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1308,7 +1607,8 @@ final class JobState: @unchecked Sendable {
                 if finishedParts >= parts { job.stage = audioOnly ? .converting : parts > 1 ? .merging : job.stage; job.speed = 0 }
                 else { job.stage = audioOnly || finishedParts > 0 ? .audio : .video }
                 // yt-dlp 每秒报几十次：只在换阶段时立即刷新，其余最多每 0.5 秒一次
-                guard job.stage != stage || now.timeIntervalSince(lastEmit) >= 0.5 else { return nil }
+                // Facebook 短片也立即报告首个阶段和最后一份实际传输状态，完成由落盘确认。
+                guard job.stage != stage || (job.site == "Facebook" && finished) || now.timeIntervalSince(lastEmit) >= 0.5 else { return nil }
                 lastEmit = now
             } else { return nil }
             return job
@@ -1340,7 +1640,11 @@ final class JobState: @unchecked Sendable {
     func recordDiagnostic(_ line: String) {
         lock.withLock {
             if line.hasPrefix("ERROR: ") {
-                lastError = String(line.dropFirst(7))
+                let error = String(line.dropFirst(7))
+                lastError = error
+                if let match = VideoRestriction.match(error), match.rawValue < (restriction?.rawValue ?? Int.max) {
+                    restriction = match
+                }
             } else if line.contains("challenge solving failed") || line.contains("No supported JavaScript runtime") {
                 challengeFailed = true
             }
@@ -1350,14 +1654,31 @@ final class JobState: @unchecked Sendable {
     var shouldRetryYouTube: Bool {
         lock.withLock {
             guard job.filePath == nil, let lastError else { return false }
-            return YtDlp.isConnectionError(lastError) || lastError.localizedCaseInsensitiveContains("HTTP Error 403")
+            let lower = lastError.lowercased()
+            guard restriction == nil, !lower.contains("http error 401") else { return false }
+            if lower.contains("http error 403") {
+                return lower.contains("video data") || lower.contains("fragment") || lower.contains("media data")
+            }
+            return YtDlp.isConnectionError(lastError)
+        }
+    }
+
+    var canFallBackAfterMetadataFailure: Bool {
+        lock.withLock {
+            guard let lastError else { return true }
+            let lower = lastError.lowercased()
+            return restriction == nil && !YtDlp.isConnectionError(lower)
+                && !lower.contains("video unavailable") && !lower.contains("this video is unavailable")
+                && !lower.contains("http error 403") && !lower.contains("http error 401")
         }
     }
 
     func beginRetry() {
         lock.withLock {
             lastError = nil
+            restriction = nil
             challengeFailed = false
+            reportedMediaID = nil
             parts = 1
             resetMediaProgress()
         }
@@ -1373,30 +1694,34 @@ final class JobState: @unchecked Sendable {
         }
     }
 
-    static func readableError(_ error: String?) -> String {
+    static func readableError(_ error: String?, youtube: Bool = true) -> String {
         guard let error else { return L("下载失败") }
         let lower = error.lowercased()
+        if let restriction = VideoRestriction.match(lower) {
+            return !youtube && restriction.offersOriginal ? L("此视频需要登录或相应的观看权限") : restriction.message
+        }
+        if youtube {
+            if lower.contains("http error 403") || lower.contains("http error 401") {
+                return L("YouTube 拒绝访问视频资源，原因未明")
+            }
+            if YtDlp.isConnectionError(lower) { return L("连接 YouTube 失败，请稍后重试") }
+            if lower.contains("video unavailable") || lower.contains("this video is unavailable") {
+                return L("YouTube 暂时无法提供这个视频")
+            }
+        }
         if lower.contains("no video could be found") || lower.contains("no video formats found")
             || lower.contains("there is no video") || lower.contains("no video for") {
             return L("这条帖子没有可下载的视频")
         }
-        if lower.contains("drm") || lower.contains("widevine") || lower.contains("fairplay") {
-            return L("此视频受数字版权保护，无法下载")
-        }
         if lower.contains("ffmpeg") && (lower.contains("not installed") || lower.contains("not found")) {
             return L("缺少 FFmpeg，无法合并音视频或转换格式")
         }
-        if lower.contains("sign in to confirm") || lower.contains("not a bot") {
-            return L("YouTube 需要验证身份，请检查代理节点或换一条线路后重试")
+        if lower.contains("no supported javascript runtime") {
+            return L("未找到兼容的 YouTube 解析组件")
         }
-        if lower.contains("no supported javascript runtime") || lower.contains("challenge solving failed") {
-            return L("缺少 YouTube 解析组件，请在「设置 → 下载」点击补齐组件后重试")
-        }
+        if lower.contains("challenge solving failed") { return L("未能解析 YouTube 播放器") }
         if lower.contains("private video") || lower.contains("video unavailable") || lower.contains("this video is unavailable") {
             return L("这个视频已被设为私密或不可访问")
-        }
-        if lower.contains("http error 429") {
-            return L("网站限制了下载请求，请稍后重试")
         }
         if lower.contains("http error 403") || lower.contains("http error 401") {
             return L("视频资源拒绝访问，可能需要登录或链接已过期；请返回网页重新侦测")
@@ -1409,6 +1734,18 @@ final class JobState: @unchecked Sendable {
         lock.withLock {
             job.speed = 0; job.stage = nil
             let size = job.filePath.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0))?[.size] as? Int64 }
+            if ok, job.site == "Facebook" {
+                job.title = resolvedFacebookTitle(raw: facebookRawTitle ?? job.title, uploader: uploader)
+                let requestedID = LinkKind.facebookVideoID(job.url)
+                let stem = job.filePath.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? ""
+                guard let reportedMediaID, requestedID == nil || requestedID == reportedMediaID,
+                      VideoSmartNamer.facebookFileMatches(stem, id: reportedMediaID) else {
+                    job.state = .failed
+                    job.filePath = nil
+                    job.error = L("未能确认下载文件属于这条 Facebook 视频，未标为完成")
+                    return job
+                }
+            }
             if ok, let size, size > 0 {
                 job.state = .done
                 job.total = size
@@ -1417,18 +1754,23 @@ final class JobState: @unchecked Sendable {
             }
             else {
                 job.state = .failed
+                let youtube = VideoSiteRunner.isYouTube(job.url)
+                if youtube, let restriction {
+                    job.error = restriction.message
+                    return job
+                }
                 // 抖音、小红书没带登录信息时 yt-dlp 的报错看不懂，直接告诉怎么办
                 // 抖音只能由扩展从页面里取直链，yt-dlp 必然失败（要签名）：直接告诉怎么办
                 job.error = (URL(string: job.url)?.host ?? "").hasSuffix("douyin.com")
                     ? L("请在浏览器里打开这个抖音视频，点扩展里的「下载这个视频」")
                     : SiteCookies.site(of: job.url) != nil && SiteCookies.ytdlpArguments(for: job.url).isEmpty
                     ? L("需要在浏览器里登录后，右键「用闪电全能下载这个视频」")
-                    : YtDlp.isConnectionError(lastError) && LocalProxy.isOverseas(job.url)
+                    : !youtube && YtDlp.isConnectionError(lastError) && LocalProxy.isOverseas(job.url)
                     ? L("连不上这个网站：需要科学上网，请检查网络设置")
                     : challengeFailed && (lastError?.localizedCaseInsensitiveContains("format is not available") ?? false)
-                    ? L("YouTube 播放器校验失败，请检查 JavaScript 运行环境和视频下载组件版本")
+                    ? L("未能解析 YouTube 播放器")
                     : ok && lastError == nil
-                    ? L("下载程序未生成可用的视频文件") : Self.readableError(lastError)
+                    ? L("下载程序未生成可用的视频文件") : Self.readableError(lastError, youtube: youtube)
             }
             return job
         }

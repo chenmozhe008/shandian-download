@@ -7,37 +7,26 @@ import SwiftUI
 enum BrowserExtension {
     static let folder = EngineConfig.supportDir.appendingPathComponent("BrowserExtension")
 
-    /// App 带的扩展版本；扩展和应用的版本号分别管理。
-    static var bundledVersion: String {
-        guard let u = Bundle.main.resourceURL?.appendingPathComponent("BrowserExtension/manifest.json"),
-              let d = try? Data(contentsOf: u), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return "" }
-        return o["version"] as? String ?? ""
+    /// 只向浏览器报告已完整写入、可重载的版本。安装失败不催用户刷新。
+    private static let publisher = ExtensionPublisher()
+    static var bundledVersion: String { publisher.publishedVersion }
+
+    static func reloadNotice(for browser: String) -> (text: String, action: String, help: String) {
+        let help = browser == "Chrome"
+            ? L("在 Chrome 扩展页，点击闪电卡片右下角的刷新图标。")
+            : L("在 Edge 扩展页，点击闪电卡片上的「重新加载」。")
+        return (L("扩展已更新，刷新后生效。"), L("去默认浏览器刷新"), help)
     }
 
-    static func install() {
-        guard let src = Bundle.main.resourceURL?.appendingPathComponent("BrowserExtension") else { return }
-        let fm = FileManager.default
-        let old = try? Data(contentsOf: folder.appendingPathComponent("manifest.json"))
-        let new = try? Data(contentsOf: src.appendingPathComponent("manifest.json"))
-        let oldJS = try? Data(contentsOf: folder.appendingPathComponent("background.js"))
-        let newJS = try? Data(contentsOf: src.appendingPathComponent("background.js"))
-        guard new != nil, old != new || oldJS != newJS else { return }
-        // 逐个文件覆盖，不删整个目录：浏览器正开着这个扩展
-        for f in (try? fm.subpathsOfDirectory(atPath: src.path)) ?? [] {
-            let s = src.appendingPathComponent(f), d = folder.appendingPathComponent(f)
-            var isDir: ObjCBool = false
-            fm.fileExists(atPath: s.path, isDirectory: &isDir)
-            if isDir.boolValue { try? fm.createDirectory(at: d, withIntermediateDirectories: true); continue }
-            try? fm.createDirectory(at: d.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? fm.removeItem(at: d)
-            try? fm.copyItem(at: s, to: d)
-        }
+    @discardableResult static func install() -> Bool {
+        guard let src = Bundle.main.resourceURL?.appendingPathComponent("BrowserExtension") else { return false }
+        return (try? publisher.publish(from: src, to: folder)) != nil
     }
 
     /// 扩展连上 App 的记录（`Chrome.full` 这样的键 → 时间），窗口据此显示状态。不读浏览器配置文件：新版系统上会弹隐私权限框
     static let statusChanged = Notification.Name("BrowserExtensionStatusChanged")
     static let versionKey = "extensionLastVersion"
-    static let dismissedReloadKey = "extensionReloadDismissedVersion"
+    static let dismissedReloadKey = "extensionReloadDismissedVersionsByBrowser"
 
     @MainActor static func markConnected(_ browser: String, store: Bool, version: String? = nil) {
         var seen = UserDefaults.standard.dictionary(forKey: seenKey) as? [String: Date] ?? [:]
@@ -62,25 +51,73 @@ enum BrowserExtension {
         (UserDefaults.standard.dictionary(forKey: versionKey) as? [String: String])?[browser]
     }
 
-    /// 当用户安装过完整版扩展、但当前跑着的扩展版本落后于 App 内置版本时，提示去浏览器点一次刷新
-    static var needsReloadBrowser: String? {
-        let current = bundledVersion
-        guard !current.isEmpty else { return nil }
-        if UserDefaults.standard.string(forKey: dismissedReloadKey) == current { return nil }
-        let seen = UserDefaults.standard.dictionary(forKey: seenKey) as? [String: Date] ?? [:]
-        let versions = UserDefaults.standard.dictionary(forKey: versionKey) as? [String: String] ?? [:]
-        for browser in ["Chrome", "Edge"] {
-            guard seen["\(browser).full"] != nil else { continue }
-            guard let reported = versions[browser], !reported.isEmpty else { return browser }
-            if reported.compare(current, options: .numeric) == .orderedAscending { return browser }
-        }
-        return nil
+    /// 只提醒需要重载的系统默认浏览器，不因别的浏览器也装了扩展而打开它。
+    static func reloadBrowser(defaultBundleID: String?, bundledVersion: String,
+                              seenFull: Set<String>, versions: [String: String],
+                              dismissed: [String: String]) -> String? {
+        guard let browser = browserName(bundleID: defaultBundleID),
+              !bundledVersion.isEmpty, seenFull.contains(browser), dismissed[browser] != bundledVersion else { return nil }
+        guard let reported = versions[browser], !reported.isEmpty else { return browser }
+        return reported.compare(bundledVersion, options: .numeric) == .orderedAscending ? browser : nil
     }
 
-    static func dismissReloadPrompt() {
+    static func browserName(bundleID: String?) -> String? {
+        switch bundleID {
+        case "com.google.Chrome": return "Chrome"
+        case "com.microsoft.edgemac": return "Edge"
+        default: return nil
+        }
+    }
+
+    private static var defaultBrowserBundleID: String? {
+        // 只查询 URL 的系统处理程序；不访问网络。
+        NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)
+            .flatMap { Bundle(url: $0)?.bundleIdentifier }
+    }
+
+    static func shouldSuggestSecondaryReload(browser: String, defaultBundleID: String?, installed: String?,
+                                              bundled: String, prompted: String?, dismissed: String?) -> Bool {
+        guard ["Chrome", "Edge"].contains(browser), browser != browserName(bundleID: defaultBundleID),
+              let installed, !installed.isEmpty, !bundled.isEmpty, prompted != bundled, dismissed != bundled
+        else { return false }
+        return installed.compare(bundled, options: .numeric) == .orderedAscending
+    }
+
+    @MainActor static func secondaryReloadVersion(for browser: String) -> String? {
+        let prefs = UserDefaults.standard
+        let target = bundledVersion
+        let shown = prefs.dictionary(forKey: secondaryNoticeKey) as? [String: String] ?? [:]
+        let dismissed = prefs.dictionary(forKey: dismissedReloadKey) as? [String: String] ?? [:]
+        return shouldSuggestSecondaryReload(browser: browser, defaultBundleID: defaultBrowserBundleID,
+                                           installed: installedVersion(for: browser), bundled: target,
+                                           prompted: shown[browser], dismissed: dismissed[browser]) ? target : nil
+    }
+
+    private static let secondaryNoticeKey = "secondaryExtensionReloadNoticedVersions"
+    @MainActor static func markSecondaryReloadNotice(for browser: String, version: String) {
+        let prefs = UserDefaults.standard
+        var shown = prefs.dictionary(forKey: secondaryNoticeKey) as? [String: String] ?? [:]
+        shown[browser] = version
+        prefs.set(shown, forKey: secondaryNoticeKey)
+    }
+
+    static var needsReloadBrowser: String? {
+        let browserID = defaultBrowserBundleID
+        let prefs = UserDefaults.standard
+        let seen = prefs.dictionary(forKey: seenKey) as? [String: Date] ?? [:]
+        let seenFull = Set(seen.keys.filter { $0.hasSuffix(".full") }.map { String($0.dropLast(5)) })
+        return reloadBrowser(defaultBundleID: browserID, bundledVersion: bundledVersion, seenFull: seenFull,
+                             versions: prefs.dictionary(forKey: versionKey) as? [String: String] ?? [:],
+                             dismissed: prefs.dictionary(forKey: dismissedReloadKey) as? [String: String] ?? [:])
+    }
+
+    static func dismissReloadPrompt(for browser: String) {
         let current = bundledVersion
         if !current.isEmpty {
-            UserDefaults.standard.set(current, forKey: dismissedReloadKey)
+            let prefs = UserDefaults.standard
+            var dismissed = prefs.dictionary(forKey: dismissedReloadKey) as? [String: String] ?? [:]
+            dismissed[browser] = current
+            prefs.set(dismissed, forKey: dismissedReloadKey)
         }
         NotificationCenter.default.post(name: statusChanged, object: nil)
     }
@@ -351,9 +388,15 @@ struct BrowserSetupView: View {
             let buttonTitle = fullStatus.outdated ? L("手动更新") : (fullStatus.installed ? L("打开扩展页") : L("手动安装"))
             installCell(fullStatus, title: buttonTitle, prominent: !fullStatus.installed || fullStatus.outdated, enabled: app != nil) {
                 guard let app else { return }
-                BrowserExtension.install()
+                guard BrowserExtension.install() else {
+                    let alert = NSAlert()
+                    alert.messageText = L("浏览器扩展未能更新")
+                    alert.informativeText = L("请确认磁盘空间充足后重试。无需重新安装浏览器。")
+                    alert.runModal()
+                    return
+                }
                 if fullStatus.outdated || fullStatus.installed {
-                    BrowserExtension.dismissReloadPrompt()
+                    BrowserExtension.dismissReloadPrompt(for: name)
                 } else {
                     NSWorkspace.shared.activateFileViewerSelecting([BrowserExtension.folder])
                 }

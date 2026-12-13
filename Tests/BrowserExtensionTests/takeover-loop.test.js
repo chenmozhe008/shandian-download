@@ -5,14 +5,17 @@ const code = fs.readFileSync('browser-extension/background.js', 'utf8');
 const fragment = code.slice(code.indexOf('const SMALL ='), code.indexOf('chrome.contextMenus.onClicked'));
 let listener, sent = 0, cancelled = 0;
 const context = {
-  URL, Date, Map, Set, setTimeout: () => {},
-  sendToApp: async () => { sent++; return true; },
+  URL, Date, Map, Set, STATUS: 'http://127.0.0.1/status', setTimeout: (fn, ms) => { if (ms !== 2500) fn(); return 0; },
+  postBrowserHandoff: async () => { sent++; return "accepted"; },
   enabled: async () => true,
+  automaticHandoffReady: async () => "fixture-epoch",
+  refreshBadge: async () => {},
+  crypto: require("node:crypto"), AbortSignal, clearTimeout: () => {},
   chrome: {
     runtime: { id: 'self', getPlatformInfo: async () => ({}) },
-    downloads: { onCreated: { addListener: fn => { listener = fn; } }, cancel: async () => { cancelled++; }, erase: async () => {}, download: () => {} },
+    downloads: { onChanged: { addListener() {} }, onCreated: { addListener: fn => { listener = fn; } }, pause: async () => {}, cancel: async () => { cancelled++; }, erase: async () => {}, download: () => {} },
   },
-  fetch: async () => ({ json: async () => ({ state: 'none' }) }),
+  fetch: async () => ({ ok: true, json: async () => ({ state: 'done' }) }),
 };
 vm.createContext(context);
 vm.runInContext(fragment, context);

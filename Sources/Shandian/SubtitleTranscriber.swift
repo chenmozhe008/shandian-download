@@ -180,6 +180,7 @@ enum SubtitleTranscriber {
     enum Outcome {
         case generated(URL)
         case skippedChinese
+        case noSpeech
     }
 
     static var configuredTools: Tools? {
@@ -194,6 +195,8 @@ enum SubtitleTranscriber {
     static func transcribe(
         _ video: URL,
         tools: Tools,
+        allowChinese: Bool = false,
+        isCancelled: () -> Bool = { Task.isCancelled },
         run: (String, [String]) throws -> Bool
     ) throws -> Outcome? {
         let fm = FileManager.default
@@ -203,6 +206,7 @@ enum SubtitleTranscriber {
         let wav = work.appendingPathComponent("audio.wav")
         guard try run(tools.ffmpeg, ["-nostdin", "-v", "error", "-i", video.path, "-map", "0:a:0",
                                      "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav.path]) else { return nil }
+        if allowChinese && isSilentPCM16Wave(wav) { return .noSpeech }
         let output = work.appendingPathComponent("transcript")
         // -mc 0 禁用跨段文本上下文，-sns 抑制非语音 token，防止纯音乐/静音段无限复读上一句；
         // -sow 按词切分；-dtw 启用动态时间规整（DTW）并输出完整 JSON (-ojf)，
@@ -218,9 +222,10 @@ enum SubtitleTranscriber {
         let metadata = try? Data(contentsOf: output.appendingPathExtension("json"))
         let dtwCues = metadata.flatMap(cuesFromWhisperJSON)
         let cues = (dtwCues?.isEmpty == false) ? dtwCues! : SubtitlePolisher.parse(text)
-        guard !cues.isEmpty else { return nil }
+        guard !cues.isEmpty else { return allowChinese ? .noSpeech : nil }
+        if allowChinese && SubtitlePolisher.prepareTranslationCues(cues, resolveRollingOverlap: false).isEmpty { return .noSpeech }
         let language = metadata.flatMap(sourceLanguage)
-        if language == "zh" || (language == nil && SubtitlePolisher.isChineseContent(cues)) {
+        if !allowChinese && (language == "zh" || (language == nil && SubtitlePolisher.isChineseContent(cues))) {
             return .skippedChinese
         }
         let stem = video.deletingPathExtension().lastPathComponent
@@ -228,8 +233,54 @@ enum SubtitleTranscriber {
         let finalSRT = (dtwCues?.isEmpty == false)
             ? (SubtitlePolisher.renderSRT(cues).data(using: .utf8) ?? srt)
             : srt
+        guard !isCancelled() else { throw CancellationError() }
         try finalSRT.write(to: target, options: .withoutOverwriting)
         return .generated(target)
+    }
+
+    /// Only classify audio that is effectively digital silence. Unknown headers,
+    /// malformed files and quiet but nonzero recordings still go to transcription.
+    static func isSilentPCM16Wave(_ file: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        defer { try? handle.close() }
+        func number(_ bytes: Data, _ offset: Int, _ width: Int) -> UInt64 {
+            (0..<width).reduce(0) { $0 | UInt64(bytes[offset + $1]) << ($1 * 8) }
+        }
+        do {
+            guard let riff = try handle.read(upToCount: 12), riff.count == 12,
+                  String(decoding: riff.prefix(4), as: UTF8.self) == "RIFF",
+                  String(decoding: riff.suffix(4), as: UTF8.self) == "WAVE" else { return false }
+            var pcm16 = false
+            for _ in 0..<64 {
+                guard let header = try handle.read(upToCount: 8), header.count == 8 else { return false }
+                let size = number(header, 4, 4)
+                let name = String(decoding: header.prefix(4), as: UTF8.self)
+                let start = try handle.offset()
+                if name == "fmt " {
+                    guard size >= 16, let format = try handle.read(upToCount: 16), format.count == 16 else { return false }
+                    pcm16 = number(format, 0, 2) == 1 && number(format, 14, 2) == 16
+                } else if name == "data" {
+                    guard pcm16, size > 0, size % 2 == 0, size < UInt64(UInt32.max) else { return false }
+                    var remaining = size
+                    while remaining > 0 {
+                        let count = Int(min(remaining, 64 * 1024))
+                        guard let samples = try handle.read(upToCount: count), samples.count == count else { return false }
+                        let isQuiet = samples.withUnsafeBytes { raw -> Bool in
+                            let bytes = raw.bindMemory(to: UInt8.self)
+                            return stride(from: 0, to: bytes.count, by: 2).allSatisfy {
+                                let sample = Int16(bitPattern: UInt16(bytes[$0]) | (UInt16(bytes[$0+1]) << 8))
+                                return abs(Int(sample)) <= 4
+                            }
+                        }
+                        guard isQuiet else { return false }
+                        remaining -= UInt64(count)
+                    }
+                    return true
+                }
+                try handle.seek(toOffset: start + size + (size % 2))
+            }
+        } catch { return false }
+        return false
     }
 
     /// 从 whisper-cli `-ojf` 完整 JSON 中提取每个词的 `t_dtw`（10ms 为单位）精确时间轴，
@@ -258,7 +309,7 @@ enum SubtitleTranscriber {
             // 避免与上一条字幕时间重叠：优先保证新开口的字幕准时出现
             if !result.isEmpty && result[result.count - 1].endMs > clampedStart {
                 let prev = result[result.count - 1]
-                let trimmedEnd = max(prev.startMs + 300, clampedStart - 40)
+                let trimmedEnd = max(prev.startMs + 10, clampedStart - 40)
                 result[result.count - 1].endMs = min(prev.endMs, trimmedEnd)
             }
             result.append(SubtitlePolisher.Cue(startMs: clampedStart, endMs: clampedEnd, text: cleaned))
@@ -281,6 +332,38 @@ enum SubtitleTranscriber {
             guard silenceHallucinations.contains(normalized) else { return false }
             let gapFromPrev = result.last.map { startMs - $0.endMs } ?? startMs
             return gapFromPrev >= 3000
+        }
+
+        func splitTimedPhrases(_ tokens: [WordToken]) -> [[WordToken]] {
+            let text = tokens.map(\.text).joined().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let sentences = text.replacingOccurrences(of: #"(?<=[.!?])\s+(?=[A-Z])"#,
+                                                       with: "\n", options: .regularExpression)
+            let phrases = sentences.split(separator: "\n").flatMap { sentence in
+                SubtitlePolisher.splitTextNaturally(String(sentence), maxChars: 68, isCJK: false)
+            }
+            guard phrases.count > 1 else { return [tokens] }
+
+            var offsets = Set<Int>()
+            var offset = 0
+            for phrase in phrases.dropLast() {
+                offset += phrase.count(where: { !$0.isWhitespace })
+                offsets.insert(offset)
+            }
+            var groups: [[WordToken]] = []
+            var start = 0
+            offset = 0
+            for (index, token) in tokens.enumerated() {
+                if index > start, offsets.contains(offset), token.dtwMs >= 0,
+                   token.dtwMs - tokens[start].dtwMs >= 650 {
+                    groups.append(Array(tokens[start..<index]))
+                    start = index
+                }
+                offset += token.text.count(where: { !$0.isWhitespace })
+            }
+            if start < tokens.count {
+                groups.append(Array(tokens[start...]))
+            }
+            return groups
         }
 
         for seg in segments {
@@ -307,7 +390,7 @@ enum SubtitleTranscriber {
             }
             usedAnyDTW = true
 
-            // 按词间 ≥ 1.0s 停顿切分子段（仅在词边界处切分，不从子词中间切断）
+            // 先按长停顿切分，再在有 DTW 时间的句子或意群边界切分。
             var groups: [[WordToken]] = []
             var current: [WordToken] = []
             var lastValidDtw: Int? = nil
@@ -325,7 +408,7 @@ enum SubtitleTranscriber {
             }
             if !current.isEmpty { groups.append(current) }
 
-            for group in groups {
+            for group in groups.flatMap(splitTimedPhrases) {
                 let text = group.map(\.text).joined()
                 let groupDtw = group.compactMap { $0.dtwMs >= 0 ? $0.dtwMs : nil }
                 guard let firstDtw = groupDtw.first, let lastDtw = groupDtw.last else { continue }

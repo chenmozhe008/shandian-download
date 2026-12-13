@@ -53,11 +53,15 @@ final class ClipboardWatcher {
 
     private func show(_ links: [String]) {
         close()
-        if links.count == 1, LinkKind.of(links[0]) == .videoSite {
+        if links.count == 1, LinkKind.douyinBrowserURL(links[0]) == nil, LinkKind.of(links[0]) == .videoSite {
             VideoSiteRunner.prefetchSubtitles(for: links[0])
         }
-        let view = ClipboardPopup(links: links,
-                                  onAccept: { [weak self] in self?.close(); self?.store?.addFromPopup(links) },
+        let douyin = links.filter { LinkKind.douyinBrowserURL($0) != nil }
+        let downloads = links.filter { LinkKind.douyinBrowserURL($0) == nil }
+        let view = ClipboardPopup(links: downloads.isEmpty ? douyin : downloads,
+                                  douyinLinks: douyin,
+                                  onOpenDouyin: { [weak self] in self?.close(); DownloadStore.openDouyinLinks(douyin) },
+                                  onAccept: { [weak self] in self?.close(); self?.store?.addFromPopup(downloads) },
                                   onOpenWeb: { [weak self] in
                                       self?.close()
                                       for link in links {
@@ -95,12 +99,15 @@ final class ClipboardWatcher {
 
 private struct ClipboardPopup: View {
     let links: [String]
+    let douyinLinks: [String]
+    let onOpenDouyin: () -> Void
     let onAccept: () -> Void
     let onOpenWeb: () -> Void
     let onIgnore: () -> Void
 
     var body: some View {
         let first = links[0]
+        let douyinOnly = LinkKind.douyinBrowserURL(first) != nil
         let kind = LinkKind.of(first)
         let hasBaiduShare = links.contains { LinkKind.baiduShareURL($0) != nil }
         let hasQuarkShare = links.contains { LinkKind.quarkShareURL($0) != nil }
@@ -112,7 +119,9 @@ private struct ClipboardPopup: View {
         HStack(alignment: .top, spacing: 12) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 52, height: 52)
             VStack(alignment: .leading, spacing: 4) {
-                Text(links.count > 1 ? String(localized: "剪贴板中有 \(links.count) 个链接") :
+                Text(douyinOnly ? String(localized: "检测到 \(douyinLinks.count) 条抖音分享链接") :
+                       !douyinLinks.isEmpty ? String(localized: "检测到 \(links.count) 条下载链接、\(douyinLinks.count) 条抖音分享链接") :
+                       links.count > 1 ? String(localized: "剪贴板中有 \(links.count) 个链接") :
                        hasBaiduShare ? L("检测到百度网盘分享链接") :
                        hasQuarkShare ? L("检测到夸克网盘分享链接") :
                        hasAlipanShare ? L("检测到阿里云盘分享链接") :
@@ -120,14 +129,17 @@ private struct ClipboardPopup: View {
                        isWeChatShare ? L("检测到视频号链接") :
                        isXVideo ? L("检测到 X 视频") : L("检测到下载链接"))
                     .font(.system(size: 15, weight: .semibold))
-                if !isPanShare && !isWeChatShare {
+                if !douyinOnly && !isPanShare && !isWeChatShare {
                     let rawName = DownloadStore.displayName(first)
                     let displayText = (kind == .magnet || kind == .torrentFile) ? PrettyTitle.clean(rawName) : rawName
                     Text(displayText)
                         .font(.system(size: 14)).lineLimit(1)
                         .truncationMode(kind == .videoSite ? .tail : .middle)
                 }
-                if hasBaiduShare {
+                if !douyinLinks.isEmpty {
+                    Text(DownloadStore.douyinBrowserHelp)
+                        .font(.system(size: 12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if hasBaiduShare {
                     let hasPwd = URL(string: first).flatMap(LinkKind.sharePasscode) != nil
                     Text(hasPwd ? L("已自动识别提取码，请选择下载方式") : L("请选择用闪电下载，或在百度网盘中打开"))
                         .font(.system(size: 12.5)).foregroundStyle(.secondary)
@@ -152,8 +164,9 @@ private struct ClipboardPopup: View {
                 }
                 HStack(spacing: 8) {
                     // 浮窗不是活动窗口，系统按钮会变灰；自己画琥珀色，始终醒目
-                    Button(action: onAccept) {
-                        Text(hasBaiduShare ? L("闪电下载") :
+                    Button(action: douyinOnly ? onOpenDouyin : onAccept) {
+                        Text(douyinOnly ? L("在浏览器打开") : !douyinLinks.isEmpty ? L("下载其他链接") :
+                             hasBaiduShare ? L("闪电下载") :
                              hasXunleiShare ? (ThunderBridge.installed ? L("闪电下载") : L("打开迅雷云盘")) :
                              isWeChatShare ? L("下载视频号") : links.count > 1 ? L("全部下载") : L("下载"))
                             .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
@@ -161,7 +174,9 @@ private struct ClipboardPopup: View {
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.tint))
                     }
                     .buttonStyle(.plain)
-                    if hasBaiduShare {
+                    if !douyinLinks.isEmpty && !douyinOnly {
+                        Button(L("打开抖音链接"), action: onOpenDouyin)
+                    } else if hasBaiduShare {
                         Button(L("百度网盘打开"), action: onOpenWeb).controlSize(.large)
                     } else if hasXunleiShare && ThunderBridge.installed {
                         Button(L("网页打开"), action: onOpenWeb).controlSize(.large)

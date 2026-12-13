@@ -7,10 +7,12 @@
 
 **免费开源、无广告的跨平台下载工具（macOS & Windows）**
 
-「闪电」在于快：多连接分段、镜像测速优选、冷门 BT 没速度自动转交迅雷或云盘离线；<br>
-「全能」在于全：**YouTube、X、新片场、B 站、抖音、Facebook、Instagram、小红书、微信视频号**，**百度 / 阿里 / 夸克 / UC 四大网盘**，**电影磁力 / BT 种子 / ed2k / HTTP 直链**，**音效网站与网页音视频嗅探**，以及 **飞书文档视频一键打包** 与 **Hugging Face 模型批量下载**——常见想下载的，一个软件全部搞定。
+把链接交给闪电，管理下载、查看进度。macOS 版还可以为外文视频生成双语字幕，需要剪辑时另存 SRT，或交给 AI 助手跟进任务。
+
 
 [下载 Mac](https://github.com/chenmozhe008/shandian-download/releases/latest) · [下载 Windows](https://github.com/cgeek-dev/shandian-download/releases/latest) · [快速安装](#快速安装) · [English](README.en.md)
+
+**[Agent 快速开始](docs/AGENT.md) · [双语字幕指南](docs/SUBTITLES.md) · [字幕实测与已知限制](docs/SUBTITLE_BENCHMARK.md)**
 
 [![Release](https://img.shields.io/github/v/release/chenmozhe008/shandian-download?color=E0992F&label=Release)](https://github.com/chenmozhe008/shandian-download/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -28,9 +30,9 @@
 
 ## 主要功能
 
-- **常用资源全覆盖，连难下的都能下（全能）**：支持磁力、BT 种子、ed2k、HTTP 直链，还直接支持 **YouTube、X、新片场、B 站、抖音、Facebook、Instagram、小红书（无水印）、微信视频号**，以及 **百度 / 阿里 / 夸克 / UC 四大网盘**、**Hugging Face 模型仓库批量下载**、**飞书与轻雀文档音视频一键打包**、**音效网站与网页播放中隐藏音视频嗅探**——常见想下载的，一个软件统一管理。
+- **视频、网盘与常用链接**：支持磁力、BT 种子、ed2k、HTTP 直链，还直接支持 **YouTube、X、新片场、B 站、抖音、Facebook、Instagram、小红书（无水印）、微信视频号**，以及 **百度 / 阿里 / 夸克 / UC 四大网盘**、**Hugging Face 模型仓库批量下载**、**飞书与轻雀文档音视频一键打包**、**音效网站与网页播放中隐藏音视频嗅探**。能否获取取决于访问权限与站点支持。
 - **多连接提速，冷门资源不死等（闪电）**：HTTP 大文件自动分段并行、YouTube 4 路分片并发、**GitHub / Hugging Face** 公开文件自动测速选镜像并在中断时换站续传；磁力每次启动合并最新公开 tracker，冷门 BT 一直没速度时可自动转交本机迅雷或 PikPak 云盘离线，下完取回并清理云端副本。
-- **外语视频自动配中英双语字幕**：支持最高 4K 与仅音频，勾选字幕自动建独立文件夹；AI 模式先重排 YouTube 碎片断句并统一全片术语，输出带合理字号比例的 `.ass` 双语字幕，打开直接看，不和原英文轨冲突。
+- **外语视频自动配中英双语字幕**：支持最高 4K 与仅音频，勾选字幕自动建独立文件夹；AI 模式先重排 YouTube 碎片断句并统一全片术语，输出带合理字号比例的 `.ass` 双语字幕，保留双语 ASS 与原字幕；播放器未自动选中双语时，可手动选择。
 - **浏览器扩展一键联动**：搭配 Chrome / Edge 完整版扩展，在网页上点一下就能发给闪电；支持网页音视频实时侦测与波形试听、页面直链批量抓取，以及网盘和飞书 / 轻雀文档的一键批量保存。
 - **双端轻量好用，自动分类资料库**：同时支持 **macOS（SwiftUI）** 与 **Windows（Tauri，由 [@cgeek-dev](https://github.com/cgeek-dev) 独立开发与维护）**，内置电影 / 视频 / 网盘 / 其他文件自动分类资料库、定时下载、一键更新、边下边播与合集文件抽屉，免费无广告、不限速。
 
@@ -57,11 +59,13 @@ Mac 和 Windows 共用下面这段指令。带本机终端或桌面操作能力�
 
 FFmpeg 帮闪电把分开下载的画面和声音合成一个视频文件；Deno 是解析 YouTube 等网站所需的 JS 运行时。**两者都不需要你手动安装**：闪电在下载视频时会自动检测并补齐，状态可在「设置 → 下载」里查看。
 
+优先使用本机兼容的 FFmpeg 和 ffprobe（同一套 9.1 或更新版本）。缺少时从 [Martin Riedl 的第三方构建站](https://ffmpeg.martin-riedl.de/) 单独下载固定的 9.1 版，校验压缩包、可执行文件和开发者签名后才启用，不替换你的系统工具。组件遵循 GPLv3 或更新版本，见[构建脚本](https://git.martin-riedl.de/ffmpeg/build-script)和 [FFmpeg 源码及许可](https://ffmpeg.org/legal.html)。
+
 只有自动补齐失败时，下载才会提示「缺少 FFmpeg」或「缺少 YouTube 解析组件」。此时按下面的顺序处理：
 
-1. **先点应用内的一键补齐**：打开「设置 → 下载」，点「一键补齐组件」。组件从境外站点拉取，失败时先确认系统代理已开启，然后重试。
+1. **先点应用内的一键补齐**：打开「设置 → 下载」，点「一键补齐组件」。若网络或校验失败，请稍后重试，不要从不明站点单独下载程序。
 2. **仍失败时让 Agent 帮忙**：用 Codex、Claude Code 等有本机权限的 Agent 时，把这句发给它：「我用 Mac 下载视频，闪电提示缺少 FFmpeg。请检查有没有安装；需要安装时先告诉我，确认后帮我装好并验证。」
-3. **自己用 Homebrew 装**：在 Mac 上按 ⌘ + 空格，搜索并打开「终端」，输入 `brew install ffmpeg`，按回车。闪电会自动识别 `/opt/homebrew/bin` 与 `/usr/local/bin` 下的 FFmpeg。如果提示找不到 `brew`，macOS 15 及以上可先双击安装 [Homebrew 官方发布页](https://github.com/Homebrew/brew/releases/latest)里的 `.pkg` 安装包，然后重新打开「终端」再运行一次命令。macOS 14 可以请 Agent 帮忙选择兼容的 FFmpeg。
+3. **自己用 Homebrew 装**：在 Mac 上按 ⌘ + 空格，搜索并打开「终端」，输入 `brew install ffmpeg`，按回车。闪电会自动识别 `/opt/homebrew/bin` 与 `/usr/local/bin` 下兼容的 FFmpeg 和 ffprobe。如果提示找不到 `brew`，macOS 15 及以上可先双击安装 [Homebrew 官方发布页](https://github.com/Homebrew/brew/releases/latest)里的 `.pkg` 安装包，然后重新打开「终端」再运行一次命令。macOS 14 可以请 Agent 帮忙选择兼容的 FFmpeg。
 
 装好后重试这条视频即可。
 
@@ -117,7 +121,7 @@ curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/mast
 
 ### 1. 视频下载与双语字幕
 
-下载外语视频时自动建独立文件夹。选择 **AI 翻译（中外双语）** 后，程序先按换气停顿与语义边界重排碎片断句、提取全片术语表，采用严格 JSON 对齐翻译并无损封装为默认中文字幕轨，同时输出中文在上、原文在下的 **`.ass` 双语字幕**（中文 `PingFang SC` 加粗 38px 纯白细边、英文 `Helvetica Neue` 23px 浅灰紧贴下方）。无字幕轨的视频也支持本机 Whisper 一键识别原声并生成双语字幕，原字幕藏在隐藏备份里，右键随时可恢复。
+在 macOS 单个视频任务中，可选择不下载字幕、下载原字幕，或生成双语字幕。没有原字幕时可在安装转写组件后尝试识别原声。双语 ASS 适合播放，剪辑时可右键导出 SRT；播放未自动选中双语轨时，在播放器的字幕菜单切换。原字幕可恢复。见[双语字幕指南](docs/SUBTITLES.md)和[字幕实测与已知限制](docs/SUBTITLE_BENCHMARK.md)。
 
 <div align="center">
 <img src="docs/images/subtitle-translation-comparison-nasa.png" alt="同一帧 00:09.50 字幕处理前后对比：左侧碎片残句的原始自动字幕，右侧干净规范的中英双语 ASS" width="880">
@@ -125,7 +129,7 @@ curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/mast
 <sub>同一帧 00:09.50 实测对比（NASA 官方公版短片 <em>The Europa Concept</em>）：左侧原始自动字幕跨段截断，右侧为重排断句后的中英双语 ASS（<a href="https://www.youtube.com/watch?v=224QFgY9PTM&t=9s">示例视频</a>）</sub>
 </div>
 
-- 支持 **本机 Ollama（免费离线）** 及 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、Claude 等接口，默认关闭或降低思考档位以提速省费，点「测试连接」可自动拉取最新模型列表并验证当前模型可用。
+- 选本机 Ollama 离线翻译，或接入 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、Claude 等在线服务。API 密钥默认只在本次打开闪电时使用，选择「记住在这台 Mac」才会保存到系统钥匙串。测试连接和在线翻译都可能计费。
 - 也支持「只下载原字幕」（离线结构清理，不调 AI）或「仅下载音频（M4A）」。
 
 ### 2. 冷门 BT 没速度时自动离线接力
@@ -223,11 +227,15 @@ Windows 版同样支持双语 ASS 样式自定义、合集管理与统一队列�
 
 ---
 
+## 问题反馈（macOS）
+
+在「关于 → 反馈」打开 [GitHub 问题表单](https://github.com/chenmozhe008/shandian-download/issues/new?template=macos-bug.yml)（公开，需登录）。下载失败时也可右键任务，选择「导出脱敏诊断…」。TXT 只保存在本机，不会自动上传。可先检查文件，再用「复制给 Agent 的说明」让助手起草，确认后自行提交。不要附账号、Cookie、私人链接或原始日志。
+
 ## 常见问题
 
 - **macOS 打开提示「无法验证开发者」**：确认安装包来自本项目发布页后，前往「系统设置 → 隐私与安全性」，点「仍要打开」。
 - **Mac 下载视频时提示找不到 FFmpeg 或无法合并音视频**：闪电会自动补齐组件，失败时查看 [视频合并与解析组件](#mac-视频合并与解析组件ffmpeg--deno)。
-- **YouTube / 检查更新 / PikPak 连不上**：这些服务在境外，请先开启系统代理（闪电会自动跟随）。
+- **网页能播放，闪电却提示 YouTube 拒绝验证**：网页播放和下载是两次不同的请求。只有网站明确要求时才去原站核对登录或访问权限；登录不保证能下载。
 - **控制不了本机迅雷**：在「系统设置 → 隐私与安全性 → 辅助功能」里勾选闪电全能下载（已勾选仍无效时关掉重开一次）。
 - **修改默认保存路径**：在「设置 → 通用」中可按磁力/种子、视频平台、其他文件分别指定保存目录。
 
@@ -237,23 +245,17 @@ Windows 版同样支持双语 ASS 样式自定义、合集管理与统一队列�
 
 ### 接入 AI 工具（MCP，可选）
 
-内置本机 MCP 服务（仅在本机运行，支持提交任务、查进度、暂停和继续，**不能删除任务或文件**）。在「设置 → AI 工具」复制配置即可接入：
-
-| AI 工具 | 接入方式 |
-| --- | --- |
-| **Claude Code / Codex / Gemini CLI** | 在终端执行复制的安装命令 |
-| **ChatGPT 桌面版** | 设置 → MCP servers → Add server（STDIO），粘贴命令路径 |
-| **Claude Desktop / Cursor / VS Code / Trae / Windsurf** | 在各自 MCP 配置文件中粘贴生成的 `mcpServers` JSON |
+打开「设置 → Agent 工具 → 复制配置指令」，交给支持本机 MCP 的助手。先试一句：「列出闪电正在下载的任务。」找链接取决于助手的搜索能力，闪电负责接收链接、报告进度和按需生成字幕。查看[八个工具和完整示例](docs/AGENT.md)。
 
 ### 从源码构建
 
 - **macOS**：
   ```bash
   swift build -c release          # 编译 SwiftUI 应用
-  ./script/build_engine.sh        # 编译定制版 Gopeed v1.9.3 内核（需 Go 环境）
+  ./script/build_engine.sh        # 编译定制版 Gopeed v1.9.3 内核
   ./script/build_app.sh package   # 打包为 dist/闪电全能下载.app
   ```
-  下载内核补丁位于 `engine/shandian-gopeed-v1.9.3.patch`（含重启免重校验、全局限速、边下边播、限流退避重试等）。构建脚本中的路径请按本机环境调整。
+  下载内核补丁位于 `engine/shandian-gopeed-v1.9.3.patch`（含重启免重校验、全局限速、边下边播、限流退避重试等）。默认使用 Apple 芯片主机构建双架构内核。用 `DEVELOPER_DIR` 选择完整 Xcode，用 `SHANDIAN_ENGINE_BUILD_DIR` 指定独立缓存目录。
 - **Windows**：详见 [windows/README.md](windows/README.md)。
 
 ---

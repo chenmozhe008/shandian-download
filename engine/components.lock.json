@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "gopeed": {
+    "tag": "v1.9.3",
+    "commit": "a5cd53f94c18ac65add684b1113fa5f0b47cc4da",
+    "tree": "3e68c4705543ecfc0be7527ddf742c3e32b89930",
+    "patch": "shandian-gopeed-v1.9.3.patch",
+    "patchSHA256": "07ad0e90a79f4b9fee74dcd7efff9ecba00a1a848625e832018e6de25d06d9e8",
+    "toolchain": "go1.27.5",
+    "goArchiveSHA256": "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0"
+  },
+  "yt-dlp": {
+    "version": "2026.12.12",
+    "zipSHA256": "29148ce37b511c90c7df1972b0c42746b20eef22dfc307224a1364ca3b5e1991"
+  },
+  "deno": {
+    "fallback": "2.9.9",
+    "minimum": "2.3",
+    "zipSHA256": {
+      "aarch64-apple-darwin": "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d6f8a7dcfe925e17f",
+      "x86_64-apple-darwin": "a9b39ef1fb1839eb3a5c37573f3967ce43be4ea0cc0592cacec7a924b2f9e6cb"
+    }
+  },
+  "node": {
+    "minimumMajor": 22,
+    "install": false
+  },
+  "ffmpeg": {
+    "provider": "ffmpeg.martin-riedl.de",
+    "release": "9.1",
+    "team": "KU3N25YGLU",
+    "assets": {
+      "arm64": {
+        "base": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1",
+        "tools": {
+          "ffmpeg": {
+            "zipSHA256": "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1",
+            "zipBytes": 28623086,
+            "binarySHA256": "bc18dd239c4e699e080f0d92d3707004a160da54e12f8d4946e4145080143d40",
+            "binaryBytes": 66848272
+          },
+          "ffprobe": {
+            "zipSHA256": "6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd",
+            "zipBytes": 28541295,
+            "binarySHA256": "9f0f5582b5d59c26279309b71fa8d7e2cec23910a2dfb0212e6724f2e18a521d",
+            "binaryBytes": 66656944
+          }
+        }
+      },
+      "amd64": {
+        "base": "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1",
+        "tools": {
+          "ffmpeg": {
+            "zipSHA256": "35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e",
+            "zipBytes": 34064287,
+            "binarySHA256": "1d6e304464619a50c36dfc9a6a2f08bc124cef7f7901fa66158b9d5df1da9be2",
+            "binaryBytes": 95329264
+          },
+          "ffprobe": {
+            "zipSHA256": "41ca7b7cba7992e33f1da3f1bf54db8ec103a4d387b1bfac3162062e8b1074ad",
+            "zipBytes": 33959464,
+            "binarySHA256": "08628babfba2b69c83f5071586d75207feb698594304e4bee0c5c134a258f1d1",
+            "binaryBytes": 95121072
+          }
+        }
+      }
+    }
+  }
+}
