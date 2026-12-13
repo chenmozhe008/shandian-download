@@ -121,7 +121,9 @@ curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/mast
 
 ### 1. 视频下载与双语字幕
 
-在 macOS 单个视频任务中，可选择不下载字幕、下载原字幕，或生成双语字幕。没有原字幕时可在安装转写组件后尝试识别原声。双语 ASS 适合播放，剪辑时可右键导出 SRT；播放未自动选中双语轨时，在播放器的字幕菜单切换。原字幕可恢复。见[双语字幕指南](docs/SUBTITLES.md)和[字幕实测与已知限制](docs/SUBTITLE_BENCHMARK.md)。
+在 macOS 新建单个视频任务时，选「下载原字幕」不会调用翻译模型；选「生成双语字幕」会优先使用已有字幕，没有可用文字时再尝试本机语音转写。已经下载好的视频，右键就能补翻。
+
+**[第一次生成双语字幕](docs/SUBTITLES.md#从链接开始) · [没有原字幕](docs/SUBTITLES.md#没有原字幕时配置本机转写) · [导出 SRT 或带字幕视频](docs/SUBTITLES.md#观看剪辑和分享) · [缺组件或翻译失败](docs/SUBTITLES.md#按提示排查) · [断句、术语与实测](docs/SUBTITLE_BENCHMARK.md#翻译是怎么做的)**
 
 <div align="center">
 <img src="docs/images/subtitle-translation-comparison-nasa.png" alt="同一帧 00:09.50 字幕处理前后对比：左侧碎片残句的原始自动字幕，右侧干净规范的中英双语 ASS" width="880">

@@ -119,7 +119,7 @@ Install the browser extension when you want to download videos, cloud-drive file
 
 ### 1. Video Downloads & Bilingual Subtitles
 
-For a single video on macOS, choose no subtitles, original subtitles, or bilingual subtitles. If original captions are unavailable, local transcription can help when its components are installed. Use bilingual ASS for playback or export SRT for editing. If your player selects a different track, choose the bilingual ASS manually. See the [subtitle guide](docs/SUBTITLES.md#english).
+For a single video on macOS, choose no subtitles, original subtitles, or bilingual subtitles. If original captions are unavailable, local transcription can help when its components are installed. Use bilingual ASS for playback or export SRT for editing. If your player selects a different track, choose the bilingual ASS manually. See [setup, missing components and export](docs/SUBTITLES.md#english) or [what the sample tests actually measured](docs/SUBTITLE_BENCHMARK.md#english-summary).
 
 <div align="center">
 <img src="docs/images/subtitle-translation-comparison-nasa-en.png" alt="Before and after subtitle processing at 00:09.50: fragmented auto-captions vs clean bilingual ASS" width="880">
