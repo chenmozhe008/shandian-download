@@ -10,7 +10,7 @@ Manage downloads and follow their progress. On macOS, generate bilingual subtitl
 
 [Download for Mac](https://github.com/chenmozhe008/shandian-download/releases/latest) · [Download for Windows](https://github.com/cgeek-dev/shandian-download/releases/latest) · [Quick Install](#quick-install) · [简体中文](README.md)
 
-**[Agent quickstart](docs/AGENT.md#english) · [Subtitle guide](docs/SUBTITLES.md#english) · [Subtitle review and limitations](docs/SUBTITLE_BENCHMARK.md)**
+**[Agent quickstart](docs/AGENT.md#english) · [Subtitle guide](docs/SUBTITLES.md#english) · [Local and online translation tests](docs/SUBTITLE_BENCHMARK.md)**
 
 [![Release](https://img.shields.io/github/v/release/chenmozhe008/shandian-download?color=E0992F&label=Release)](https://github.com/chenmozhe008/shandian-download/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -119,7 +119,7 @@ Install the browser extension when you want to download videos, cloud-drive file
 
 ### 1. Video Downloads & Bilingual Subtitles
 
-For a single video on macOS, choose no subtitles, original subtitles, or bilingual subtitles. If original captions are unavailable, local transcription can help when its components are installed. Use bilingual ASS for playback or export SRT for editing. If your player selects a different track, choose the bilingual ASS manually. See [setup, missing components and export](docs/SUBTITLES.md#english) or [what the sample tests actually measured](docs/SUBTITLE_BENCHMARK.md#english-summary).
+For a single video on macOS, choose no subtitles, original subtitles, or bilingual subtitles. If original captions are unavailable, local transcription can help when its components are installed. Use bilingual ASS for playback or export SRT for editing. If your player selects a different track, choose the bilingual ASS manually. See [setup, missing components and export](docs/SUBTITLES.md#english) or [local vs. online translation tests](docs/SUBTITLE_BENCHMARK.md#english-summary).
 
 <div align="center">
 <img src="docs/images/subtitle-translation-comparison-nasa-en.png" alt="Before and after subtitle processing at 00:09.50: fragmented auto-captions vs clean bilingual ASS" width="880">
