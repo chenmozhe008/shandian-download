@@ -12,7 +12,7 @@
 
 [下载 Mac](https://github.com/chenmozhe008/shandian-download/releases/latest) · [下载 Windows](https://github.com/cgeek-dev/shandian-download/releases/latest) · [快速安装](#快速安装) · [English](README.en.md)
 
-**[Agent 快速开始](docs/AGENT.md) · [双语字幕指南](docs/SUBTITLES.md) · [本机与在线翻译实测](docs/SUBTITLE_BENCHMARK.md)**
+[Agent 快速开始](docs/AGENT.md) · [双语字幕使用说明](docs/SUBTITLES.md) · [字幕翻译测试记录](docs/SUBTITLE_BENCHMARK.md)
 
 [![Release](https://img.shields.io/github/v/release/chenmozhe008/shandian-download?color=E0992F&label=Release)](https://github.com/chenmozhe008/shandian-download/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -32,7 +32,7 @@
 
 - **视频、网盘与常用链接**：支持磁力、BT 种子、ed2k、HTTP 直链，还直接支持 **YouTube、X、新片场、B 站、抖音、Facebook、Instagram、小红书（无水印）、微信视频号**，以及 **百度 / 阿里 / 夸克 / UC 四大网盘**、**Hugging Face 模型仓库批量下载**、**飞书与轻雀文档音视频一键打包**、**音效网站与网页播放中隐藏音视频嗅探**。能否获取取决于访问权限与站点支持。
 - **多连接提速，冷门资源不死等（闪电）**：HTTP 大文件自动分段并行、YouTube 4 路分片并发、**GitHub / Hugging Face** 公开文件自动测速选镜像并在中断时换站续传；磁力每次启动合并最新公开 tracker，冷门 BT 一直没速度时可自动转交本机迅雷或 PikPak 云盘离线，下完取回并清理云端副本。
-- **外语视频自动配中英双语字幕**：支持最高 4K 与仅音频，勾选字幕自动建独立文件夹；AI 模式先重排 YouTube 碎片断句并统一全片术语，输出带合理字号比例的 `.ass` 双语字幕，保留双语 ASS 与原字幕；播放器未自动选中双语时，可手动选择。
+- 外语视频自动配中英双语字幕：支持最高 4K 与仅音频，勾选字幕自动建独立文件夹；AI 模式先重排 YouTube 碎片断句并统一全片术语，输出带合理字号比例的 `.ass` 双语字幕，保留双语 ASS 与原字幕；播放器未自动选中双语时，可手动选择。
 - **浏览器扩展一键联动**：搭配 Chrome / Edge 完整版扩展，在网页上点一下就能发给闪电；支持网页音视频实时侦测与波形试听、页面直链批量抓取，以及网盘和飞书 / 轻雀文档的一键批量保存。
 - **双端轻量好用，自动分类资料库**：同时支持 **macOS（SwiftUI）** 与 **Windows（Tauri，由 [@cgeek-dev](https://github.com/cgeek-dev) 独立开发与维护）**，内置电影 / 视频 / 网盘 / 其他文件自动分类资料库、定时下载、一键更新、边下边播与合集文件抽屉，免费无广告、不限速。
 
@@ -76,7 +76,7 @@ FFmpeg 帮闪电把分开下载的画面和声音合成一个视频文件；Deno
 
 - **画质上限受限**：YouTube、B 站等站点的高清流（1080p 及以上）只提供画面与声音分离的流，需要 FFmpeg 合并；已合好的单文件通常最高只到 720p。所以没有 FFmpeg 时，即使选了 1080p 或更高，实际拿到的往往只有 720p，且不会报错提示。
 - **音频不转码**：纯音频下载不再转成 m4a，可能得到 webm / opus 等格式，部分播放器不认。
-- **字幕无法内嵌**：字幕会以外挂文件形式保存，而不是封进视频里。
+- 默认另存外挂字幕。要把字幕压进画面，可在 macOS 版右键视频，选择「导出带字幕视频」。
 - **封面可能缺失**：站点封面取不到时，无法从视频里截帧。
 
 因此建议把 FFmpeg 装上，尤其是常下高清视频的情况。
@@ -121,9 +121,9 @@ curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/mast
 
 ### 1. 视频下载与双语字幕
 
-在 macOS 新建单个视频任务时，选「下载原字幕」不会调用翻译模型；选「生成双语字幕」会优先使用已有字幕，没有可用文字时再尝试本机语音转写。已经下载好的视频，右键就能补翻。
+视频已经下好时，在「已完成」中右键视频即可翻译，不用重新下载。新建单条视频任务时，也可以选择生成双语字幕或只保留原字幕。
 
-**[第一次生成双语字幕](docs/SUBTITLES.md#从链接开始) · [没有原字幕](docs/SUBTITLES.md#没有原字幕时配置本机转写) · [导出 SRT 或带字幕视频](docs/SUBTITLES.md#观看剪辑和分享) · [缺组件或翻译失败](docs/SUBTITLES.md#按提示排查) · [本机和 API 怎么选](docs/SUBTITLE_BENCHMARK.md#先说怎么选)**
+[双语字幕的播放、设置和导出](docs/SUBTITLES.md) · [字幕翻译测试记录](docs/SUBTITLE_BENCHMARK.md)
 
 <div align="center">
 <img src="docs/images/subtitle-translation-comparison-nasa.png" alt="同一帧 00:09.50 字幕处理前后对比：左侧碎片残句的原始自动字幕，右侧干净规范的中英双语 ASS" width="880">
@@ -131,7 +131,7 @@ curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/mast
 <sub>同一帧 00:09.50 实测对比（NASA 官方公版短片 <em>The Europa Concept</em>）：左侧原始自动字幕跨段截断，右侧为重排断句后的中英双语 ASS（<a href="https://www.youtube.com/watch?v=224QFgY9PTM&t=9s">示例视频</a>）</sub>
 </div>
 
-- 字幕不宜外发时，选本机 Ollama。希望少占电脑资源、可以联网时，可选 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、Claude 等在线服务，先试一分钟再跑长片。API 密钥默认只在本次打开闪电时使用，选择「记住在这台 Mac」才会保存到系统钥匙串。测试连接和在线翻译都可能计费。
+翻译可在 Mac 上运行，也可使用在线服务。使用在线服务时需要自己的 API 密钥，服务商可能计费。
 - 也支持「只下载原字幕」（离线结构清理，不调 AI）或「仅下载音频（M4A）」。
 
 ### 2. 冷门 BT 没速度时自动离线接力
@@ -265,5 +265,5 @@ Windows 版同样支持双语 ASS 样式自定义、合集管理与统一队列�
 ## 致谢与声明
 
 - **致谢**：[@cgeek-dev](https://github.com/cgeek-dev)（Windows 版开发与维护）· [Gopeed](https://github.com/GopeedLab/gopeed)（下载内核）· [yt-dlp](https://github.com/yt-dlp/yt-dlp)（视频解析）· [FFmpeg](https://ffmpeg.org)（音视频封装）
-- **声明**：本软件仅供个人下载有权获取的内容，请遵守各平台服务条款与当地法律法规；实际下载权限、画质、字幕轨与速度取决于目标站点及网络条件；使用在线 AI 字幕服务时，字幕文本会发送至你自行配置的服务商。README 截图与演示动图使用示例数据。
+- 声明：本软件仅供个人下载有权获取的内容，请遵守各平台服务条款与当地法律法规；实际下载权限、画质、字幕轨与速度取决于目标站点及网络条件；使用在线 AI 字幕服务时，字幕文本会发送至你自行配置的服务商。README 截图与演示动图使用示例数据。
 - **许可证**：[GPL-3.0](LICENSE)

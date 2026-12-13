@@ -1,95 +1,84 @@
-# 视频字幕 · 闪电 macOS 1.0
+# 在闪电里使用双语字幕
 
-[English](#english) · [翻译选型与实测](SUBTITLE_BENCHMARK.md) · [Agent 接入](AGENT.md)
+适用于闪电 macOS 1.0。
 
-## 先选你要的结果
+## 给已下载的视频添加字幕
 
-| 你想做什么 | 在闪电里怎么选 |
-| --- | --- |
-| 下载原作者的字幕，不做翻译 | 新建单条视频任务，在「字幕」选「下载原字幕」 |
-| 看外语教程，中英文一起显示 | 选好翻译服务，新建任务时选「生成双语字幕」 |
-| 给没有字幕的视频加字幕 | 先配置本机 Whisper，再选翻译服务 |
-| 视频已在「已完成」，想补翻或换译文 | 右键这条视频，选「AI 翻译」或「重新 AI 翻译」，无需重新下载 |
-| 给剪辑师交字幕，或给别人发带字的视频 | 右键选「导出剪辑用 SRT…」或「导出带字幕视频」 |
+1. 打开「已完成」。找到视频，右键选择「AI 翻译（中外双语）」。
+2. 等同一条视频的字幕处理结束，再播放。若只看到英文，打开播放器的字幕菜单，选同名的双语字幕。列表里没有这条字幕时，从视频所在文件夹手动载入同名的 `.zh-en.ass` 文件。
 
-## 选翻译服务
+不必重新下载视频。若菜单显示「AI 翻译成中文」，到「设置 → 视频字幕」开启「外语视频默认生成中外双语字幕」。首次使用先[设置翻译](#首次设置翻译)。已经翻过一次，可选「重新 AI 翻译」；在线重译可能再次计费。
 
-到「设置 → 视频字幕」，开启「在任务中提供 AI 字幕校对与翻译」。只需要下载原字幕，可以不开。
+## 下载视频时生成双语字幕
 
-| 场景 | 建议 | 要留意什么 |
-| --- | --- | --- |
-| 经常翻外语教程，片子较长，也愿意联网 | 先短试在线服务，例如 DeepSeek Flash | 需要服务商的 API 密钥，测试和翻译可能计费；先看一段有专名、数字和换人的对白 |
-| 字幕不宜发给在线服务，或希望不依赖外网翻译 | 选「本机 Ollama」，可从 Qwen3 8B 试起 | 首次下载模型需要联网和磁盘空间；翻译占用本机资源，长片先测一分钟 |
-| 有匹配的双语字幕，或只要原文 | 沿用已有字幕 | 不需要翻译密钥，也不必安装 Whisper |
+点「新建下载」，粘贴单条视频链接，在确认页的「字幕」中选择「生成双语字幕」。只想保留原文时，选「下载原字幕」，不会调用 AI 翻译。若粘贴后直接开始下载，可到「设置 → 下载」打开「新建任务时显示确认框」。
 
-**本机要等多久？** 一台 Apple M2 用 Qwen3 8B 处理带英文原字幕的 65 秒口播，约 22.4 秒生成双语 ASS。抽查仍发现串句和重复。这个时间不含下载、转写和人工校对；目前没有同片同原轨的在线全流程数据，不拿它来判断两种方式谁更快。详见[样片和实测条件](SUBTITLE_BENCHMARK.md)。
+有可用的原字幕时，闪电会先用它。如果视频只有人声，需要[设置语音转写](#给没有字幕的视频添加字幕)。可获取的字幕因网站和视频而异。
 
-### 本机 Ollama
+## 首次设置翻译
 
-在「翻译服务」选「本机 Ollama」。先打开 Ollama，回闪电点「重新检测」，再下载或选择一个模型，确认它显示「当前使用」。翻译不会把字幕发给云端 AI；影视字幕匹配是另一个功能，符合条件的片名仍可能用于在线查找。
+到「设置 → 视频字幕」，开启「在任务中提供 AI 字幕校对与翻译」。
 
-### 在线服务
+### 在线翻译
 
-1. 选服务，点「设置密钥」输入该服务的 API 密钥；之前存过则点「启用已存密钥」。这里不填 Mac 密码。
-2. 选模型，点「测试连接」。确认结果里写的是刚选的模型；能取得模型列表不代表模型可以翻译。
-3. 新密钥默认仅在本次打开闪电时使用。勾选「记住在这台 Mac」才会存入系统钥匙串；下次打开仍需启用。遇到提示时选「跳过在线翻译」，视频和能取得的原字幕照常下载。
-4. 在线翻译把字幕文字、密钥和可能用到的视频标题发给你选的服务，不上传视频文件。敏感资料优先用本机模型。
+适合愿意联网、不想在电脑上下载和运行翻译模型的用户。在「翻译服务」选服务商，例如 DeepSeek。点「设置密钥」输入该服务的 API 密钥，选模型，然后点「测试连接」。以前保存过密钥的，可以点「启用已存密钥」。
 
-## 从链接开始
+密钥默认仅在本次打开闪电时有效。选择「记住在这台 Mac」才会存到系统钥匙串。测试和翻译可能计费。在线服务会收到密钥、字幕文字，以及可能用于辨认专名的视频标题，不会收到视频文件。跳过在线翻译，不影响下载视频和能取得的原字幕。
 
-点「新建下载」，粘贴一条视频链接并进入确认页。在「字幕」里选「下载原字幕」或「生成双语字幕」。「下载原字幕」不调用 AI；若打开了自动字幕清理，闪电可能整理滚动重复和断句。没有确认页时，到「设置 → 下载」检查「新建任务时显示确认框」。频道、批量链接和普通文件直链不一定有字幕选项。
+### 本机翻译
 
-下载后回到「已完成」看原视频条目。视频已下好，字幕可能还在处理；等进度结束，再右键「在访达中显示」。
+字幕不适合交给在线服务时，在「翻译服务」选「本机 Ollama」。先安装并打开 Ollama，回到闪电点「重新检测」，下载或选择一个翻译模型。设置完成后，字幕翻译在 Mac 上运行。首次下载模型需要联网，翻译速度取决于电脑和模型。
 
-## 没有原字幕时配置本机转写
+[本机与在线字幕翻译测试](SUBTITLE_BENCHMARK.md)
 
-到「设置 → 视频字幕 → 无字幕视频语音转写」，检查 **FFmpeg、whisper-cli、语音模型**。FFmpeg 在「设置 → 下载 → 视频解析与合并组件」补齐；若检测到 Homebrew，可用设置里提供的按钮安装 whisper-cli。语音模型选一个预设下载，确认显示「当前使用」。
+## 给没有字幕的视频添加字幕
 
-Whisper 听的是第一条音轨，能把人声转成原文，不会识别印在画面上的字。要生成中文或双语，还需另选翻译服务。若影片有多条音轨，先确认第一条是你要的语言。
+打开「设置 → 视频字幕 → 无字幕视频语音转写」，确认 FFmpeg、whisper-cli 和语音模型都已就绪。FFmpeg 在「设置 → 下载 → 视频解析与合并组件」补齐；若设置里出现「一键安装 whisper-cli」，按提示安装。下载一个语音模型，确认显示「当前使用」。
 
-## 已经下载好的视频
+语音转写从视频的第一条音轨生成原文。要得到双语字幕，还需设置一种翻译服务。画面中已经印上去的文字无法用这个功能提取。
 
-在「已完成」单选仍在原位置的视频，右键发起翻译、重试或重译。闪电可使用同目录、同名的原文字幕（如 `示例.en.srt`），也可尝试读取视频内的文字字幕轨。若要手工提供原文，保留一份副本；已有原文备份时，重译会优先使用备份。通过「查找在线字幕…」找到的候选需核对发行版和时间轴。
+## 导出字幕
 
-完整重译后，旧译文可在视频旁的「字幕历史」查找。「恢复原字幕」恢复的是处理前的原文，可能清理未编辑的生成结果。要留当前译文或手工改过的版本，先另存。
+- 在播放器里开关字幕：保留视频旁的双语 ASS。一起移动或分享视频时，也带上这份文件。
+- 在剪辑软件里改字幕：右键选「导出剪辑用 SRT…」。SRT 只保留文字和时间。改动 SRT 不会改到原 ASS。
+- 发给别人，打开就能看见字幕：右键选「导出带字幕视频」。闪电会另存一个 MP4，字幕不能关闭，原视频不变。
 
-## 观看、剪辑和分享
+## 常见问题
 
-| 用途 | 文件 | 在哪里操作 |
-| --- | --- | --- |
-| 看视频时能开关字幕 | 双语 ASS，保留字幕样式 | 播放器未自动选中时，手动加载同名 `.zh-en.ass` |
-| 进剪辑软件改字、调时间 | SRT，保留文字与时间，不带排版 | 右键「导出剪辑用 SRT…」，从匹配的双语 ASS 另存 |
-| 发一个打开就有字的视频 | 带硬字幕的 MP4，字幕不能关闭 | 右键「导出带字幕视频」，原视频不变 |
+### 视频下好了，怎么没有字幕？
 
-先在播放器看一次再压制。压制会重新编码，占用时间和空间；编辑导出的 SRT 不会更新原 ASS。用改好的 SRT 交片时，从剪辑软件输出。
+在「已完成」查看原来那条视频。下载结束后，语音转写或翻译还可能在继续。如果任务已结束，先看是否有可用的原字幕；没有原字幕，再查语音转写。出现「部分字幕保留原文」时，先保留已生成的文件，检查服务或网络后再重试。
 
-## 按提示排查
+### 导出时提示缺少组件？
 
-| 遇到的问题 | 先检查 |
-| --- | --- |
-| 视频下完，找不到字幕 | 查看原任务是否还在处理；结束后检查有没有可用原轨、音轨或翻译服务 |
-| 合并或导出提示缺视频处理组件 | macOS 1.0：在「设置 → 下载 → 视频解析与合并组件」补齐 FFmpeg，再重试原操作 |
-| 只有英文，或画面上叠了两层字 | 在播放器手动选双语 ASS，关闭多余字幕轨 |
-| 提示部分字幕保留原文 | 暂时保留结果，排查服务或网络后再重试；交片前检查缺译处 |
-| 人名不对，或一句中文提前出现 | 连看前后两句，对照原声和原文。按[实测中的检查办法](SUBTITLE_BENCHMARK.md#三句一组怎么查)定位听写、翻译或时间轴问题 |
+macOS 1.0 可到「设置 → 下载 → 视频解析与合并组件」补齐 FFmpeg，然后回到原视频重新导出。不用重装翻译模型。
 
-## 把任务交给助手
+### 能找回上一次翻译吗？
 
-按[接入指引](AGENT.md)把闪电加入支持本机 MCP 的助手。翻译服务和密钥留在闪电里设置，不要发进聊天。可直接这样说：
+重译完成后，在视频旁的「字幕历史」找旧译文。「恢复原字幕」恢复的是处理前的原文，可能清理未编辑的生成字幕。要保留手工改过的字幕，先另存一份。
 
-> 给「已完成」里的这段视频做中英双语字幕，沿用闪电里的服务，不要重复下载。等字幕做好，再告诉我文件位置和有没有漏译提示。
+### 可以让助手翻译吗？
 
-提供单条视频链接或本机视频路径。提交后让助手用返回的编号查同一任务，不要反复提交。视频显示完成时，字幕可能还在处理。交付前要确认双语字幕文件存在，并看任务有没有「部分完成」或「未生成」的提示。压制视频、导出剪辑 SRT 和恢复原字幕仍用闪电右键菜单。
+按[接入说明](AGENT.md)给助手添加闪电，然后交给它一条视频链接或本机文件路径。让助手等字幕处理完成，再给出文件位置。密钥在闪电里设置，不要发到聊天里。导出带字幕视频和剪辑用 SRT 仍在闪电里操作。
 
 ## English
 
-This guide covers Shandian 1.0 for macOS.
+For Shandian 1.0 on macOS.
 
-- **Keep the source captions:** choose **Download Original Subtitles** when starting a single video download. No AI translation is used.
-- **Translate existing captions:** choose **Bilingual Subtitles**. Use an online provider for a short trial if sending subtitle text and paying for API usage are acceptable. Choose local Ollama if captions should stay off cloud AI services. Start with a short clip before processing a long video.
-- **No usable captions:** set up FFmpeg, whisper-cli and a local speech model first. Whisper transcribes the first audio track; the translation model then translates that text.
-- **Already downloaded:** right-click the video in the completed list to translate or retry. You do not need to download it again.
-- **Playback, editing and sharing:** load the bilingual ASS for playback, export SRT for editing, or export a separate MP4 with permanent subtitles. In macOS 1.0, install missing FFmpeg under **Settings → Download → Media Components**, then retry export.
-- **Online privacy:** the provider receives the key, caption text and possibly the title, not the video itself. New keys stay in memory for the session unless you choose to save them in macOS Keychain.
+### Watch a video with bilingual subtitles
 
-See [test results](SUBTITLE_BENCHMARK.md#english-summary) and [Agent setup](AGENT.md#english).
+In the completed list, right-click the video and choose bilingual AI translation. Open the video when subtitle processing finishes. If the player shows only the original language, select the bilingual track in its subtitle menu or load the matching `.zh-en.ass` file beside the video. There is no need to download the video again.
+
+To generate subtitles with a new download, choose bilingual subtitles in the confirmation window for the video. Choose original subtitles if you do not want AI translation.
+
+### Set up translation
+
+Open Settings → Video Subtitles. Use an online service if you prefer not to run a model on your Mac. Enter the provider's API key, choose the model and test the connection. Tests and translations may cost money. The provider receives the key, subtitle text and possibly the video title, not the video itself. Saving the key to macOS Keychain is optional.
+
+To keep subtitle translation local, select Ollama, start it and choose a downloaded model. If the video has speech but no usable captions, set up FFmpeg, whisper-cli and a speech model as well. Local transcription reads the first audio track.
+
+### Edit or share
+
+Keep the ASS file for playback. Export SRT to edit the text and timing, or export a separate MP4 to make the subtitles permanent. If export reports that FFmpeg is missing in macOS 1.0, install it from Settings → Download → Media Components and retry.
+
+[Translation tests](SUBTITLE_BENCHMARK.md#english) · [Agent setup](AGENT.md#english)

@@ -10,7 +10,7 @@ Manage downloads and follow their progress. On macOS, generate bilingual subtitl
 
 [Download for Mac](https://github.com/chenmozhe008/shandian-download/releases/latest) · [Download for Windows](https://github.com/cgeek-dev/shandian-download/releases/latest) · [Quick Install](#quick-install) · [简体中文](README.md)
 
-**[Agent quickstart](docs/AGENT.md#english) · [Subtitle guide](docs/SUBTITLES.md#english) · [Local and online translation tests](docs/SUBTITLE_BENCHMARK.md)**
+[Agent quickstart](docs/AGENT.md#english) · [Using bilingual subtitles](docs/SUBTITLES.md#english) · [Translation tests](docs/SUBTITLE_BENCHMARK.md#english)
 
 [![Release](https://img.shields.io/github/v/release/chenmozhe008/shandian-download?color=E0992F&label=Release)](https://github.com/chenmozhe008/shandian-download/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -30,7 +30,7 @@ Manage downloads and follow their progress. On macOS, generate bilingual subtitl
 
 - **Videos, cloud drives and common links**: Alongside magnet links, `.torrent` files, ed2k, and HTTP direct links, Shandian handles **YouTube, X, Bilibili, Douyin, Facebook, Instagram, Xiaohongshu (watermark-free), Xinpianchang, WeChat Channels**, **Baidu / Aliyun / Quark / UC Drives**, **Hugging Face model repository batch downloads**, **Feishu & Qingque Docs original media**, and **sound-effect / hidden web audio & video sniffing**. Availability depends on your permissions and the site.
 - **Fast by default, even on stalled torrents**: Multi-connection HTTP chunking, 4-way concurrent video fragments, automatic mirror racing for **GitHub & Hugging Face** with failover resume, fresh BitTorrent trackers with a fixed port, and automatic route switching to local Thunder or PikPak cloud offline when a torrent stalls at 0%.
-- **4K video with clean bilingual ASS subtitles**: Automatically saves video and subtitles into a dedicated folder. AI mode re-segments fragmented YouTube captions, keeps terminology consistent across the video, and writes a single styled bilingual `.ass` file for playback; if needed, select the bilingual track manually in your player.
+- 4K video with clean bilingual ASS subtitles: Automatically saves video and subtitles into a dedicated folder. AI mode re-segments fragmented YouTube captions, keeps terminology consistent across the video, and writes a single styled bilingual `.ass` file for playback; if needed, select the bilingual track manually in your player.
 - **One-click browser extension**: Click once in Chrome or Edge to send videos, cloud drive files, Feishu/Qingque attachments, sniffed web audio (with waveform preview), or bulk page links straight to Shandian.
 - **Native on macOS & Windows**: Built with **SwiftUI on macOS** and **Tauri on Windows** (independently maintained by [@cgeek-dev](https://github.com/cgeek-dev)). Includes auto-sorted libraries, stream-while-downloading, scheduled downloads, collection drawers, and one-click updates — completely free and ad-free.
 
@@ -74,7 +74,7 @@ Shandian does not fail. It falls back to single-file streams that already contai
 
 - **Resolution is capped.** Sites such as YouTube and Bilibili offer 1080p and above only as separate picture and sound streams, which need FFmpeg to merge. Single-file streams usually top out at 720p, so choosing 1080p or higher without FFmpeg generally still yields 720p, with no error to warn you.
 - **Audio is not transcoded.** Audio-only downloads are no longer converted to m4a, so you may get webm or opus, which some players cannot open.
-- **Subtitles are not embedded.** They are saved as sidecar files instead of being muxed into the video.
+- Subtitles are saved as separate files by default. To make them permanent, right-click the video in the macOS app and export a copy with subtitles.
 - **Covers may be missing.** When a site cover is unavailable, Shandian cannot capture a frame from the video itself.
 
 Installing FFmpeg is therefore worthwhile, especially if you download high-quality video often.
@@ -119,7 +119,9 @@ Install the browser extension when you want to download videos, cloud-drive file
 
 ### 1. Video Downloads & Bilingual Subtitles
 
-For a single video on macOS, choose no subtitles, original subtitles, or bilingual subtitles. If original captions are unavailable, local transcription can help when its components are installed. Use bilingual ASS for playback or export SRT for editing. If your player selects a different track, choose the bilingual ASS manually. See [setup, missing components and export](docs/SUBTITLES.md#english) or [local vs. online translation tests](docs/SUBTITLE_BENCHMARK.md#english-summary).
+To add subtitles to a video you already downloaded, right-click it in the completed list. You can also generate bilingual subtitles when starting a new video download.
+
+[Watch, set up and export subtitles](docs/SUBTITLES.md#english) · [Translation tests](docs/SUBTITLE_BENCHMARK.md#english)
 
 <div align="center">
 <img src="docs/images/subtitle-translation-comparison-nasa-en.png" alt="Before and after subtitle processing at 00:09.50: fragmented auto-captions vs clean bilingual ASS" width="880">
@@ -128,7 +130,7 @@ For a single video on macOS, choose no subtitles, original subtitles, or bilingu
 </div>
 
 - Use local Ollama or an online service such as DeepSeek, Kimi, Qwen, Doubao, GLM, OpenAI, Gemini or Claude. New API keys are session-only unless you choose to remember them in macOS Keychain. Connection tests and online translation may incur charges.
-- Also supports **Original subtitles only** (local cleanup, no AI) and **Audio only (M4A)**.
+- Also supports Original subtitles only (local cleanup, no AI) and Audio only (M4A).
 
 ### 2. Automatic Route Switching for Stalled Torrents
 
@@ -241,7 +243,7 @@ Use **About → Feedback** to [open a public GitHub issue](https://github.com/ch
 
 ### Built-in Local MCP (Optional)
 
-Open **Settings → Agent Tools** and copy the instructions to a client that supports local MCP. Try “List my active Shandian downloads.” Link discovery depends on the assistant; Shandian accepts links, reports progress and can generate subtitles. [All eight tools and examples](docs/AGENT.md#english).
+Open Settings → Agent Tools and copy the instructions to a client that supports local MCP. Try “List my active Shandian downloads.” Link discovery depends on the assistant; Shandian accepts links, reports progress and can generate subtitles. [All eight tools and examples](docs/AGENT.md#english).
 
 ### Building from Source
 
@@ -259,5 +261,5 @@ Open **Settings → Agent Tools** and copy the instructions to a client that sup
 ## Credits & License
 
 - **Credits**: [@cgeek-dev](https://github.com/cgeek-dev) (Windows edition) · [Gopeed](https://github.com/GopeedLab/gopeed) (download engine) · [yt-dlp](https://github.com/yt-dlp/yt-dlp) (video extraction) · [FFmpeg](https://ffmpeg.org) (muxing)
-- **Notice**: Download only content you have the right to access, and follow each site's terms of service and applicable laws. Availability, quality, subtitle tracks, and speeds depend on the target service and your network. When using an online AI subtitle provider, subtitle text is sent to the provider you configure. Screenshots and demos use sample data.
+- Notice: Download only content you have the right to access, and follow each site's terms of service and applicable laws. Availability, quality, subtitle tracks, and speeds depend on the target service and your network. When using an online AI subtitle provider, subtitle text is sent to the provider you configure. Screenshots and demos use sample data.
 - **License**: [GPL-3.0](LICENSE)
