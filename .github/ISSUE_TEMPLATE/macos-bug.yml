@@ -5,21 +5,23 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈！如果你使用的是 **Windows 版**，请返回上一页选择「Windows 版问题反馈」。
+        下载失败时，右键失败任务，选择「导出脱敏诊断…」。导出不会上传。检查文件后可选附上 TXT，附上后不必手抄版本和系统信息。
+        这是公开页面，请勿粘贴账号、Cookie、私人链接或未经处理的日志。
+        如果你使用的是 **Windows 版**，请返回上一页选择「Windows 版问题反馈」。
   - type: input
     id: version
     attributes:
       label: 应用版本 / App Version
-      placeholder: 例如：0.22.6
+      placeholder: 例如：1.0.0
     validations:
-      required: true
+      required: false
   - type: input
     id: system
     attributes:
-      label: 系统与芯片 / macOS & Chip
-      placeholder: 例如：macOS 15.3 / Apple M2 或 Intel
+      label: 系统版本 / macOS Version
+      placeholder: 例如：macOS 15.3
     validations:
-      required: true
+      required: false
   - type: textarea
     id: description
     attributes:
@@ -31,4 +33,4 @@ body:
     id: diagnostics
     attributes:
       label: 诊断信息或截图（可选）/ Diagnostics or Screenshots
-      description: 可在应用内使用「导出诊断信息」（不含路径、片名、链接和令牌）后粘贴，或直接拖入截图。
+      description: 请附上「导出脱敏诊断…」保存的 TXT，或拖入已遮挡个人信息的截图。

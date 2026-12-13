@@ -1,5 +1,5 @@
 var T = globalThis.T || ((text, values) => text.replace(/\{(\w+)\}/g, (_, key) => values?.[key]));  // 测试环境没有 i18n.js
-importScripts("i18n.js", "network-capture.js", "qingque-media.js", "ali.js", "quark.js", "wechat-channel.js");
+importScripts("i18n.js", "facebook-media.js", "media-groups.js", "network-capture.js", "qingque-media.js", "ali.js", "quark.js", "wechat-channel.js");
 
 async function cloudDownloadTab(sender, tabId) {
   if (sender?.tab?.id) return sender.tab;
@@ -48,15 +48,29 @@ async function enabled() {
 
 async function refreshBadge() {
   const on = await enabled();
-  await chrome.action.setBadgeText({ text: on ? "" : T("关") });
+  const snapshot = await chrome.storage.session?.get(null).catch(() => ({})) || {};
+  const needsReview = Object.entries(snapshot).some(([key, value]) => key.startsWith("browser-handoff:") && value?.needsReview);
+  await chrome.action.setBadgeText({ text: needsReview ? "!" : (on ? "" : T("关")) });
   await chrome.action.setBadgeBackgroundColor({ color: "#8E8E93" });
   await chrome.action.setTitle({ title: on ? T("闪电全能下载") : T("闪电全能下载：接管下载已关闭") });
 }
 
 // 网盘、登录后才能下的文件要带上浏览器的 Cookie、来源页和 UA，内核才能以同样身份下载
+// YouTube 下载器只使用公开信息。手动下载、浏览器接管和打包入口都不读取登录态。
+function isYouTubeTransfer(url, referrer) {
+  return [url, referrer].some(value => {
+    if (!value) return false;
+    try {
+      const host = new URL(value).hostname.toLowerCase().replace(/\.$/, "");
+      return /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|googlevideo\.com)$/.test(host);
+    } catch (_) { return false; }
+  });
+}
+
 async function headersFor(url, referrer) {
   const headers = { "User-Agent": navigator.userAgent };
   if (referrer) headers["Referer"] = referrer;
+  if (isYouTubeTransfer(url, referrer)) return headers;
   try {
     const cookies = await chrome.cookies.getAll({ url });
     if (cookies.length) headers["Cookie"] = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
@@ -67,8 +81,9 @@ async function headersFor(url, referrer) {
 // 抖音、小红书要登录才能拿到视频：把浏览器里这两家的登录信息一起交给 App（只在用户右键这两家的页面时）
 const LOGIN_SITES = ["douyin.com", "xiaohongshu.com", "xinpianchang.com"];
 
-async function loginCookies(url) {
-  const host = new URL(url).hostname;
+async function loginCookies(url, referrer) {
+  if (isYouTubeTransfer(url, referrer)) return undefined;
+  const host = new URL(referrer || url).hostname;
   const site = LOGIN_SITES.find((d) => host === d || host.endsWith("." + d));
   if (!site) return undefined;
   const cookies = await chrome.cookies.getAll({ domain: site });
@@ -77,7 +92,7 @@ async function loginCookies(url) {
 
 // 页面里正在播的视频：浏览器已经拿到了真实地址，直接下它，不用再让下载工具去解析页面
 // （10-28 抖音网页加了签名校验，yt-dlp 拿不到；「精选」这类信息流页面地址里也没有视频编号）
-function pickPlayingVideo() {
+function pickPlayingVideo(clickedDouyinID) {
   const area = (v) => {
     const r = v.getBoundingClientRect();
     const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
@@ -85,17 +100,17 @@ function pickPlayingVideo() {
     return w * h;
   };
   // 抖音：douyin-hook.js 记下的页面接口返回里有无水印直链（播放器是 blob，下面的 <video> 找不到地址）
-  if (/(^|\.)douyin\.com$/.test(location.hostname) && window.__shandianAweme) {
-    const store = window.__shandianAweme;
+  if (/(^|\.)douyin\.com$/.test(location.hostname)) {
+    const store = window.__shandianAweme || {};
     const q = new URLSearchParams(location.search);
-    let id = location.pathname.match(/\/video\/(\d+)/)?.[1] || q.get("modal_id") || q.get("vid");
-    if (!id || !store[id]) {
-      // 信息流（精选、推荐）：地址里没编号，找正在播的视频所在卡片上的编号
-      const playing = [...document.querySelectorAll("video")].find((v) => !v.paused && v.getBoundingClientRect().height > 0);
-      id = playing?.closest("[data-e2e-vid]")?.getAttribute("data-e2e-vid") || id;
-    }
-    const hit = store[id];
-    if (hit) return { src: hit.url, title: hit.title || document.title };
+    const pageID = location.pathname.match(/\/video\/(\d+)/)?.[1] || q.get("modal_id") || q.get("vid");
+    const playingIDs = [...new Set([...document.querySelectorAll("video")]
+      .filter(v => !v.paused && area(v) > 0)
+      .map(v => v.closest("[data-e2e-vid]")?.getAttribute("data-e2e-vid"))
+      .filter(id => /^\d+$/.test(id || "")))];
+    const id = clickedDouyinID || pageID || (clickedDouyinID === null && playingIDs.length === 1 ? playingIDs[0] : "");
+    const hit = /^\d+$/.test(id || "") ? store[id] : null;
+    return hit?.url && /^https?:\/\//.test(hit.url) ? { src: hit.url, title: hit.title, author: hit.author, douyin: true } : null;
   }
   const vids = [...document.querySelectorAll("video")].sort((a, b) => (b.paused ? 0 : 1e9) + area(b) - ((a.paused ? 0 : 1e9) + area(a)));
   for (const v of vids) {
@@ -134,10 +149,10 @@ function pickPlayingVideo() {
   return null;
 }
 
-async function pickInTab(tabId) {
+async function pickInTab(tabId, clickedDouyinID = null) {
   try {
     // MAIN：要读页面自己的变量（小红书的 __INITIAL_STATE__、抖音 douyin-hook.js 记下的数据）
-    const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: pickPlayingVideo, world: "MAIN" });
+    const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: pickPlayingVideo, args: [clickedDouyinID], world: "MAIN" });
     return res?.result || null;
   } catch (_) {
     return null;
@@ -147,6 +162,8 @@ async function pickInTab(tabId) {
 // 用户主动扫描时只读取页面上已有的媒体标签，不监听浏览历史或后台网络。
 function collectPageMedia() {
   const result = [];
+  const seen = new Set();
+  let truncated = false;
   const mimeToExt = {
     "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/wav": "wav", "audio/x-wav": "wav",
     "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/aac": "aac", "audio/ogg": "ogg",
@@ -154,7 +171,7 @@ function collectPageMedia() {
     "video/quicktime": "mov", "application/vnd.apple.mpegurl": "m3u8", "application/x-mpegurl": "m3u8",
     "application/dash+xml": "mpd"
   };
-  const add = (src, kind, label, mime = "", fromElement = false) => {
+  const add = (src, kind, label, mime = "", fromElement = false, playerKey = null) => {
     if (!src) return;
     try {
       const url = new URL(src, location.href);
@@ -183,7 +200,13 @@ function collectPageMedia() {
         );
         if (readable) filename = candidate;
       } catch (_) {}
-      result.push({ url: url.href, referrer: location.href, kind, label, ext, title: document.title, ...(filename ? { filename } : {}) });
+      url.hash = "";
+      const exact = kind + ":" + url.href;
+      if (seen.has(exact)) return;
+      if (result.length >= 900) { truncated = true; return; }
+      seen.add(exact);
+      result.push({ url: url.href, referrer: location.href, kind, label, ext, title: document.title,
+                    ...(playerKey ? { playerKey } : {}), ...(filename ? { filename } : {}) });
     } catch (_) {}
   };
   // 光厂单作品详情页（vjshi.com/watch/*.html）：只锁定主播放器视频，排除下方「相关推荐」卡片（.video-card__item）与 lmp4.vjshi.com 小预览
@@ -211,26 +234,31 @@ function collectPageMedia() {
         if (result.length) {
           result[0].title = workTitle;
           result[0].trackTitle = workTitle;
-          return result.slice(0, 1);
+          return { items: result.slice(0, 1), truncated: false };
         }
       }
     }
   }
+  let playerIndex = 0;
   for (const element of document.querySelectorAll("video, audio")) {
+    const playerKey = String(playerIndex++);
     const kind = element.tagName.toLowerCase() === "audio" ? "音频" : "视频";
     const size = element.videoHeight ? `${element.videoWidth}×${element.videoHeight}` : "";
     const label = [kind, size].filter(Boolean).join(" · ");
-    // 同一个 <video>/<audio> 元素只取最优的一条有效地址，不再把备用 <source> 全部重复塞进列表
-    const sources = [...element.querySelectorAll("source")];
+    // Same player: selected source first, alternative sources and tracks grouped together.
+    const sources = [...element.querySelectorAll("source")].slice(0, 8);
     const candidates = [
       { src: element.currentSrc, mime: "" },
       { src: element.src, mime: "" },
       ...sources.map((s) => ({ src: s.src, mime: s.type || "" })),
     ];
-    const picked = candidates.find((c) => c.src && /^https?:/i.test(c.src));
-    if (picked) add(picked.src, kind, label, picked.mime, true);
-    for (const track of element.querySelectorAll("track[src]")) {
-      add(track.src, "字幕", ["字幕", track.label || track.srclang || ""].filter(Boolean).join(" · "));
+    const start = result.length;
+    for (const candidate of candidates) {
+      add(candidate.src, kind, label, candidate.mime, true, playerKey);
+    }
+    const attached = result.length > start ? playerKey : null;
+    for (const track of [...element.querySelectorAll("track[src]")].slice(0, 8)) {
+      add(track.src, "字幕", ["字幕", track.label || track.srclang || ""].filter(Boolean).join(" · "), "", false, attached);
     }
   }
   // 播放器可能通过 JS 动态加载清单、new Audio() 或 fetch 拉取音视频；只在手动扫描时读取本页已有资源。
@@ -243,7 +271,7 @@ function collectPageMedia() {
       else if (/\.(mp4|m4v|webm|mov)$/i.test(url.pathname)) add(url.href, "视频", "视频 · 页面资源");
     } catch (_) {}
   }
-  return result.slice(0, 100);
+  return { items: result, truncated };
 }
 
 async function scanPageMedia(tabId, pageURL = "") {
@@ -253,7 +281,7 @@ async function scanPageMedia(tabId, pageURL = "") {
         target: { tabId },
         func: collectQingqueMedia
       }).catch(() => []);
-      if (frame?.result?.length) return frame.result;
+      if (frame?.result?.length) return mergeMediaGroups(frame.result);
     }
     let frames;
     try {
@@ -262,24 +290,19 @@ async function scanPageMedia(tabId, pageURL = "") {
       // 部分嵌入页面可能禁止扩展访问，至少尝试主页面。
       frames = await chrome.scripting.executeScript({ target: { tabId }, func: collectPageMedia });
     }
-    // 去重键：普通直链音视频按「去协议 + 去查询参数」的 host+pathname 归一，防止同一文件因 ?auth_key / ?t 等签名参数不同被扫出两条
-    const dedupeKey = (item) => {
-      try {
-        const u = new URL(item.url);
-        const path = u.pathname.toLowerCase();
-        if (/\.(mp4|m4v|webm|mov|mp3|m4a|aac|ogg|wav|flac|m3u8|mpd)$/.test(path)) {
-          return `${item.kind}:${u.hostname.toLowerCase()}${path}`;
-        }
-      } catch (_) {}
-      return item.url;
-    };
-    const unique = new Map();
-    for (const frame of frames) for (const item of frame.result || []) {
-      const key = dedupeKey(item);
-      if (!unique.has(key)) unique.set(key, item);
+    const entries = [];
+    let truncated = false;
+    for (const [index, frame] of frames.entries()) {
+      const result = frame.result;
+      const rows = Array.isArray(result) ? result : result?.items || [];
+      truncated ||= !!result?.truncated;
+      for (const item of rows) {
+        if (entries.length >= 1800) { truncated = true; break; }
+        entries.push(item.playerKey == null ? item : { ...item, playerKey: (frame.frameId ?? index) + ":" + item.playerKey });
+      }
     }
-    return [...unique.values()].slice(0, 100);
-  } catch (_) { return []; }
+    return { ...mergeMediaGroups(entries, truncated), accessError: !frames.some(f => f.result != null) };
+  } catch (_) { return { items: [], truncated: false, accessError: true }; }
 }
 
 // 只在用户点击时读取当前页面的链接，不监听或遍历其他页面。
@@ -425,16 +448,82 @@ async function reloadAndWait(tabId, extraMs) {
   await new Promise((r) => setTimeout(r, extraMs));
 }
 
-async function downloadVideoInTab(tab, requireVideo = false) {
-  let picked = await pickInTab(tab.id);
-  // 抖音页面如果是扩展装好 / 更新之前打开的，douyin-hook.js 没挂上、什么都没记：刷新一次再取（10-29 用户：点了没下成）
-  if (!picked && /(^|\.)douyin\.com$/.test(new URL(tab.url).hostname)) {
-    await reloadAndWait(tab.id, 4000);
-    picked = await pickInTab(tab.id);
+async function scanFacebookInTab(tab, includeLabel = false) {
+  const page = facebookVideoSelection(tab.url);
+  if (!page.facebook || (page.url && !includeLabel)) return page;
+  try {
+    const [probe] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id }, func: facebookVideoSelection, args: [tab.url, "active-document"],
+      // Run only in the active tab's main frame and isolated extension world.
+    });
+    if (page.url && probe?.result?.url !== page.url) return page;
+    return probe?.result?.facebook ? probe.result : { ...page, accessError: true };
+  } catch (_) { return page.url ? page : { ...page, accessError: true }; }
+}
+
+function rememberFacebookSelection(tab, selection) {
+  const active = rememberFacebookSelection.active ??= new Map();
+  const now = Date.now();
+  for (const [id, proof] of active) if (proof.expires <= now) active.delete(id);
+  if (selection?.url) active.set(tab.id, { page: tab.url, selection, expires: now + 90000 });
+  else if (selection === null) active.delete(tab.id);
+  const proof = active.get(tab.id);
+  if (!proof || proof.page !== tab.url) return null;
+  return proof.selection;
+}
+
+// A double click or a second browser control may arrive while the first
+// handoff is pending; share that single result. Only a success gets a short cooldown.
+async function handoffFacebookVideo(tab, url, metadata) {
+  const recent = handoffFacebookVideo.recent ??= new Map();
+  const key = tab.id + ":" + url;
+  const before = recent.get(key);
+  if (before && before.until > Date.now()) return before.promise;
+  for (const [oldKey, entry] of recent) if (entry.until <= Date.now()) recent.delete(oldKey);
+  const entry = { until: Infinity };
+  entry.promise = Promise.resolve().then(() => sendToApp(url, url, facebookSelectedName(metadata) || undefined, tab.id)).then(ok => {
+    if (ok === true) entry.until = Date.now() + 3000;
+    else if (recent.get(key) === entry) recent.delete(key);
+    return ok;
+  }, error => {
+    if (recent.get(key) === entry) recent.delete(key);
+    throw error;
+  });
+  recent.set(key, entry);
+  return entry.promise;
+}
+
+function douyinFileStem(title, author) {
+  const clean = (value, max) => Array.from(String(value || "").normalize("NFKC")
+    .replace(/https?:\/\/\S+/gi, " ").replace(/#[^\s#]+/gu, " ")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").replace(/\s+/g, " ")
+    .trim().replace(/^[. ]+|[. ]+$/g, "")).slice(0, max).join("").trim();
+  const meaningful = value => value && !/^(?:抖音(?:视频)?|登录抖音|douyin|[\d_-]+|(?=[A-Za-z0-9_-]{8,}$)(?=.*\d)(?=.*[a-z])[A-Za-z0-9_-]+)$/i.test(value);
+  const body = clean(title, 58);
+  const by = clean(author, 20);
+  return [meaningful(body) ? body : T("抖音视频"), meaningful(by) ? by : ""].filter(Boolean).join(" · ");
+}
+
+async function downloadVideoInTab(tab, requireVideo = false, clickedDouyinID = null) {
+  // Facebook posts are handled by their exact permalink; raw feed fetches can
+  // be audio-only, init chunks, or ranges from a completely different video.
+  if (typeof facebookVideoSelection === "function" && facebookVideoSelection(tab.url).facebook) {
+    const selected = await scanFacebookInTab(tab);
+    return selected.url ? handoffFacebookVideo(tab, selected.url, selected) : null;
+  }
+  // Send the post permalink, never a stream from a reply or an advertisement.
+  if (/^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\/(?:\w+\/status|i\/web\/status)\/\d+(?:\/video\/\d+)?\/?(?:[?#]|$)/i.test(tab.url)) {
+    return requireVideo ? null : sendToApp(tab.url, tab.url, undefined, tab.id);
+  }
+  const picked = await pickInTab(tab.id, clickedDouyinID);
+  if (/(^|\.)douyin\.com$/.test(new URL(tab.url).hostname)) {
+    // 只交所选作品；不拿整页、推荐视频或网络检测里最后一条充数。
+    if (!picked?.douyin) return null;
+    return sendToApp(picked.src, tab.url, douyinFileStem(picked.title, picked.author) + ".mp4", tab.id);
   }
   if (!picked && typeof capturedForTab === "function") {
     const captured = await capturedForTab(tab.id).catch(() => ({ active: false, items: [] }));
-    const latest = captured.items[captured.items.length - 1];
+    const latest = captured.active ? captured.items[captured.items.length - 1] : null;
     if (latest) {
       if (latest.stream || ["m3u8", "mpd"].includes(latest.ext)) {
         return sendToApp(latest.url, latest.referrer || tab.url, undefined, tab.id, "stream");
@@ -444,7 +533,7 @@ async function downloadVideoInTab(tab, requireVideo = false) {
     }
   }
   if (!picked && requireVideo) {
-    const scanned = (await scanPageMedia(tab.id)).filter((x) => x.kind === "音频" || x.kind === "视频");
+    const scanned = (await scanPageMedia(tab.id, tab.url)).items.filter((x) => x.kind === "音频" || x.kind === "视频");
     const latest = scanned[scanned.length - 1];
     if (latest) {
       if (["m3u8", "mpd"].includes(latest.ext)) {
@@ -498,7 +587,7 @@ async function launchApp(tabId) {
 // tabId：传了就表示是用户主动点的，App 没开时自动打开它；浏览器自动接管的下载不传，App 没开就让浏览器自己下
 async function sendToApp(url, referrer, name, tabId, mediaType, size) {
   const headers = url.startsWith("http") ? await headersFor(url, referrer) : {};
-  const cookies = url.startsWith("http") ? await loginCookies(referrer || url) : undefined;
+  const cookies = url.startsWith("http") ? await loginCookies(url, referrer) : undefined;
   const body = { url, headers, cookies, name, mediaType };
   if (Number.isSafeInteger(size) && size > 0) body.size = size;
   const post = () => fetch(APP, {
@@ -513,6 +602,35 @@ async function sendToApp(url, referrer, name, tabId, mediaType, size) {
     if (tabId === undefined || !(await launchApp(tabId))) return false;
     return post().catch(() => false);
   }
+}
+
+// Automatic takeover requires a durable receipt on the running App.
+async function automaticHandoffReady() {
+  try {
+    const r = await fetch(PING, { method: "POST", signal: AbortSignal.timeout(2500) });
+    if (!r.ok) return false;
+    const info = await r.json();
+    return info.ready === true && info.browserHandoffVersion === 1 && typeof info.browserHandoffEpoch === "string" ? info.browserHandoffEpoch : null;
+  } catch (_) { return false; }
+}
+
+async function postBrowserHandoff(url, referrer, name, size, browserHandoffId, browserHandoffEpoch) {
+  const headers = await headersFor(url, referrer);
+  const cookies = await loginCookies(url, referrer);
+  const body = { url, headers, cookies, name, browserHandoffId, browserHandoffEpoch };
+  if (Number.isSafeInteger(size) && size > 0) body.size = size;
+  // Retry the same ID once: losing the HTTP response is not a refusal.
+  let ambiguous = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await fetch(APP, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(3000) });
+      if (r.ok) return "accepted";
+      if (!ambiguous) return "rejected";
+      break;
+    } catch (_) { ambiguous = true; }
+  }
+  return "unknown";
 }
 
 // 图片、网页、文本、GitHub 2FA 恢复码和已知很小的文件留给浏览器：多连接快不了，一次性敏感文件也不应被拦截
@@ -644,7 +762,7 @@ async function restoreBrowserDownload(downloadId, url) {
     } catch (_) {}
   }
   handedBack.add(url);
-  try { chrome.downloads.download({ url }); } catch (_) {}
+  try { await chrome.downloads.download({ url }); } catch (_) { handedBack.delete(url); }
 }
 
 async function cancelBrowserDownload(downloadId) {
@@ -672,43 +790,106 @@ setBrowserDownloadUI(true);
 
 // 后台无感防丢接管：先暂停浏览器原任务，等闪电真正收到字节（receiving / done）后才取消浏览器原任务；
 // 若闪电失败则优先恢复浏览器原任务，保底重新交给浏览器下。
-async function watchHandOver(url, downloadId) {
-  try {
-    await watchHandOverInner(url, downloadId);
-  } finally {
-    await releaseBrowserDownloadUI();
+const HANDOFF_PREFIX = "browser-handoff:";
+const activeHandoffs = new Set();
+const releasedBrowserHandoffs = new Set();
+const nativeOwnedHandoffs = new Set();
+chrome.downloads.onChanged.addListener(delta => {
+  if (!activeHandoffs.has(delta.id) || nativeOwnedHandoffs.has(delta.id)) return;
+  if ((delta.paused?.previous === true && delta.paused.current === false) || delta.state?.current === "complete") {
+    releasedBrowserHandoffs.add(delta.id);
+  }
+});
+const handoffKey = id => HANDOFF_PREFIX + id;
+async function trackHandoff(id, entry) {
+  try { await chrome.storage.session.set({ [handoffKey(id)]: entry }); } catch (_) {}
+}
+async function forgetHandoff(id) {
+  activeHandoffs.delete(id);
+  releasedBrowserHandoffs.delete(id);
+  nativeOwnedHandoffs.delete(id);
+  try { await chrome.storage.session.remove(handoffKey(id)); } catch (_) {}
+  void refreshBadge().catch(() => {});
+}
+async function restoreHandoffWatchers() {
+  if (!chrome.storage?.session) return;
+  const records = await chrome.storage.session.get(null);
+  for (const [key, entry] of Object.entries(records)) {
+    if (!key.startsWith(HANDOFF_PREFIX) || !entry?.url || !httpDownloadURL(entry.url)) continue;
+    const id = Number(key.slice(HANDOFF_PREFIX.length));
+    if (!Number.isSafeInteger(id) || activeHandoffs.has(id)) continue;
+    activeHandoffs.add(id);
+    const [item] = await chrome.downloads.search({ id }).catch(() => []);
+    // Don't claim or restart a browser download the user already resumed or finished.
+    if (!entry.browserCancelled && !item?.paused) { await forgetHandoff(id); continue; }
+    void watchHandOverInner(entry.url, id, !!entry.browserCancelled, entry.browserHandoffId, !!entry.accepted, entry.browserHandoffEpoch, !!entry.needsReview).finally(() => forgetHandoff(id));
   }
 }
+void restoreHandoffWatchers().catch(() => {});
 
-async function watchHandOverInner(url, downloadId) {
-  let browserCancelled = false;
-  for (let i = 0; i < 70; i++) {
-    await new Promise((r) => setTimeout(r, i < 15 ? 1000 : 5000));
-    await chrome.runtime.getPlatformInfo(); // 调一次扩展接口，后台脚本不会因空闲 30 秒被回收
+async function watchHandOverInner(url, downloadId, browserCancelled = false, browserHandoffId, accepted = false, browserHandoffEpoch, needsReview = false) {
+  let outages = 0;
+  let unknown = 0;
+  if (browserCancelled) nativeOwnedHandoffs.add(downloadId);
+  const markReview = async (next) => {
+    if (next === needsReview) return;
+    needsReview = next;
+    await trackHandoff(downloadId, { url, browserCancelled, browserHandoffId, browserHandoffEpoch, accepted, needsReview });
+    void refreshBadge().catch(() => {});
+  };
+  // Keep waiting while the app reports an open confirmation. Only transfer
+  // ownership once Shandian has actually received data.
+  for (let i = 0; ; i++) {
+    if (releasedBrowserHandoffs.has(downloadId)) return;
+    const interval = needsReview || browserCancelled ? Math.min(25_000, 5000 + (i * 1000)) : i < 15 ? 1000 : 5000;
+    await new Promise((r) => setTimeout(r, interval));
+    if (releasedBrowserHandoffs.has(downloadId)) return;
+    await chrome.runtime.getPlatformInfo();
     let state;
     try {
-      const r = await fetch(STATUS, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
-      state = (await r.json()).state;
+      const r = await fetch(STATUS, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, browserHandoffId, browserHandoffEpoch }), signal: AbortSignal.timeout(3000) });
+      state = r.ok ? (await r.json()).state : "none";
+      outages = 0;
+      if (releasedBrowserHandoffs.has(downloadId)) return;
     } catch (_) {
+      if (++outages < 3) continue;
+      if (browserHandoffId) {
+        if (!browserCancelled) await markReview(true);
+        continue;
+      }
       if (!browserCancelled) await restoreBrowserDownload(downloadId, url);
       return;
     }
+    const known = ["pending", "running", "waiting", "receiving", "done", "cancelled", "failed"].includes(state);
+    if (known) { unknown = 0; await markReview(false); }
+    else unknown++;
+    if (browserHandoffId && !accepted && ["pending", "running", "waiting", "receiving", "done"].includes(state)) {
+      accepted = true;
+      await trackHandoff(downloadId, { url, browserCancelled, browserHandoffId, browserHandoffEpoch, accepted });
+    }
     if ((state === "receiving" || state === "done") && !browserCancelled) {
       browserCancelled = true;
+      nativeOwnedHandoffs.add(downloadId);
       await cancelBrowserDownload(downloadId);
+      await trackHandoff(downloadId, { url, browserCancelled, browserHandoffId, browserHandoffEpoch, accepted });
+    }
+    if (state === "cancelled") {
+      if (!browserCancelled) await cancelBrowserDownload(downloadId);
+      return;
     }
     if (state === "failed") {
       await restoreBrowserDownload(browserCancelled ? undefined : downloadId, url);
       return;
     }
     if (state === "done") return;
-    if (state === "none" && i >= 21) {
-      // 用户在确认框取消或 45 秒未确认：安全清理浏览器暂停项，不误恢复
-      if (!browserCancelled) await cancelBrowserDownload(downloadId);
-      return;
+    if (!known && unknown >= 12) {
+      if (!browserHandoffId || (!accepted && state === "notAccepted")) {
+        if (!browserCancelled) await restoreBrowserDownload(downloadId, url);
+        return;
+      }
+      if (!browserCancelled) await markReview(true);
     }
   }
-  if (!browserCancelled) await cancelBrowserDownload(downloadId);
 }
 
 chrome.downloads.onCreated.addListener(async (item) => {
@@ -717,19 +898,55 @@ chrome.downloads.onCreated.addListener(async (item) => {
   if (!httpDownloadURL(url) || item.byExtensionId || !worthTakingOver(item) || !(await enabled())) return;
   if (!consumeDownloadClick(item)) return;
   if (!firstTakeover(url, Date.now())) return;
+  // Ask only when the desktop app is actually available, so launching it is
+  // never an additional browser prompt in the automatic path.
+  const browserHandoffEpoch = await automaticHandoffReady();
+  if (!browserHandoffEpoch) return;
+  const browserHandoffId = crypto.randomUUID();
   const knownSize = item.totalBytes > 0 ? item.totalBytes : (item.fileSize > 0 ? item.fileSize : undefined);
   const name = item.filename ? item.filename.split(/[\\/]/).pop() : undefined;
   let paused = false;
-  await holdBrowserDownloadUI();
-  try { await chrome.downloads.pause(item.id); paused = true; } catch (_) {}
-  if (await sendToApp(url, item.referrer, name, undefined, undefined, knownSize)) {
-    watchHandOver(url, paused ? item.id : undefined);
-    if (!paused) await cancelBrowserDownload(item.id);
-  } else {
-    if (paused) {
-      try { await chrome.downloads.resume(item.id); } catch (_) {}
-    }
+  let dispatched = false;
+  let preserveReview = false;
+  let releasedUI = false;
+  const restoreUI = async () => {
+    if (releasedUI) return;
+    releasedUI = true;
     await releaseBrowserDownloadUI();
+  };
+  await holdBrowserDownloadUI();
+  // This setting is browser-wide. Suppress the initial duplicate notification
+  // but never leave unrelated downloads hidden while the app awaits a user.
+  const uiTimeout = setTimeout(() => { void restoreUI(); }, 2500);
+  try {
+    // If Chrome already finished or couldn't pause this item, leave it alone.
+    activeHandoffs.add(item.id);
+    await trackHandoff(item.id, { url, browserCancelled: false, browserHandoffId, browserHandoffEpoch });
+    await chrome.downloads.pause(item.id);
+    paused = true;
+    dispatched = true;
+    const receipt = await postBrowserHandoff(url, item.referrer, name, knownSize, browserHandoffId, browserHandoffEpoch);
+    if (receipt === "rejected") await restoreBrowserDownload(item.id, url);
+    else {
+      const accepted = receipt === "accepted";
+      if (accepted) await trackHandoff(item.id, { url, browserCancelled: false, browserHandoffId, browserHandoffEpoch, accepted });
+      await watchHandOverInner(url, item.id, false, browserHandoffId, accepted, browserHandoffEpoch);
+    }
+  } catch (_) {
+    if (paused && !releasedBrowserHandoffs.has(item.id)) {
+      if (!dispatched) await restoreBrowserDownload(item.id, url);
+      else {
+        // An unexpected API error after dispatch says nothing about App ownership.
+        preserveReview = true;
+        await trackHandoff(item.id, { url, browserHandoffId, browserHandoffEpoch, needsReview: true });
+        void refreshBadge().catch(() => {});
+      }
+    }
+  } finally {
+    clearTimeout(uiTimeout);
+    await restoreUI();
+    if (preserveReview) activeHandoffs.delete(item.id);
+    else await forgetHandoff(item.id);
   }
 });
 
@@ -787,17 +1004,49 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     resolveURL().then((ok) => reply({ ok: ok === true })).catch(() => reply({ ok: false }));
     return true;
   }
+  if (msg.type === "scanFacebookVideo") {
+    chrome.tabs.get(msg.tabId).then(async tab => {
+      const selected = await scanFacebookInTab(tab, true);
+      rememberFacebookSelection(tab, selected.url ? selected : null);
+      return selected;
+    }).then(reply, () => reply({ facebook: true, url: null, accessError: true }));
+    return true;
+  }
+  if (msg.type === "downloadFacebookVideo") {
+    (async () => {
+      const senderTab = _sender.tab;
+      const isPopup = _sender.url === chrome.runtime.getURL("popup.html");
+      if (!senderTab?.id && !isPopup) return { ok: false, noVideo: true };
+      const tab = await chrome.tabs.get(senderTab?.id ?? msg.tabId);
+      if (!facebookVideoSelection(tab.url).facebook) return { ok: false, noVideo: true };
+      const exact = facebookVideoSelection(msg.url);
+      if (!exact.url || exact.url !== msg.url) return { ok: false, noVideo: true };
+      const remembered = !senderTab?.id ? rememberFacebookSelection(tab) : null;
+      const selected = senderTab?.id
+        ? { ...exact, title: msg.title, author: msg.author } // hover already attached to the exact DOM element
+        : remembered?.url === exact.url ? remembered      // preserve the popup's explicit choice when playback changes
+        : await scanFacebookInTab(tab);
+      if (!selected.url || selected.url !== exact.url) return { ok: false, noVideo: true };
+      return { ok: (await handoffFacebookVideo(tab, selected.url, selected)) === true };
+    })().then(reply, () => reply({ ok: false }));
+    return true;
+  }
   if (msg.type === "downloadPage") {
     // 工具栏面板会带 tabId；视频上的「下载」按钮从页面里发来，用发送它的标签页
-    chrome.tabs.get(msg.tabId ?? _sender.tab?.id).then((tab) => downloadVideoInTab(tab, msg.requireVideo)).then((ok) => reply({ ok: ok === true, noVideo: ok === null })).catch(() => reply({ ok: false }));
+    chrome.tabs.get(msg.tabId ?? _sender.tab?.id).then((tab) => downloadVideoInTab(tab, msg.requireVideo, msg.douyinID)).then((ok) => reply({ ok: ok === true, noVideo: ok === null })).catch(() => reply({ ok: false }));
     return true; // 异步回复
   }
   if (msg.type === "startCapture") {
-    chrome.tabs.get(msg.tabId).then(tab => startNetworkCapture(tab.id, tab.url, tab.title)).then(ok => reply({ ok })).catch(() => reply({ ok: false }));
+    chrome.tabs.get(msg.tabId).then(tab => facebookVideoSelection(tab.url).facebook
+      ? false : startNetworkCapture(tab.id, tab.url, tab.title)).then(ok => reply({ ok })).catch(() => reply({ ok: false }));
     return true;
   }
   if (msg.type === "stopCapture") {
-    stopNetworkCapture().then(() => reply({ ok: true })).catch(() => reply({ ok: false }));
+    stopNetworkCapture({ keep: true, tabId: msg.tabId }).then(() => reply({ ok: true })).catch(() => reply({ ok: false }));
+    return true;
+  }
+  if (msg.type === "clearCapture") {
+    clearNetworkCapture(msg.tabId).then(() => reply({ ok: true })).catch(() => reply({ ok: false }));
     return true;
   }
   if (msg.type === "captureStatus") {
@@ -821,14 +1070,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     return true;
   }
   if (msg.type === "scanMedia") {
-    Promise.all([
-      chrome.tabs.get(msg.tabId).then(tab => scanPageMedia(tab.id, tab.url)),
-      capturedForTab(msg.tabId)
-    ]).then(([items, captured]) => {
-      if (items.some(isQingqueAttachment)) return reply({ items, captureActive: captured.active });
-      const seen = new Set(items.map(x => x.url));
-      reply({ items: [...items, ...captured.items.filter(x => !seen.has(x.url))], captureActive: captured.active });
-    }).catch(() => reply({ items: [] }));
+    chrome.tabs.get(msg.tabId).then(async tab => {
+      // Do not pass retained range entries from a previous extension/session.
+      if (facebookVideoSelection(tab.url).facebook) {
+        const found = await scanFacebookInTab(tab);
+        return { items: [], truncated: false, captureActive: false, ...found };
+      }
+      const [scan, captured] = await Promise.all([scanPageMedia(tab.id, tab.url), capturedForTab(tab.id)]);
+      if (scan.items.some(isQingqueAttachment)) return { ...scan, captureActive: captured.active };
+      const merged = mergeMediaGroups([...scan.items, ...captured.items], scan.truncated || captured.truncated);
+      return { ...merged, captureActive: captured.active, accessError: scan.accessError };
+    }).then(reply).catch(() => reply({ items: [], accessError: true, truncated: false }));
     return true;
   }
   if (msg.type === "scanFeishuMedia" || msg.type === "downloadFeishuMedia") {
@@ -909,7 +1161,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     return true;
   }
   if (msg.type === "downloadMediaZip") {
-    const rawItems = Array.isArray(msg.items) ? msg.items : [];
+    const rawItems = Array.isArray(msg.items) && msg.items.length <= MEDIA_GROUP_LIMIT ? msg.items : [];
     const valid = rawItems.filter((item) => item && /^https?:/i.test(item.url) && ["视频", "音频", "字幕"].includes(item.kind) && /^[a-z0-9]{2,5}$/.test(item.ext));
     if (valid.length < 2) { reply({ ok: false }); return; }
     (async () => {
@@ -1016,7 +1268,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   }
 });
 
+async function restoreGitHubDownloadClickListeners() {
+  const tabs = await chrome.tabs.query({ url: "https://github.com/*" });
+  await Promise.allSettled(tabs.filter(tab => Number.isInteger(tab.id)).map(tab =>
+    chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["download-click.js"] })
+  ));
+}
+
 chrome.runtime.onInstalled.addListener(async (details) => {
+  void restoreGitHubDownloadClickListeners().catch(() => {});
   await chrome.contextMenus.removeAll();   // 更新扩展时旧菜单还在，先清掉再建
   chrome.contextMenus.create({ id: "shandian", title: T("用闪电全能下载"), contexts: ["link", "video", "audio"] });
   // 抖音、小红书页面上任何地方右键都有，不用找视频元素
@@ -1030,7 +1290,11 @@ chrome.runtime.onInstalled.addListener(async (details) => {
     try { await chrome.tabs.create({ url: chrome.runtime.getURL("welcome.html") }); } catch (_) {}
   }
 });
-chrome.runtime.onStartup.addListener(() => { refreshBadge(); ping(); });
+chrome.runtime.onStartup.addListener(() => {
+  void restoreGitHubDownloadClickListeners().catch(() => {});
+  refreshBadge();
+  ping();
+});
 
 // 把浏览器里已经登录着的 PikPak 关联到闪电全能下载（App 用 mypikpak.com/drive/#shandian-link 打开这个页面）。
 // 取走网页存的登录信息后删掉网页那份：同一份登录两边都刷新会互相作废，所以之后网页端会变成未登录

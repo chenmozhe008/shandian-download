@@ -11,8 +11,9 @@ video_site(){ echo "$1" | grep -qiE '^https?://([a-z0-9-]+\.)*(bilibili\.com|b23
 
 if video_site "$LINK"; then
   mkdir -p "$VIDEOS"
-  # 国内站（B 站、微博、抖音等）直连，境外站走代理；规则同 App 的 LocalProxy
-  PROXY=(--proxy http://127.0.0.1:7897)
+  # 不指定个人代理端口。可通过 SHANDIAN_PROXY 显式选择代理，否则沿用工具自身设置。
+  PROXY=()
+  if [[ -n "${SHANDIAN_PROXY:-}" ]]; then PROXY=(--proxy "$SHANDIAN_PROXY"); fi
   echo "$LINK" | grep -qiE '^https?://([a-z0-9-]+\.)*(bilibili\.com|b23\.tv|douyin\.com|xiaohongshu\.com|xhslink\.com|kuaishou\.com|weibo\.com|ixigua\.com)/' && PROXY=()
   # 用 App 自带、每周自更新的 yt-dlp（brew 里的旧版下 B 站会 412）
   YTDLP="$HOME/Library/Application Support/ShandianDownload/bin/yt-dlp"; [ -x "$YTDLP" ] || YTDLP=yt-dlp

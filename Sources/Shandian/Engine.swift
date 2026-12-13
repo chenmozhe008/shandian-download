@@ -1,15 +1,13 @@
 import CryptoKit
 import Foundation
 
-/// 下载内核（Gopeed headless）的位置与鉴权。内核二进制和任务库在移动硬盘，token 在 App 配置目录。
+/// 下载内核（Gopeed headless）的位置与鉴权。内核和任务库都放在本机 App 支持目录。
 enum EngineConfig {
     static let supportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("ShandianDownload")
     /// 内核放本机（10-28 用户同意从移动硬盘挪过来）：退出 App 时内核不关，放硬盘上会让硬盘推不出
     static var engineDir: URL { supportDir.appendingPathComponent("engine") }
     static var binary: URL { engineDir.appendingPathComponent("gopeed") }
-    /// 旧位置（移动硬盘），第一次启动新版时从这里拷内核和任务库过来；旧文件不删
-    static let legacyDir = URL(fileURLWithPath: "/Volumes/Jack Feng/Applications/MacDownloader")
     static var configFile: URL { supportDir.appendingPathComponent("engine.json") }
 
     struct Stored: Codable { var token: String; var port: Int }
@@ -130,6 +128,12 @@ final class EngineClient: @unchecked Sendable {
 
     func tasks() async throws -> [EngineTask] { try await call("GET", "tasks") ?? [] }
 
+    /// 交接需要明确的列表；缺失 data 不能当成没有旧任务。
+    func handoffSnapshot() async throws -> [EngineTask] {
+        guard let tasks: [EngineTask] = try await call("GET", "tasks") else { throw EngineHandoff.Failure.incomplete }
+        return tasks
+    }
+
     /// 解析链接拿文件列表（磁力要先从网络拿到种子信息，可能要等一会）。
     /// 直链带上和真正下载时一样的代理、浏览器请求头，否则要登录 / 防盗链 / 境外的链接在这一步就失败；
     /// 直链用 probe=1（内核补丁）：只要名字和大小，不在后台把整个文件预下载一遍
@@ -232,19 +236,43 @@ final class EngineHost: @unchecked Sendable {
         return a != b
     }
 
-    /// 换上 App 里带的内核（调用前内核要已停）
-    func installBundledEngine() {
-        guard let bundled = Bundle.main.resourceURL?.appendingPathComponent("gopeed") else { return }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: EngineConfig.engineDir, withIntermediateDirectories: true)
-        try? fm.removeItem(at: EngineConfig.binary)
-        try? fm.copyItem(at: bundled, to: EngineConfig.binary)
+    /// API 暂无应答不等于进程已停。仅退出码 1 表示没有匹配；其他错误一律不放行。
+    var confirmedStopped: Bool {
+        if process?.isRunning == true { return false }
+        let check = Process()
+        check.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        check.arguments = ["-f", EngineConfig.binary.path]
+        check.standardOutput = FileHandle.nullDevice
+        check.standardError = FileHandle.nullDevice
+        do { try check.run(); check.waitUntilExit() } catch { return false }
+        return check.terminationReason == .exit && check.terminationStatus == 1
     }
 
-    func start() async -> StartResult {
+    func start(legacyDirectory: URL? = nil, allowReplacement: Bool = true) async -> StartResult {
         if await client.isAlive() { return .running }
-        migrateFromDisk()
-        if bundledEngineIsNewer { installBundledEngine() }
+        guard allowReplacement else { return .failed(L("暂时无法确认原任务状态，已推迟更换下载内核。")) }
+        Self.migrateFromDisk(from: legacyDirectory, into: EngineConfig.engineDir)
+        guard bundledEngineIsNewer else { return await launchInstalled() }
+        guard confirmedStopped, !Task.isCancelled,
+              let bundled = Bundle.main.resourceURL?.appendingPathComponent("gopeed") else {
+            return .failed(L("暂时无法确认原任务状态，已推迟更换下载内核。"))
+        }
+        do {
+            let change = try EngineHandoff.deploy(from: bundled, to: EngineConfig.binary)
+            let result = await launchInstalled()
+            switch result {
+            case .running: change.commit()
+            case .failed:
+                // 进程仍在运行时不碰文件，保留暂存的旧内核供核查。
+                if confirmedStopped { try change.rollback() }
+            }
+            return result
+        } catch {
+            return .failed(L("未能安全更新下载内核，请检查磁盘空间和文件权限后重试。"))
+        }
+    }
+
+    private func launchInstalled() async -> StartResult {
         guard FileManager.default.isExecutableFile(atPath: EngineConfig.binary.path) else { return .failed(L("内核程序缺失")) }
         let dataDir = EngineConfig.engineDir.appendingPathComponent("data")
         try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
@@ -264,17 +292,19 @@ final class EngineHost: @unchecked Sendable {
         return .failed(L("内核没有响应"))
     }
 
-    /// 内核程序和任务库（gopeed.db、server.json）从移动硬盘拷到本机，只在本机还没有时做一次
-    private func migrateFromDisk() {
+    /// 仅保留显式传入旧目录时的一次性迁移。默认不探测开发机的私人卷，也不扫描用户的外接盘。
+    static func migrateFromDisk(from source: URL?, into destination: URL) {
+        guard let source else { return }
         let fm = FileManager.default
-        let legacyBin = EngineConfig.legacyDir.appendingPathComponent("gopeed")
-        guard !fm.fileExists(atPath: EngineConfig.binary.path), fm.fileExists(atPath: legacyBin.path) else { return }
-        try? fm.createDirectory(at: EngineConfig.engineDir.appendingPathComponent("data"), withIntermediateDirectories: true)
+        let binary = destination.appendingPathComponent("gopeed")
+        let legacyBin = source.appendingPathComponent("gopeed")
+        guard !fm.fileExists(atPath: binary.path), fm.fileExists(atPath: legacyBin.path) else { return }
+        try? fm.createDirectory(at: destination.appendingPathComponent("data"), withIntermediateDirectories: true)
         for f in ["data/gopeed.db", "data/server.json"] {
-            let src = EngineConfig.legacyDir.appendingPathComponent(f)
-            if fm.fileExists(atPath: src.path) { try? fm.copyItem(at: src, to: EngineConfig.engineDir.appendingPathComponent(f)) }
+            let src = source.appendingPathComponent(f)
+            if fm.fileExists(atPath: src.path) { try? fm.copyItem(at: src, to: destination.appendingPathComponent(f)) }
         }
-        try? fm.copyItem(at: legacyBin, to: EngineConfig.binary)
+        try? fm.copyItem(at: legacyBin, to: binary)
     }
 
     /// 内核进程有没有开着这块盘上的文件（lsof 只查内核一个进程，很快）
@@ -344,7 +374,7 @@ extension EngineClient {
         extra["shandianDownloadLimit"] = Prefs.downloadLimit
         cfg["extra"] = extra
         // 全局代理关：开着时 BT 连接也走 Clash（见 LocalProxy 说明）；HTTP 任务各自带代理设置
-        cfg["proxy"] = ["enable": false, "system": false, "scheme": "http", "host": "\(LocalProxy.host):\(LocalProxy.port)", "usr": "", "pwd": ""]
+        cfg["proxy"] = ["enable": false, "system": false, "scheme": "http", "host": "", "usr": "", "pwd": ""]
         var proto = cfg["protocolConfig"] as? [String: Any] ?? [:]
         var http = proto["http"] as? [String: Any] ?? [:]; http["connections"] = 8
         // 不冒充浏览器：Go 的 TLS 握手配 Chrome UA 会被识别为伪装爬虫 403（10-27 中科大实测，内核默认 Chrome 116 / 改 141 都 403，

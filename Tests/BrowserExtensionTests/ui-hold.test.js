@@ -8,13 +8,16 @@ let listener, appAccepts = true, state = 'done';
 const ui = [], events = [];
 const context = {
   URL, Date, Map, Set, STATUS: 'http://127.0.0.1/status',
-  setTimeout: (fn) => { fn(); return 0; },
-  sendToApp: async () => appAccepts,
+  setTimeout: (fn, ms) => { if (ms !== 2500) fn(); return 0; },
+  postBrowserHandoff: async () => appAccepts ? "accepted" : "rejected",
   enabled: async () => true,
+  automaticHandoffReady: async () => "fixture-epoch",
+  refreshBadge: async () => {},
+  crypto: require("node:crypto"), AbortSignal, clearTimeout: () => {},
   chrome: {
     runtime: { id: 'self', getPlatformInfo: async () => ({}) },
     downloads: {
-      onCreated: { addListener: fn => { listener = fn; } },
+      onChanged: { addListener() {} }, onCreated: { addListener: fn => { listener = fn; } },
       setUiOptions: async ({ enabled }) => { ui.push(enabled); },
       pause: async id => { events.push(['pause', id]); },
       resume: async id => { events.push(['resume', id]); },
@@ -23,7 +26,7 @@ const context = {
       download: () => {},
     },
   },
-  fetch: async () => ({ json: async () => ({ state }) }),
+  fetch: async () => ({ ok: true, json: async () => ({ state }) }),
 };
 vm.createContext(context);
 vm.runInContext(fragment, context);

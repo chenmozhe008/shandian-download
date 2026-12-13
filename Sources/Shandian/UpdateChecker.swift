@@ -1,7 +1,8 @@
+import UniformTypeIdentifiers
 import AppKit
 import CryptoKit
 
-/// 检查更新与一键更新（沿用小清）：每天最多查一次 GitHub 最新正式版（不含预发布，Windows 的 `win-v…` 不算）。
+/// 检查更新与一键更新（沿用小清）：启动和每 4 小时静默检查 GitHub 最新正式版（不含预发布，Windows 的 `win-v…` 不算）。
 /// 有新版时在 App 里下载本机芯片对应的安装包（显示进度）→ 对 GitHub 给的 SHA-256 → 核对 bundle id、版本号和签名 →
 /// 旧版移到废纸篓、新版放回原处（没有写权限时走系统授权框） → 退出（任务先暂停）后重新打开，下载自动续上。
 /// App 自己下载的文件不带隔离标记，Gatekeeper 不会拦新版
@@ -22,49 +23,121 @@ final class UpdateChecker: ObservableObject {
         case idle
         case checking
         case downloading(Double)
+        case waitingForTasks
         case installing
     }
 
+    private var transfer: Task<Void, Never>?
+    private var transferID: UUID?
+    /// Read at both boundaries, including when an update was prepared while a new job started.
+    var hasBlockingWork: @MainActor () -> Bool = { false }
+
+    private func waitForIdleWork(_ id: UUID) async throws {
+        while hasBlockingWork() {
+            guard transferID == id else { throw CancellationError() }
+            if phase != .waitingForTasks { phase = .waitingForTasks }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        guard transferID == id else { throw CancellationError() }
+        try Task.checkCancellation()
+    }
     @Published private(set) var available: Release?
+    @Published private(set) var newVersionNotice: String?
     @Published private(set) var phase: Phase = .idle
-    @Published var automatic = UserDefaults.standard.object(forKey: Keys.automatic) as? Bool ?? true {
+    @Published private(set) var lastSuccessfulCheck: Date?
+    @Published private(set) var lastCheckFailed = false
+    @Published private(set) var postUpdate: HistoryEntry?
+    @Published var automatic: Bool {
         didSet {
-            UserDefaults.standard.set(automatic, forKey: Keys.automatic)
-            if automatic { checkIfDue() } else { available = nil }
+            guard automatic != oldValue else { return }
+            defaults.set(automatic, forKey: Keys.automatic)
+            if automatic { startAutomaticChecks() }
+            else {
+                checkLoop?.cancel(); checkLoop = nil
+                available = nil; newVersionNotice = nil
+            }
         }
     }
 
-    /// `SHANDIAN_UPDATE_FEED=<url>` stands in for GitHub's answer (a file:// JSON in tests of the install flow).
-    private static var latestAPI: URL {
-        ProcessInfo.processInfo.environment["SHANDIAN_UPDATE_FEED"].flatMap(URL.init(string:))
-            ?? URL(string: "https://api.github.com/repos/chenmozhe008/shandian-download/releases/latest")!
-    }
+    static let checkInterval: TimeInterval = 4 * 60 * 60
+    private let defaults: UserDefaults
+    private let currentVersion: String
+    private let mayCheckOnStartup: Bool
+    private let fetch: @Sendable () async -> Release?
+    private let clock: () -> Date
+    private var checkLoop: Task<Void, Never>?
+    private var lastAttempt: Date?
 
     private enum Keys {
         static let automatic = "updateAutoCheck"
         static let lastCheck = "updateLastCheck"
         static let latest = "updateLatestRelease"
+        static let lastNotified = "updateLastNotifiedVersion"
+        static let lastLaunched = "updateHighestLaunchedVersion"
+        static let pendingWhatsNew = "updatePendingWhatsNewVersion"
     }
 
-    /// On launch: use the answer from today's check, or ask GitHub if the last one is a day old.
-    func checkIfDue() {
-        // `SHANDIAN_PRETEND_UPDATE=9.9.9` shows the notice without a release (screenshots).
-        if let pretend = ProcessInfo.processInfo.environment["SHANDIAN_PRETEND_UPDATE"] {
+    init(defaults: UserDefaults = .standard, currentVersion: String = AppInfo.version,
+         mayCheckOnStartup: Bool = Bundle.main.bundleURL.pathExtension == "app",
+         clock: @escaping () -> Date = Date.init, history: [HistoryEntry]? = nil,
+         fetch: @escaping @Sendable () async -> Release? = { await UpdateChecker.fetchRelease() }) {
+        self.defaults = defaults
+        self.currentVersion = currentVersion
+        self.mayCheckOnStartup = mayCheckOnStartup
+        self.clock = clock
+        self.fetch = fetch
+        self.automatic = defaults.object(forKey: Keys.automatic) as? Bool ?? true
+        self.lastSuccessfulCheck = defaults.object(forKey: Keys.lastCheck) as? Date
+
+        let prior = defaults.string(forKey: Keys.lastLaunched)
+        if Self.isNewer(currentVersion, than: "0.0"), prior == nil || Self.isNewer(currentVersion, than: prior ?? "") {
+            defaults.set(currentVersion, forKey: Keys.lastLaunched)
+            if prior != nil { defaults.set(currentVersion, forKey: Keys.pendingWhatsNew) }
+        }
+        if defaults.string(forKey: Keys.pendingWhatsNew) == currentVersion {
+            postUpdate = (history ?? ReleaseHistory.bundled()).first { $0.version == currentVersion }
+                ?? HistoryEntry(version: currentVersion, date: "", notes: [], page: nil, isDevelopment: AppInfo.isDev)
+        }
+        if automatic, let release = Self.usableCachedRelease(defaults.data(forKey: Keys.latest)),
+           Self.isNewer(release.version, than: currentVersion) { available = release }
+    }
+
+    func markNewVersionNoticeShown() {
+        if let version = newVersionNotice { defaults.set(version, forKey: Keys.lastNotified) }
+    }
+
+    func dismissNewVersionNotice() { markNewVersionNoticeShown(); newVersionNotice = nil }
+
+    func markPostUpdateShown() {
+        if defaults.string(forKey: Keys.pendingWhatsNew) == postUpdate?.version {
+            defaults.removeObject(forKey: Keys.pendingWhatsNew)
+        }
+    }
+
+    func dismissPostUpdate() { markPostUpdateShown(); postUpdate = nil }
+
+    func startAutomaticChecks() {
+        guard automatic, mayCheckOnStartup, checkLoop == nil else { return }
+        if let pretend = ProcessInfo.processInfo.environment["SHANDIAN_PRETEND_UPDATE"],
+           Self.isNewer(pretend, than: currentVersion) {
             available = Release(version: pretend, page: URL(string: "https://github.com/chenmozhe008/shandian-download/releases/latest")!,
                                 asset: nil, digest: nil, notes: [])
             return
         }
-        guard automatic, Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let defaults = UserDefaults.standard
-        if let last = defaults.object(forKey: Keys.lastCheck) as? Date, Date().timeIntervalSince(last) < 86_400,
-           ProcessInfo.processInfo.environment["SHANDIAN_UPDATE_FEED"] == nil {
-            if let release = Self.usableCachedRelease(defaults.data(forKey: Keys.latest)) {
-                show(release)
-                return
+        checkLoop = Task { [weak self] in
+            await self?.checkIfDue(onLaunch: true)
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                await self?.checkIfDue()
+                if self == nil { return }
             }
-            // 仅有网页地址的降级结果不能缓存一天：网络恢复后需要重新获取安装包信息。
         }
-        Task { await check() }
+    }
+
+    /// Keeps timing relative to the latest attempt, while a failed check never advances the successful timestamp.
+    func checkIfDue(onLaunch: Bool = false) async {
+        guard automatic, onLaunch || lastAttempt.map({ clock().timeIntervalSince($0) >= Self.checkInterval }) ?? true else { return }
+        await check(manual: false)
     }
 
     nonisolated static func usableCachedRelease(_ data: Data?) -> Release? {
@@ -72,30 +145,43 @@ final class UpdateChecker: ObservableObject {
         return release
     }
 
-    /// Asks GitHub now. Returns nil when offline or GitHub did not answer.
+    /// Both background and manual checks are non-modal. Installation always requires a separate user action.
     @discardableResult
-    func check() async -> Release? {
-        var request = URLRequest(url: Self.latestAPI, timeoutInterval: 15)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let release: Release
-        if let (data, response) = try? await GitHubAPI.data(for: request),
-           (response as? HTTPURLResponse)?.statusCode ?? 200 == 200,
-           let parsed = Self.parse(data) {
-            release = parsed
-        } else if ProcessInfo.processInfo.environment["SHANDIAN_UPDATE_FEED"] == nil,
-                  let fallback = await Self.checkReleasePage() {
-            release = fallback
-        } else if ProcessInfo.processInfo.environment["SHANDIAN_UPDATE_FEED"] == nil,
-                  let atomFallback = await Self.checkAtomFeed() {
-            release = atomFallback
-        } else { return nil }
-        let defaults = UserDefaults.standard
-        defaults.set(Date(), forKey: Keys.lastCheck)
+    func check(manual: Bool = true) async -> Release? {
+        guard phase == .idle, manual || automatic else { return nil }
+        phase = .checking
+        lastAttempt = clock()
+        lastCheckFailed = false
+        defer { phase = .idle }
+        guard let release = await fetch() else { lastCheckFailed = true; return nil }
+        lastSuccessfulCheck = clock()
+        defaults.set(lastSuccessfulCheck, forKey: Keys.lastCheck)
         defaults.set(try? JSONEncoder().encode(release), forKey: Keys.latest)
-        show(release)
-        // `SHANDIAN_AUTO_INSTALL=1` (tests only, with SHANDIAN_UPDATE_FEED): install without the confirmation dialog.
-        if ProcessInfo.processInfo.environment["SHANDIAN_AUTO_INSTALL"] != nil, let available { install(available) }
+        guard !Task.isCancelled, manual || automatic else { return release }
+        guard Self.isNewer(release.version, than: currentVersion) else {
+            available = nil; newVersionNotice = nil
+            return release
+        }
+        available = release
+        let lastNotified = defaults.string(forKey: Keys.lastNotified)
+        if lastNotified == nil || Self.isNewer(release.version, than: lastNotified ?? "") {
+            newVersionNotice = release.version
+        }
         return release
+    }
+
+    /// The existing fixture hook substitutes a local release feed; it never auto-installs.
+    private nonisolated static func fetchRelease() async -> Release? {
+        let override = ProcessInfo.processInfo.environment["SHANDIAN_UPDATE_FEED"].flatMap(URL.init(string:))
+        let url = override ?? URL(string: "https://api.github.com/repos/chenmozhe008/shandian-download/releases/latest")!
+        if url.isFileURL { return (try? Data(contentsOf: url)).flatMap(Self.parse) }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        if let (data, response) = try? await GitHubAPI.data(for: request),
+           (response as? HTTPURLResponse)?.statusCode == 200, let parsed = Self.parse(data) { return parsed }
+        if override == nil, let page = await Self.checkReleasePage() { return page }
+        if override == nil { return await Self.checkAtomFeed() }
+        return nil
     }
 
     private nonisolated static func checkReleasePage() async -> Release? {
@@ -168,13 +254,16 @@ final class UpdateChecker: ObservableObject {
 
     nonisolated static func parse(_ data: Data) -> Release? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["draft"] as? Bool != true, json["prerelease"] as? Bool != true,
               let tag = json["tag_name"] as? String,
               let page = (json["html_url"] as? String).flatMap(URL.init(string:)) else { return nil }
+        let cleanVersion = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        guard isNewer(cleanVersion, than: "0.0") else { return nil }
         let assets = json["assets"] as? [[String: Any]] ?? []
         // 按芯片分包：Shandian-<版本>-AppleSilicon.zip / -Intel.zip（Rosetta 下 uname 不准，看 hw.optional.arm64）
         let chip = isAppleSilicon ? "-AppleSilicon.zip" : "-Intel.zip"
         let zip = assets.first { ($0["name"] as? String)?.hasPrefix("Shandian-") == true && ($0["name"] as? String)?.hasSuffix(chip) == true }
-        return Release(version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag, page: page,
+        return Release(version: cleanVersion, page: page,
                        asset: (zip?["browser_download_url"] as? String).flatMap(URL.init(string:)),
                        digest: zip?["digest"] as? String,
                        notes: notes(json["body"] as? String ?? ""))
@@ -195,112 +284,156 @@ final class UpdateChecker: ObservableObject {
         return lines
     }
 
-    /// The menu's 检查更新…: asks now and says what it found.
-    func checkFromMenu() {
-        Task {
-            let release = await check()
-            if let release, Self.isNewer(release.version, than: AppInfo.version) {
-                offer(release)
-            } else {
-                let alert = NSAlert()
-                alert.messageText = release == nil ? L("无法检查更新") : L("闪电全能下载已是最新版本")
-                alert.informativeText = release == nil ? L("连不上 GitHub：检查更新需要科学上网，请检查网络设置。") : String(localized: "当前版本 \(AppInfo.version)。")
-                alert.runModal()
-            }
+    func checkFromMenu() { Task { await check() } }
+
+    func startUpdate(confirmedVersion: String? = nil) {
+        guard let release = available, phase == .idle,
+              confirmedVersion == nil || confirmedVersion == release.version,
+              Self.isNewer(release.version, than: currentVersion) else { return }
+        dismissNewVersionNotice()
+        guard release.asset != nil else {
+            showFailure(release, message: L("暂时无法获取安装包信息。"))
+            return
         }
+        install(release)
     }
 
-    /// 「关于」右边的「立即升级」：点一下直接下载安装，不再弹确认框（11-04 用户定）。
-    func startUpdate() {
-        guard let available, phase == .idle else { return }
-        if available.asset != nil { install(available); return }
-        // 发布信息里没有本机芯片的安装包：重新查一次，发布已补齐时继续更新。
-        phase = .checking
-        Task {
-            let refreshed = await check()
+    func cancelDownload() {
+        switch phase {
+        case .downloading, .waitingForTasks: break
+        default: return
+        }
+        transferID = nil
+        transfer?.cancel()
+        transfer = nil
+        phase = .idle
+    }
+
+    // 镜像只接收公开正式包地址，校验值必须来自官方发布信息。
+    nonisolated static func sources(for release: Release) -> [URL] {
+        guard let url = release.asset else { return [] }
+        let chip = isAppleSilicon ? "AppleSilicon" : "Intel"
+        let expected = "https://github.com/chenmozhe008/shandian-download/releases/download/v\(release.version)/Shandian-\(release.version)-\(chip).zip"
+        guard url.absoluteString == expected, isNewer(release.version, than: "0.0"),
+              let digest = release.digest, digest.hasPrefix("sha256:"), digest.count == 71,
+              digest.dropFirst(7).allSatisfy({ $0.isHexDigit }) else { return [url] }
+        return [url] + GitHubMirror.githubMirrors.prefix(2).compactMap { URL(string: $0 + "/" + expected) }
+    }
+
+    func install(_ release: Release, localFile: URL? = nil) {
+        guard phase == .idle, Self.isNewer(release.version, than: currentVersion),
+              localFile != nil || release.asset != nil else { return }
+        let id = UUID()
+        transferID = id
+        phase = localFile == nil ? .downloading(0) : .installing
+        transfer = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if transferID == id { transferID = nil; transfer = nil }
+            }
+            var message = L("暂时无法下载更新。")
+            for source in localFile.map({ [$0] }) ?? Self.sources(for: release) {
+                guard transferID == id, !Task.isCancelled else { return }
+                do {
+                    try await waitForIdleWork(id)
+                    let zip: URL
+                    if let localFile {
+                        zip = localFile
+                    } else {
+                        phase = .downloading(0)
+                        zip = try await Self.download(source) { [weak self] fraction in
+                            Task { @MainActor [weak self] in
+                                guard let self, self.transferID == id, case .downloading = self.phase else { return }
+                                self.phase = .downloading(fraction)
+                            }
+                        }
+                    }
+                    defer { if localFile == nil { try? FileManager.default.removeItem(at: zip) } }
+                    try Task.checkCancellation()
+                    phase = .installing
+                    let app = try await Task.detached { try Self.prepare(zip, release: release) }.value
+                    do {
+                        try await waitForIdleWork(id)
+                        try await installPrepared(app, id: id)
+                    } catch {
+                        // Only prepare()'s own disposable staging directory, never a provided zip.
+                        let folder = app.deletingLastPathComponent()
+                        if folder.lastPathComponent.hasPrefix("shandian-update-"),
+                           folder.standardizedFileURL == FileManager.default.temporaryDirectory.appendingPathComponent(folder.lastPathComponent, isDirectory: true).standardizedFileURL {
+                            try? FileManager.default.removeItem(at: folder)
+                        }
+                        throw error
+                    }
+                    return
+                } catch {
+                    guard transferID == id, !Task.isCancelled else { return }
+                    message = error.localizedDescription
+                }
+            }
             phase = .idle
-            if let refreshed, Self.isNewer(refreshed.version, than: AppInfo.version) {
-                if refreshed.asset != nil { install(refreshed) } else { offer(refreshed) }
-            } else if refreshed == nil {
-                showRetryCheckAlert()
-            }
+            showFailure(release, message: message)
         }
     }
 
-    private func showRetryCheckAlert() {
+    nonisolated static func assistantPrompt(current: String, target: String?) -> String {
+        let chip = isAppleSilicon ? "Apple Silicon" : "Intel"
+        let version = target.map { "v" + $0 } ?? "最新正式版"
+        if AppLanguage.isEnglish {
+            return "Update Shandian for macOS (\(chip)) from v\(current) to \(version). Use https://github.com/chenmozhe008/shandian-download/releases only. Do not downgrade. Verify the official SHA-256 and publisher signature against the installed app. Stop if verification fails. Preserve settings, tasks and a rollback copy. Reopen and verify the version. Never disable macOS security."
+        }
+        return "请将 Mac（\(chip)）上的闪电全能下载从 v\(current) 更新到\(version)。从 https://github.com/chenmozhe008/shandian-download/releases 获取对应架构的正式包，禁止降级。核对官方 SHA-256、应用标识和发布者签名与现装版一致，无法验证就停止。保留设置和任务，正常退出，备份旧版，安装后重新打开并核对版本。不要关闭系统安全保护。"
+    }
+
+    func copyUpdatePrompt() {
+        AppInfo.copy(Self.assistantPrompt(current: currentVersion, target: available?.version))
+    }
+
+    private func showFailure(_ release: Release, message: String) {
         let alert = NSAlert()
-        alert.messageText = L("暂时无法获取更新信息")
-        alert.informativeText = L("连不上 GitHub：检查更新需要科学上网，请检查网络设置。")
+        alert.messageText = L("未能完成更新")
+        alert.informativeText = message
         alert.addButton(withTitle: L("重试"))
         alert.addButton(withTitle: L("取消"))
-        if alert.runModal() == .alertFirstButtonReturn { checkFromMenu() }
-    }
-
-    /// What is new, and one button that downloads, installs and reopens.
-    private func offer(_ release: Release) {
-        let alert = NSAlert()
-        alert.messageText = String(localized: "新版本 \(release.version) 可用")
-        var text = release.asset == nil ? String(localized: "当前版本 \(AppInfo.version)。暂时无法获取自动更新所需的安装包信息，请检查网络或代理设置后重试。") : String(localized: "当前版本 \(AppInfo.version)。下载完成后自动更新并重新打开；正在下载的任务会先暂停，重新打开后继续。")
-        if !release.notes.isEmpty {
-            text += "\n\n" + release.notes.prefix(6).map { "• " + $0 }.joined(separator: "\n")
-        }
-        alert.informativeText = text
-        alert.addButton(withTitle: release.asset == nil ? L("重新检查") : L("更新并重新打开"))
-        alert.addButton(withTitle: L("以后"))
-        if release.asset == nil { alert.addButton(withTitle: L("前往下载页面")) }
-        let response = alert.runModal()
-        if response == .alertThirdButtonReturn, release.asset == nil { NSWorkspace.shared.open(release.page); return }
-        guard response == .alertFirstButtonReturn else { return }
-        if release.asset == nil { checkFromMenu() } else { install(release) }
-    }
-
-    // MARK: Installing
-
-    func install(_ release: Release) {
-        guard phase == .idle, let asset = release.asset else { return }
-        phase = .downloading(0)
-        Task {
-            do {
-                let zip = try await Self.download(asset) { fraction in
-                    Task { @MainActor [weak self] in
-                        if case .downloading = self?.phase { self?.phase = .downloading(fraction) }
-                    }
-                }
-                phase = .installing
-                let app = try await Task.detached { try Self.prepare(zip, release: release) }.value
-                installPrepared(app)
-            } catch {
-                let wasDownloading: Bool
-                if case .downloading = phase { wasDownloading = true } else { wasDownloading = false }
-                phase = .idle
-                let alert = NSAlert()
-                alert.messageText = L("未能完成更新")
-                let hint = wasDownloading ? L("更新包放在 GitHub 上，需要科学上网。请检查网络设置，或前往下载页面手动下载。") : L("更新文件无法使用，请重新下载后重试。")
-                alert.informativeText = "\(error.localizedDescription)\n\n\(hint)"
-                alert.addButton(withTitle: L("重试"))
-                alert.addButton(withTitle: L("取消"))
-                alert.addButton(withTitle: L("前往下载页面"))
-                let response = alert.runModal()
-                if response == .alertFirstButtonReturn { install(release) }
-                else if response == .alertThirdButtonReturn { NSWorkspace.shared.open(release.page) }
+        alert.addButton(withTitle: L("其他方式"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            if release.asset == nil { checkFromMenu() } else { install(release) }
+        case .alertThirdButtonReturn:
+            let options = NSAlert()
+            options.messageText = L("其他更新方式")
+            options.informativeText = L("复制指令后，可粘贴到支持本机操作的 AI 助手中。")
+            options.addButton(withTitle: L("复制 AI 更新指令"))
+            options.addButton(withTitle: L("取消"))
+            options.addButton(withTitle: L("选择本地更新包"))
+            options.addButton(withTitle: L("前往下载页面"))
+            switch options.runModal() {
+            case .alertFirstButtonReturn: copyUpdatePrompt()
+            case .alertThirdButtonReturn:
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [.zip]
+                if panel.runModal() == .OK, let url = panel.url { install(release, localFile: url) }
+            case NSApplication.ModalResponse(rawValue: 1003): NSWorkspace.shared.open(release.page)
+            default: break
             }
+        default: break
         }
     }
 
-    /// 下载和校验完成后复用已解压的应用，安装失败不再让用户重复下载。
-    private func installPrepared(_ app: URL) {
+    private func installPrepared(_ app: URL, id: UUID) async throws {
+        try await waitForIdleWork(id)
         do {
             phase = .installing
             try Self.swapAndRelaunch(with: app)
             NSApp.terminate(nil)
         } catch {
-            phase = .idle
+            phase = .installing
             let alert = NSAlert()
             alert.messageText = L("未能自动安装更新")
             guard FileManager.default.fileExists(atPath: app.path) else {
                 alert.informativeText = error.localizedDescription
                 alert.addButton(withTitle: L("好"))
                 alert.runModal()
+                phase = .idle
                 return
             }
             alert.informativeText = String(localized: "\(error.localizedDescription)\n\n更新包已下载并校验。可以重试，或显示已下载的应用并手动替换；系统可能要求管理员授权。")
@@ -308,8 +441,9 @@ final class UpdateChecker: ObservableObject {
             alert.addButton(withTitle: L("显示已下载的应用"))
             alert.addButton(withTitle: L("取消"))
             let response = alert.runModal()
-            if response == .alertFirstButtonReturn { installPrepared(app) }
-            else if response == .alertSecondButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([app]) }
+            if response == .alertFirstButtonReturn { try await installPrepared(app, id: id); return }
+            if response == .alertSecondButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([app]) }
+            phase = .idle
         }
     }
 
@@ -325,33 +459,45 @@ final class UpdateChecker: ObservableObject {
     private nonisolated static func download(_ url: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         let delegate = DownloadDelegate(progress: progress)
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 30
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 600
+        let session = URLSession(configuration: configuration)
         defer { session.finishTasksAndInvalidate() }
-        return try await withCheckedThrowingContinuation { continuation in
-            delegate.continuation = continuation
-            session.downloadTask(with: url).resume()
+        let (file, response) = try await session.download(for: URLRequest(url: url), delegate: delegate)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            try? FileManager.default.removeItem(at: file)
+            throw UpdateError(String(localized: "下载失败（HTTP \(http.statusCode)）。"))
         }
+        return file
     }
 
     /// Unpacks the download and makes sure it is the app it claims to be, ready to put in place.
-    private nonisolated static func prepare(_ zip: URL, release: Release) throws -> URL {
+    nonisolated static func prepare(_ zip: URL, release: Release) throws -> URL {
         if let digest = release.digest, digest.hasPrefix("sha256:") {
             let data = try Data(contentsOf: zip, options: .mappedIfSafe)
             let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
             guard hash == digest.dropFirst("sha256:".count).lowercased() else { throw UpdateError(L("下载的文件不完整或已损坏。")) }
         }
-        let folder = FileManager.default.temporaryDirectory.appending(path: "shandian-update-\(UUID().uuidString)")
+        // 创建前显式标注目录，避免与解压后带末尾斜杠的父目录 URL 比较时误拒绝同一路径。
+        let folder = FileManager.default.temporaryDirectory.appending(path: "shandian-update-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var keep = false
+        defer { if !keep { try? FileManager.default.removeItem(at: folder) } }
         guard run("/usr/bin/ditto", ["-x", "-k", zip.path, folder.path]) else { throw UpdateError(L("无法解压下载的文件。")) }
         let apps = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         guard let app = apps.first(where: { $0.pathExtension == "app" }), let bundle = Bundle(url: app),
-              bundle.bundleIdentifier == Bundle.main.bundleIdentifier,
+              app.resolvingSymlinksInPath().deletingLastPathComponent() == folder.resolvingSymlinksInPath(),
+              bundle.bundleIdentifier == "io.github.chenmozhe008.shandian",
               bundle.infoDictionary?["CFBundleShortVersionString"] as? String == release.version else {
             throw UpdateError(String(localized: "下载的文件不是闪电全能下载 \(release.version)。"))
         }
-        guard run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]) else { throw UpdateError(L("新版本的签名校验未通过。")) }
+        // 与已发布 Mac 正式包使用的固定签名证书一致。轮换证书前需先发布过渡版本。
+        let requirement = #"identifier "io.github.chenmozhe008.shandian" and certificate leaf = H"71974a60428b1e6b5fa4beafc296e4b3746aa187""#
+        let architecture = isAppleSilicon ? NSBundleExecutableArchitectureARM64 : NSBundleExecutableArchitectureX86_64
+        guard bundle.executableArchitectures?.contains(NSNumber(value: architecture)) == true,
+              run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R=" + requirement, app.path]) else { throw UpdateError(L("新版本的签名校验未通过。")) }
         _ = run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", app.path])
+        keep = true
         return app
     }
 
@@ -467,15 +613,12 @@ final class UpdateChecker: ObservableObject {
         return sysctlbyname("hw.optional.arm64", &value, &size, nil, 0) == 0 && value == 1
     }
 
-    private func show(_ release: Release) {
-        available = automatic && Self.isNewer(release.version, than: AppInfo.version) ? release : nil
-    }
-
     /// Numeric, part by part: 1.10.0 is newer than 1.9.2. A development build ("开发版") never asks.
     nonisolated static func isNewer(_ candidate: String, than current: String) -> Bool {
-        let parse = { (value: String) in value.split(separator: ".").map { Int($0) } }
+        let parse = { (value: String) in value.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) } }
         let new = parse(candidate), old = parse(current)
-        guard !new.contains(nil), !old.contains(nil), !old.isEmpty else { return false }
+        guard new.count >= 2, old.count >= 2, !new.contains(nil), !old.contains(nil),
+              (new + old).allSatisfy({ ($0 ?? -1) >= 0 }) else { return false }
         for index in 0..<max(new.count, old.count) {
             let a = index < new.count ? new[index]! : 0
             let b = index < old.count ? old[index]! : 0
@@ -485,11 +628,8 @@ final class UpdateChecker: ObservableObject {
     }
 }
 
-/// Reports download progress and hands back the finished file (moved out of URLSession's temporary spot,
-/// which is deleted as soon as the callback returns).
 private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     let progress: @Sendable (Double) -> Void
-    var continuation: CheckedContinuation<URL, Error>?
 
     init(progress: @escaping @Sendable (Double) -> Void) { self.progress = progress }
 
@@ -499,24 +639,6 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unc
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        if let status = (downloadTask.response as? HTTPURLResponse)?.statusCode, status != 200 {
-            continuation?.resume(throwing: UpdateChecker.UpdateError(String(localized: "下载失败（HTTP \(status)）。")))
-            continuation = nil
-            return
-        }
-        let kept = FileManager.default.temporaryDirectory.appending(path: "shandian-update-\(UUID().uuidString).zip")
-        do {
-            try FileManager.default.moveItem(at: location, to: kept)
-            continuation?.resume(returning: kept)
-        } catch {
-            continuation?.resume(throwing: error)
-        }
-        continuation = nil
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error else { return }
-        continuation?.resume(throwing: UpdateChecker.UpdateError(String(localized: "下载中断：\(error.localizedDescription)")))
-        continuation = nil
+        // 异步 download(for:delegate:) 返回临时文件，此处只需实现协议。
     }
 }

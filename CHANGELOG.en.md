@@ -1,13 +1,10 @@
 # What's New
 
-## 0.22.91 · 2026-12-10（开发版）
-
-- Moved Video Subtitles into its own dedicated Settings tab with in-app disk usage display, downloading, switching, and deletion for both local translation and speech models, automatically syncing when models are removed outside the app.
-- Upgraded subtitle translation speed and quality: local models now run smoothly without stalling at 5%, cloud APIs use higher concurrency with silence-aware scene chunking, cross-line clause merging, and automatic retries for missed lines, and bilingual subtitle fonts are larger and clearer.
-- Streamlined Settings and the idle home layout: merged save locations into Downloads, reorganized General into three sections, removed the legacy Tampermonkey script section, polished the Settings and About footer links, and added a prominent Browser Extension prompt alongside subtle one-time shortcuts plus updated Supported Sources and About pages.
-- Redesigned placeholder thumbnails in task lists and Trash with deep tinted covers, removed the moved-file question-mark badge, and synced smart video renaming with dedicated subtitle folders.
-- Rebuilt the bundled download engine with the latest supported runtime release, including upstream TLS and URL parsing security fixes.
-- Hardened automatic media component installation with background pre-fetching, mirror fallback, executable verification, and clear progress/retry feedback, while keeping external subtitles if the merger component is unavailable.
+## 1.0.0 · 2026-12-13
+- Downloads & Library: Send videos from the browser extension. Get one alert per batch. Use Shift and the arrow keys to select tasks.
+- Video subtitles: Keep the original subtitles or create bilingual ones. Transcribe first if none are available. Export SRT for editing.
+- Agent tools: Copy the setup instructions from Settings. A local MCP client can start downloads, check progress and make subtitles.
+- Feedback: Right-click a failed task to export redacted diagnostics, or open a GitHub issue from About → Feedback.
 
 ## 0.22.75 · 2026-12-09
 

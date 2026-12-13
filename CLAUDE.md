@@ -9,11 +9,11 @@
 ## 架构（不自己写下载引擎）
 
 - **内核**：Gopeed headless v1.9.3 **打了闪电全能下载补丁**（`engine/shandian-gopeed-v1.9.3.patch`，`script/build_engine.sh` 编译，产物打进 App、启动时换上），REST API `127.0.0.1:9999`，请求头 `X-Api-Token`；token 由 App 首次运行生成，存 `~/Library/Application Support/ShandianDownload/engine.json`（600 权限，不在仓库里），脚本也读这里
-  - 内核程序和任务库在本机 `Application Support/ShandianDownload/engine/`（10-28 用户同意从移动硬盘挪来；硬盘上的旧副本 `/Volumes/Jack Feng/Applications/MacDownloader/` 没删，等用户定）
+  - 内核程序和任务库位于本机 `Application Support/ShandianDownload/engine/`。
   - App 启动时没有就拉起；退出 App 只暂停任务、不关内核
   - 补丁 10 项（块记录落盘免重校验、全局限速、边下边播、429/5xx 退避、每段≥20 MB、probe 只探测、失败原因字段、按需校验磁盘已有数据等），逐条见 `docs/internals.md`；补丁测试 `internal/protocol/http/shandian_test.go`
   - **内核默认不看磁盘上已有的文件**（anacrolix 只信自己的块完成记录），所以「接手迅雷没下完的文件」「换内核后找回进度」都要显式让内核校验：创建任务 / PATCH 任务时带 `opts.extra.shandianVerifyExisting = true`（11-01 实测：不带时 4.2 GB 完整文件也会从 0 重下）
-  - Go 工具链、Gopeed 源码、编译缓存都在移动硬盘 `DevData/ShandianBuild/`（不装全局）；**必须开 CGO**；`build_engine.sh` 用移动硬盘上 Xcode-26.5 的工具链（本机命令行工具链接器和 SDK 对不上）
+  - Go 工具链和构建缓存可通过 `SHANDIAN_ENGINE_BUILD_DIR` 独立配置；保留 CGO，使用完整 Xcode 的 SDK。
   - 推出移动硬盘时内核会被暂停→结束→2 秒后重启（`EngineHost.holdsFiles`），插回自动续
   - 只监听 127.0.0.1，不开 0.0.0.0
 - **视频网站**：yt-dlp + ffmpeg，国内站直连、境外站走系统代理。**yt-dlp 用 App 自带的目录版**（`Application Support/ShandianDownload/bin/yt-dlp_macos/`，单文件版启动慢 16 秒；每 7 天查最新 tag 重下），brew 版只做兜底
@@ -43,7 +43,7 @@
   - **抖音别改回包 fetch/XHR**（会和安全 SDK 防篡改死循环、页面卡死），只包 `JSON.parse` / `Response.prototype.json`；**所有视频入口都走 `downloadVideoInTab`**。抖音、小红书已实测，快手和抖音信息流未实测，视频号不接
 - 退出 App：`pauseAll` 后内核留着不关，下载中的任务记进 `resumeOnLaunch`，下次打开续上（补丁后内核重启也不用校验）
 - 复制即弹（`ClipboardWatcher`）：App 不在前台时，复制磁力/ed2k/种子/网盘/视频站/常见文件链接 → 右上角浮窗；普通网页不弹
-- 代理：启动时读系统代理设置（`LocalProxy.check`，跟浏览器一致，不再写死 7897），没开或连不上就全部直连；开着时国内名单直连、其余 HTTP / 视频站走它（本机 Clash 是规则模式，漏在名单外的国内站也会被 Clash 直连），BT 不走
+- 代理：启动时读取系统代理设置，未配置时直连；HTTP 及视频站依域名选择，磁力和种子不走全局代理。
 - 下载完成：打 com.apple.quarantine（`markQuarantine`，同浏览器）、放提示音 `Resources/done.wav`（`script/make_done_sound.py` 合成的上行五度「叮—咚」，不用迅雷的）；系统通知本身静音免得响两次
 
 ## 版本与更新记录（沿用小清）
@@ -65,7 +65,7 @@
 - `script/engine.sh start|stop|status|configure`：启停内核；`configure` 写下载设置（每次内核重装/任务库重建后跑一次）
 - `Sources/ShandianMCP`：给 AI 工具用的 MCP（stdio），打包到 `Contents/MacOS/shandian-mcp`，工具有 add_download / list_downloads / pause_download / resume_download；只连本机，**不提供删除**；各家接入方式在 `AITool.swift`（设置里选工具复制）
 - `script/dl.sh "<链接或本地.torrent>"`：统一入口，自动分流
-- `script/build_app.sh [run|package]`：编译打包成 `dist/闪电全能下载.app`（会带上已编好的内核）。**不带参数＝run：会杀掉并重开用户正在用的 App**（用户日常用 `/Applications` 里的安装版，装开发版走 `--install-dev`，见 `AGENTS.md`）；只想编译验证用 `package`。App 用了 `@State`，本机命令行工具缺 SwiftUI 宏插件编不过：编译要带 `DEVELOPER_DIR="/Volumes/Jack Feng/DevData/Xcode-26.5.0.app/Contents/Developer"`（移动硬盘不在就编不了）
+- `script/build_app.sh package` 只打包，不安装或启动；编译前将 `DEVELOPER_DIR` 指向完整的 Xcode。
 - `script/build_engine.sh`：下 Go、拉 Gopeed v1.9.3、打补丁、编译内核
 - Homebrew：`chenmozhe008/homebrew-shandian` 的 `Casks/shandian.rb`，**每次发版要改 version 和两个 sha256**。本机测试加 `HOMEBREW_NO_INSTALL_FROM_API=1`（本机 Homebrew 不认 macOS 27）
 - `script/install.sh`：给别人用的一键安装（README 里 `curl … | bash`）：查 GitHub 最新 Release → 装进 /Applications → 去 quarantine → 有 brew 就装 ffmpeg。`SHANDIAN_DEST=<目录> SHANDIAN_TEST=1` 在临时目录测，不碰用户正在用的 App
@@ -74,7 +74,7 @@
 
 | 项 | 值 | 依据 |
 |---|---|---|
-| 落盘 | 磁力/种子/ed2k → `/Volumes/Jack Feng/movies`；视频站和其余 → `~/Downloads`（10-28 用户定：视频网站不再单建「视频」） | 用户主要下电影；普通文件不混进电影目录 |
+| 落盘 | 默认使用下载文件夹，保留用户选择的保存目录 | 由应用设置管理 |
 | 代理 | 内核全局代理**关**；磁力/种子一律直连；HTTP 直链、视频站按域名判断（`LocalProxy.needed`）：国内站直连，其余单个任务走系统代理 | 全局开着时 BT 全绕 Clash、速度乱跳；用户定别一刀切 |
 | HTTP 连接数 | 8 | 镜像站对 16 线程回 403/418 |
 | BT 监听端口 | 6881 固定 | 默认随机端口不利于被连入 |
