@@ -12,7 +12,7 @@
 
 [下载 Mac](https://github.com/chenmozhe008/shandian-download/releases/latest) · [下载 Windows](https://github.com/cgeek-dev/shandian-download/releases/latest) · [快速安装](#快速安装) · [English](README.en.md)
 
-**[Agent 快速开始](docs/AGENT.md) · [双语字幕指南](docs/SUBTITLES.md) · [字幕实测与已知限制](docs/SUBTITLE_BENCHMARK.md)**
+**[Agent 快速开始](docs/AGENT.md) · [双语字幕指南](docs/SUBTITLES.md) · [本机与在线翻译实测](docs/SUBTITLE_BENCHMARK.md)**
 
 [![Release](https://img.shields.io/github/v/release/chenmozhe008/shandian-download?color=E0992F&label=Release)](https://github.com/chenmozhe008/shandian-download/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -123,7 +123,7 @@ curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/mast
 
 在 macOS 新建单个视频任务时，选「下载原字幕」不会调用翻译模型；选「生成双语字幕」会优先使用已有字幕，没有可用文字时再尝试本机语音转写。已经下载好的视频，右键就能补翻。
 
-**[第一次生成双语字幕](docs/SUBTITLES.md#从链接开始) · [没有原字幕](docs/SUBTITLES.md#没有原字幕时配置本机转写) · [导出 SRT 或带字幕视频](docs/SUBTITLES.md#观看剪辑和分享) · [缺组件或翻译失败](docs/SUBTITLES.md#按提示排查) · [断句、术语与实测](docs/SUBTITLE_BENCHMARK.md#翻译是怎么做的)**
+**[第一次生成双语字幕](docs/SUBTITLES.md#从链接开始) · [没有原字幕](docs/SUBTITLES.md#没有原字幕时配置本机转写) · [导出 SRT 或带字幕视频](docs/SUBTITLES.md#观看剪辑和分享) · [缺组件或翻译失败](docs/SUBTITLES.md#按提示排查) · [本机和 API 怎么选](docs/SUBTITLE_BENCHMARK.md#先说怎么选)**
 
 <div align="center">
 <img src="docs/images/subtitle-translation-comparison-nasa.png" alt="同一帧 00:09.50 字幕处理前后对比：左侧碎片残句的原始自动字幕，右侧干净规范的中英双语 ASS" width="880">
@@ -131,7 +131,7 @@ curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/mast
 <sub>同一帧 00:09.50 实测对比（NASA 官方公版短片 <em>The Europa Concept</em>）：左侧原始自动字幕跨段截断，右侧为重排断句后的中英双语 ASS（<a href="https://www.youtube.com/watch?v=224QFgY9PTM&t=9s">示例视频</a>）</sub>
 </div>
 
-- 选本机 Ollama 离线翻译，或接入 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、Claude 等在线服务。API 密钥默认只在本次打开闪电时使用，选择「记住在这台 Mac」才会保存到系统钥匙串。测试连接和在线翻译都可能计费。
+- 字幕不宜外发时，选本机 Ollama。希望少占电脑资源、可以联网时，可选 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、Claude 等在线服务，先试一分钟再跑长片。API 密钥默认只在本次打开闪电时使用，选择「记住在这台 Mac」才会保存到系统钥匙串。测试连接和在线翻译都可能计费。
 - 也支持「只下载原字幕」（离线结构清理，不调 AI）或「仅下载音频（M4A）」。
 
 ### 2. 冷门 BT 没速度时自动离线接力
