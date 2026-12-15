@@ -53,6 +53,24 @@ enum LocalProxy {
     /// YouTube 进程每次启动时都重新读取系统配置，不使用过期的端口。
     static func youtubeYtdlpArguments() -> [String] { systemRoute().arguments }
 
+    /// Preview metadata should use the same current route as the video, even before background route detection runs.
+    static func youtubePreviewRoute(system: Route, env: [String: String]) -> Route {
+        if system.endpoint != nil { return system }
+        for key in ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"] {
+            guard let raw = env[key], let proxy = URLComponents(string: raw),
+                  proxy.scheme?.lowercased() == "http", proxy.user == nil, proxy.password == nil,
+                  proxy.query == nil, proxy.fragment == nil, proxy.path.isEmpty || proxy.path == "/",
+                  let host = proxy.host, !host.isEmpty, let port = proxy.port, (1...65535).contains(port)
+            else { continue }
+            return Route(["HTTPSProxy": host, "HTTPSPort": port, "HTTPSEnable": 1])
+        }
+        return system
+    }
+
+    static var youtubePreviewSessionDictionary: [AnyHashable: Any] {
+        youtubePreviewRoute(system: systemRoute(), env: ProcessInfo.processInfo.environment).sessionDictionary
+    }
+
     static func check() async {
         let checked = await systemRoute().checked { endpoint in
             var req = URLRequest(url: endpoint)

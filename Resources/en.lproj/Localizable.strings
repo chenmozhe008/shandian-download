@@ -1396,3 +1396,13 @@
 "视频处理组件补齐失败，未导出。可前往设置重试。" = "The video processing component could not be installed. No video was exported. Try again in Settings.";
 "打开下载设置" = "Open Download Settings";
 "第 %d / %d 段" = "Video %d of %d";
+"新任务使用 %@" = "New tasks use %@";
+"已选择 %@，设置完成后可用于新任务" = "Selected %@. Finish setup to use it for new tasks.";
+"翻译使用 %@" = "Translation uses %@";
+"暂未查到字幕信息，不代表没有原字幕。下载时会再尝试。" = "Subtitle information is not available yet. Shandian will check again when downloading.";
+
+"导出英文原字幕…" = "Export Original English Subtitles…";
+"已导出英文原字幕，双语字幕未更改。" = "English subtitles exported. The bilingual track was not changed.";
+"无法导出英文原字幕，请检查保存位置。" = "Couldn’t export the English subtitles. Check the save location.";
+"未能恢复原字幕，请检查备份或同名文件。" = "Couldn’t restore the original subtitles. Check the backup or a file with the same name.";
+"同一文件夹中有同名视频，请先给其中一个改名，再处理字幕。" = "Two videos in this folder have the same name. Rename one before processing subtitles.";

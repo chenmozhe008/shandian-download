@@ -453,8 +453,14 @@ final class BaiduDownloads {
             let now = ProcessInfo.processInfo.systemUptime
             progress[record.id] = Progress(time: now, lastWrite: now, bytes: record.bytes)
             if let share, record.selectedFSIDs == nil { fetchListing(for: record.id, share: share, executable: executable) }
+            // Interrupted transfers may have reached the cloud before the separate listing completed.
+            // On retry, resolve the expected files before reusing that transfer; never guess from local names.
+            if record.transferID != nil, record.expectedFiles == nil {
+                await waitForRecoveryListing(record.id)
+            }
+            let recoveryRecord = records.first(where: { $0.id == record.id }) ?? record
             let result: (failure: Failure?, message: String?)
-            if let transferID = record.transferID, let expected = record.expectedFiles {
+            if let transferID = recoveryRecord.transferID, let expected = recoveryRecord.expectedFiles {
                 if let files = await cloudFiles(for: record.id, transferID: transferID, expected: expected, executable: executable) {
                     result = await recover(files, in: staging, id: record.id, executable: executable)
                 } else if let share, Self.stagedBytes(staging) == 0, !Task.isCancelled {
@@ -466,6 +472,8 @@ final class BaiduDownloads {
                 } else {
                     result = (.recoveryUnavailable, nil)
                 }
+            } else if recoveryRecord.transferID != nil, Self.stagedBytes(staging) > 0 {
+                result = (.recoveryUnavailable, nil)
             } else if let share, !Task.isCancelled {
                 if let fsIDs = record.selectedFSIDs, !fsIDs.isEmpty {
                     result = await downloadSelected(record, share: share, fsIDs: fsIDs, executable: executable)
@@ -474,6 +482,10 @@ final class BaiduDownloads {
                 }
             } else {
                 result = (.downloadFailed, nil)
+            }
+            if result.failure == .downloadFailed,
+               records.contains(where: { $0.id == record.id && $0.transferID != nil && $0.expectedFiles == nil }) {
+                await waitForRecoveryListing(record.id)
             }
             runs.removeValue(forKey: record.id)
             if Task.isCancelled {
@@ -762,7 +774,18 @@ final class BaiduDownloads {
         }
     }
 
+    private func waitForRecoveryListing(_ id: UUID) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(1)
+        while listingProcesses[id] != nil,
+              records.contains(where: { $0.id == id && $0.expectedFiles == nil }),
+              clock.now < deadline, !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
+        }
+    }
+
     private func fetchListing(for id: UUID, share: URL, executable: URL) {
+        guard listingProcesses[id] == nil else { return }
         let process = Process()
         let output = Pipe()
         process.executableURL = executable
@@ -1009,7 +1032,8 @@ final class BaiduDownloads {
     private func finish(_ record: Record, failure: Failure?, failureMessage: String? = nil, executable: URL) {
         processes.removeValue(forKey: record.id)
         progress.removeValue(forKey: record.id)
-        let expectedBytes = record.expectedFiles?.values.reduce(0, +) ?? listings[record.id]?.totalBytes ?? record.knownTotalBytes
+        let expectedBytes = records.first(where: { $0.id == record.id })?.expectedFiles?.values.reduce(0, +)
+            ?? listings[record.id]?.totalBytes ?? record.knownTotalBytes
         clearListing(record.id)
         let staging = stage(record)
         guard let index = records.firstIndex(where: { $0.id == record.id }) else {
@@ -1040,8 +1064,11 @@ final class BaiduDownloads {
             records[index].failure = reason
             let resolvedMessage = failureMessage ?? reason.message
             records[index].failureMessage = resolvedMessage
-            if (reason == .downloadFailed || reason == .recoveryUnavailable), records[index].expectedFiles != nil {
-                records[index].bytes = Self.stagedBytes(staging)
+            let stagedBytes = Self.stagedBytes(staging)
+            if (reason == .downloadFailed || reason == .recoveryUnavailable), records[index].transferID != nil,
+               records[index].expectedFiles != nil || stagedBytes > 0 {
+                // A slow or failed listing is not permission to delete partial bytes or forget the cloud transfer.
+                records[index].bytes = stagedBytes
             } else {
                 records[index].transferID = nil
                 records[index].expectedFiles = nil

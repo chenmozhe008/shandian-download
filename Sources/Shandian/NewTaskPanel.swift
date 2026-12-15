@@ -149,6 +149,8 @@ final class NewTaskModel: ObservableObject {
         let raw = DownloadStore.displayName(links[0])
         if links.count == 1, kind == .videoSite, VideoSiteRunner.siteName(links[0]) == "Facebook" {
             title = VideoSmartNamer.facebookTitle(raw: name ?? "", url: links[0])
+        } else if links.count == 1 && kind == .videoSite && VideoSiteRunner.youtubeVideoID(links[0]) != nil {
+            title = VideoSiteRunner.meaningfulYouTubeTitle(name) ?? L("YouTube 视频")
         } else {
             title = links.count > 1 ? "" : (name ?? (kind == .magnet || kind == .torrentFile ? PrettyTitle.clean(raw) : raw))
         }
@@ -208,6 +210,13 @@ final class NewTaskModel: ObservableObject {
         }
     }
 
+    func checkVideoTitle() async {
+        guard single, kind == .videoSite, let id = VideoSiteRunner.youtubeVideoID(links[0]),
+              title == L("YouTube 视频") else { return }
+        let fetched = await VideoSiteRunner.youtubeTitle(videoID: id)
+        if !Task.isCancelled, title == L("YouTube 视频"), let fetched { title = fetched }
+    }
+
     func checkSubtitleAvailability() async {
         guard offersSubtitleChoices else { return }
         if !VideoSiteRunner.mayHaveDownloadableSubtitles(links[0]) {
@@ -257,8 +266,8 @@ final class NewTaskModel: ObservableObject {
 
     func download() {
         guard let store else { return }
+        let live = SubtitlePolishConfig.current
         if effectiveSubtitleChoice == .bilingual {
-            let live = SubtitlePolishConfig.current
             let originallySelected = chosenSubtitleService ?? subtitleConfig
             if !originallySelected.matchesMenuService(live) {
                 let alert = NSAlert()
@@ -269,6 +278,8 @@ final class NewTaskModel: ObservableObject {
                 guard alert.runModal() == .alertSecondButtonReturn else { return }
             }
             subtitleConfig = offersSubtitleChoices ? SubtitleKeyPrompt.forUserAction(live) : live
+        } else {
+            subtitleConfig = live
         }
         // 记下这次用的位置，下次新建任务直接从这里开始（11-15 用户定）
         Prefs.setLastDir(dir, kind: kind)
@@ -327,6 +338,7 @@ struct NewTaskView: View {
         .background(Theme.window)
         .tint(Theme.tint)
         .task { await model.checkSubtitleAvailability() }
+        .task { await model.checkVideoTitle() }
         .onReceive(NotificationCenter.default.publisher(for: SubtitlePolishConfig.didChangeNotification)) { _ in
             model.subtitleConfig = SubtitlePolishConfig.current
         }
@@ -501,6 +513,8 @@ struct NewTaskView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if model.effectiveSubtitleChoice == .bilingual {
                 if config.isConfiguredForAI {
+                    Text(String(format: L("翻译使用 %@"), config.newTaskServiceLabel))
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.text)
                     Text(config.usageNotice).font(.system(size: 11.5)).foregroundStyle(Theme.sub)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -537,7 +551,7 @@ struct NewTaskView: View {
             }
             return L("平台没有可下载的原字幕。")
         case .unknown:
-            return L("暂时无法确认原字幕，下载时会再尝试。")
+            return L("暂未查到字幕信息，不代表没有原字幕。下载时会再尝试。")
         }
     }
 
