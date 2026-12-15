@@ -987,19 +987,7 @@ final class SubtitleKeyControls: ObservableObject {
             case .passed(let model): return String(format: L("%@ · 本次验证可用"), model)
             case .modelsReady: return L("请先选择模型，再测试连接。")
             case .failed(let message), .modelsUnavailable(let message):
-                if message == L("账户余额不足（402）") {
-                    return L("账户余额不足（402）。请在服务商处检查余额与用量限额。")
-                }
-                if message == L("AI 字幕服务未返回可用文本") {
-                    return L("模型未返回可用文字。请确认它支持文本对话，或选择其他模型。")
-                }
-                if message == L("请先选择要测试的模型。") {
-                    return L("服务未提供模型列表。请手动填写模型名称。")
-                }
                 if message.isEmpty { return L("请检查网络和接口地址，稍后再试。") }
-                if message.hasPrefix(L("服务返回错误（%lld）").components(separatedBy: "%lld")[0]) {
-                    return String(format: L("%@。请检查服务状态，稍后再试。"), message)
-                }
                 // The service probe supplies localized, actionable errors, never a response body.
                 return message
             }

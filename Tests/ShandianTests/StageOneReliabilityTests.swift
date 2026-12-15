@@ -162,7 +162,7 @@ struct StageOneReliabilityTests {
         }
         #expect(controls.connection == .passed(active.model))
         #expect(controls.connection?.spoken.contains(active.model) == true)
-        controls.test(active, run: { _ in (false, [], L("账户余额不足（402）")) }) { _ in }
+        controls.test(active, run: { _ in (false, [], L("账户余额不足（402）。请在服务商处检查余额与用量限额。")) }) { _ in }
         #expect(controls.connection == .testing)
         for _ in 0..<1000 {
             if !controls.busy { break }
