@@ -9,6 +9,8 @@
 
 不必重新下载视频。若菜单显示「AI 翻译成中文」，到「设置 → 视频字幕」开启「外语视频默认生成中外双语字幕」。首次使用先[设置翻译](#首次设置翻译)。已经翻过一次，可选「重新 AI 翻译」；在线重译可能再次计费。
 
+翻译已下载的视频时，视频留在原处。中英双语字幕完整生成后，闪电会把这次自动获取的英文原文保存在隐藏备份中。要单独拿到英文文件，右键选「导出英文原字幕…」，双语字幕会保留。已有的英文字幕和手工改过的文件不会自动收起。
+
 ## 下载视频时生成双语字幕
 
 点「新建下载」，粘贴单条视频链接，在确认页的「字幕」中选择「生成双语字幕」。只想保留原文时，选「下载原字幕」，不会调用 AI 翻译。若粘贴后直接开始下载，可到「设置 → 下载」打开「新建任务时显示确认框」。
@@ -68,6 +70,8 @@ For Shandian 1.0 on macOS.
 ### Watch a video with bilingual subtitles
 
 In the completed list, right-click the video and choose bilingual AI translation. Open the video when subtitle processing finishes. If the player shows only the original language, select the bilingual track in its subtitle menu or load the matching `.zh-en.ass` file beside the video. There is no need to download the video again.
+
+The video stays in place. Once Chinese–English translation finishes, Shandian keeps the English track it created in a hidden backup. Right-click the video and choose Export Original English Subtitles to save a copy without removing the bilingual track. Existing and edited English files stay visible.
 
 To generate subtitles with a new download, choose bilingual subtitles in the confirmation window for the video. Choose original subtitles if you do not want AI translation.
 

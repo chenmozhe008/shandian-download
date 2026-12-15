@@ -14,16 +14,14 @@ struct SubtitlePlaybackTests {
         var config = SubtitlePolishConfig()
         config.aiEnabled = true
         config.bilingual = true
-        let reply = await SubtitlePolisher.process(videoURL: video, config: config, mode: .translate,
+        let generated = try #require(SubtitlePolisher.GeneratedEnglish(video: video, created: source))
+        let reply = await SubtitlePolisher.process(videoURL: video, config: config, mode: .translate, generatedEnglish: generated,
             aiTranslator: { batch, _, _ in (batch.map { "你在哪？\n" + $0 }, true) })
         let output = try #require(reply?.outputURL)
-        try Data("edited".utf8).write(to: source)
-        SubtitlePolisher.organizeDownloadedOriginal(video: video, source: source, output: output)
-        #expect(try String(contentsOf: source, encoding: .utf8) == "edited")
-        try data.write(to: source)
-        SubtitlePolisher.organizeDownloadedOriginal(video: video, source: source, output: output)
+        #expect(output.lastPathComponent == "Test.zh-en.ass")
         #expect(!FileManager.default.fileExists(atPath: source.path))
-        #expect(try Data(contentsOf: dir.appendingPathComponent("原文字幕/Test.en-orig.srt")) == data)
+        #expect(try Data(contentsOf: SubtitlePolisher.backupURL(for: source)) == data)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { !$0.hasPrefix(".") } == ["Test.zh-en.ass"])
         #expect(SubtitlePolisher.restoreOriginal(for: video))
         #expect(try Data(contentsOf: source) == data)
     }

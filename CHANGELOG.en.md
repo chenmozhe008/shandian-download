@@ -1,12 +1,16 @@
 # What's New
 
-## 1.0.7 · 2026-12-15
+## 1.0.12 · 2026-12-15
 
-- For a post containing several videos, downloads show the current item and put the finished files in one folder.
-- When the last download finishes, Shandian opens Completed and selects it. If other downloads are still active, the current page stays open.
-- In the Recycle Bin, use the arrow keys, Shift, Command, or Select All. Use the top toolbar to download selected items again, show them in Finder, or delete their records.
-- Subtitle translation no longer treats lists of brand names or proper nouns kept in the original language as missing translations. Warnings show how many lines still need work.
-- When exporting video with subtitles, Shandian installs a missing video component and resumes the export automatically. Valid short clips are no longer reported as failed just because the output is small.
+- Double-click a video download to pause or resume it, or use Pause All and Resume All. Pausing keeps your progress. Live recording, merging, and conversion are not paused.
+- Fixed a Baidu Netdisk issue that could prevent resuming an interrupted download. A slow file listing no longer causes existing partial files or recovery details to be discarded.
+- Multi-video posts show the current clip and put the finished clips in one folder.
+- When the final download finishes, Shandian opens Completed and selects it. It stays on the current page while downloads remain. Double-click an installer to open it or an archive to reveal it in Finder.
+- New video tasks offer no subtitles, original subtitles, or bilingual subtitles. The task menu reflects changes to the translation service immediately.
+- After creating bilingual subtitles, Shandian tidies away only the English draft it generated, keeps your existing subtitles intact, and lets you export the original English separately. If export needs a missing component, it installs it and continues.
+- Lists of brand names or proper nouns kept in the source language no longer count as missing translations. Actual omissions are still reported.
+- Corrected the category for some movies. New YouTube tasks show the video title when available and no longer display “Watch” as the fallback.
+- With the full browser extension, Shandian can take over installer and archive links on GitHub Releases before the browser download panel opens.
 
 ## 1.0.0 · 2026-12-13
 - Downloads & Library: Send videos from the browser extension. Get one alert per batch. Use Shift and the arrow keys to select tasks.

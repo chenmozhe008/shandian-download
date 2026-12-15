@@ -526,6 +526,8 @@ final class VideoSiteRunner: @unchecked Sendable {
         var process: Process?
         var cancelled = false
         var stoppingToSave = false
+        var pauseEligible = false
+        var pausedGroup: pid_t?
     }
 
     private var transfers: [UUID: Transfer] = [:]
@@ -729,12 +731,87 @@ final class VideoSiteRunner: @unchecked Sendable {
         return nil
     }
 
-    private static func checkYouTubeSubtitlesFast(videoID: String) async -> Bool? {
-        guard let url = URL(string: "https://www.youtube.com/watch?v=\(videoID)&hl=en") else { return nil }
+    struct YouTubePreview: Sendable {
+        var title: String? = nil
+        var hasCaptions: Bool = false
+    }
+
+    static func meaningfulYouTubeTitle(_ raw: String?) -> String? {
+        guard let title = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
+              !["watch", "shorts", "youtube", "www.youtube.com", "youtu.be", "null", "na"].contains(title.lowercased()),
+              !title.lowercased().hasPrefix("http://"), !title.lowercased().hasPrefix("https://") else { return nil }
+        return String(title.prefix(300))
+    }
+
+    static func youtubePageTitle(_ html: String) -> String? {
+        guard let details = html.range(of: #""videoDetails"\s*:\s*\{"#, options: .regularExpression) else { return nil }
+        let fields = String(html[details.upperBound...].prefix(1800))
+        // videoId and title precede the first nested videoDetails field. Do not use the generic web page title.
+        guard let pattern = try? NSRegularExpression(pattern: #"\A(?:\s*"videoId"\s*:\s*"[^"]*"\s*,)?\s*"title"\s*:\s*("(?:\\.|[^"\\])*")"#),
+              let match = pattern.firstMatch(in: fields, range: NSRange(fields.startIndex..<fields.endIndex, in: fields)),
+              let range = Range(match.range(at: 1), in: fields),
+              let title = try? JSONDecoder().decode(String.self, from: Data(fields[range].utf8)) else { return nil }
+        return meaningfulYouTubeTitle(title)
+    }
+
+    private actor YouTubePreviewCache {
+        static let shared = YouTubePreviewCache()
+        private var cached: [String: (YouTubePreview, Date)] = [:]
+        private var active: [String: Task<YouTubePreview, Never>] = [:]
+
+        func get(_ id: String) async -> YouTubePreview {
+            if let hit = cached[id], hit.1 > Date() { return hit.0 }
+            if let task = active[id] { return await task.value }
+            let task = Task { await VideoSiteRunner.fetchYouTubePreview(videoID: id) }
+            active[id] = task
+            let result = await task.value
+            active[id] = nil
+            if result.hasCaptions || result.title != nil {
+                if cached.count >= 64 { cached.removeAll() }
+                cached[id] = (result, Date().addingTimeInterval(300))
+            }
+            return result
+        }
+    }
+
+    static func youtubePreview(videoID: String) async -> YouTubePreview {
+        await YouTubePreviewCache.shared.get(videoID)
+    }
+
+    static func youtubeEmbedTitle(_ data: Data) -> String? {
+        struct Preview: Decodable { let title: String }
+        return meaningfulYouTubeTitle((try? JSONDecoder().decode(Preview.self, from: data))?.title)
+    }
+
+    /// YouTube's public metadata endpoint often supplies a title even when the anonymous watch page has no player details.
+    static func youtubeTitle(videoID: String) async -> String? {
+        guard videoID.range(of: #"^[A-Za-z0-9_-]{11}$"#, options: .regularExpression) != nil else { return nil }
+        var endpoint = URLComponents(string: "https://www.youtube.com/oembed")
+        endpoint?.queryItems = [
+            URLQueryItem(name: "url", value: "https://www.youtube.com/watch?v=" + videoID),
+            URLQueryItem(name: "format", value: "json")
+        ]
+        if let url = endpoint?.url {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 4
+            cfg.timeoutIntervalForResource = 5
+            cfg.connectionProxyDictionary = LocalProxy.youtubePreviewSessionDictionary
+            let session = URLSession(configuration: cfg)
+            defer { session.finishTasksAndInvalidate() }
+            if let (data, response) = try? await session.data(from: url),
+               (response as? HTTPURLResponse)?.statusCode == 200, let title = youtubeEmbedTitle(data) {
+                return title
+            }
+        }
+        return await youtubePreview(videoID: videoID).title
+    }
+
+    private static func fetchYouTubePreview(videoID: String) async -> YouTubePreview {
+        guard let url = URL(string: "https://www.youtube.com/watch?v=\(videoID)&hl=en") else { return .init() }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 4
         cfg.timeoutIntervalForResource = 5
-        cfg.connectionProxyDictionary = LocalProxy.sessionDictionary
+        cfg.connectionProxyDictionary = LocalProxy.youtubePreviewSessionDictionary
         let session = URLSession(configuration: cfg)
         defer { session.finishTasksAndInvalidate() }
         var req = URLRequest(url: url)
@@ -742,8 +819,8 @@ final class VideoSiteRunner: @unchecked Sendable {
         req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
         guard let (data, resp) = try? await session.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
-              let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { return nil }
-        return youtubeHTMLHasCaptionTracks(html)
+              let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { return .init() }
+        return .init(title: youtubePageTitle(html), hasCaptions: youtubeHTMLHasCaptionTracks(html) == true)
     }
 
     private actor SubtitleProbeCache {
@@ -759,9 +836,9 @@ final class VideoSiteRunner: @unchecked Sendable {
             inFlight[url] = task
             let value = await task.value
             inFlight[url] = nil
-            if let value {
+            if value == true {
                 if cached.count > 64 { cached.removeAll() }
-                cached[url] = (value, Date().addingTimeInterval(300))
+                cached[url] = (true, Date().addingTimeInterval(300))
             }
             return value
         }
@@ -779,9 +856,9 @@ final class VideoSiteRunner: @unchecked Sendable {
         let url = YouTubeVideoLink(originalURL)?.downloadInput ?? originalURL
         guard Self.mayHaveDownloadableSubtitles(url) else { return false }
         return await SubtitleProbeCache.shared.resolve(url: acceptAdditionalLanguages && !Self.isYouTube(url) ? "single-subtitles|" + url : url) {
-            if let videoID = Self.youtubeVideoID(url),
-               let fast = await Self.checkYouTubeSubtitlesFast(videoID: videoID) {
-                return fast
+            // A public watch page without captions can be incomplete; only treat its positive result as conclusive.
+            if let videoID = Self.youtubeVideoID(url), await Self.youtubePreview(videoID: videoID).hasCaptions {
+                return true
             }
             return await self.checkSubtitlesWithYtDlp(for: url, headers: headers, acceptAdditionalLanguages: acceptAdditionalLanguages)
         }
@@ -941,6 +1018,40 @@ final class VideoSiteRunner: @unchecked Sendable {
                                  canRetry: canRetry, update: update)
     }
 
+    /// 对下载器只认本次全新建出的专属目录，以及实际要求的那一条语言轨。
+    /// 已有目录中的外挂字幕可能是用户手工放入的，不能单凭文件名把它收起来。
+    struct SubtitleDownloadScope {
+        private let root: URL
+        private let existing: Set<String>
+        private let requested: Set<String>
+
+        init?(root: URL, arguments: [String]) {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return nil }
+            self.root = root.standardizedFileURL
+            existing = Set(names.map { $0.lowercased() })
+            if let index = arguments.lastIndex(of: "--sub-langs"), index + 1 < arguments.count {
+                requested = Set(arguments[index + 1].lowercased().split(separator: ",").map(String.init))
+            } else { requested = [] }
+        }
+
+        func isNewFolder(for video: URL) -> Bool {
+            let folder = video.deletingLastPathComponent()
+            guard folder.deletingLastPathComponent().standardizedFileURL == root,
+                  !existing.contains(folder.lastPathComponent.lowercased()),
+                  folder.lastPathComponent == video.deletingPathExtension().lastPathComponent,
+                  let values = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+            return values.isDirectory == true && values.isSymbolicLink == false
+        }
+
+        func original(video: URL, subtitle: URL?) -> SubtitlePolisher.GeneratedEnglish? {
+            guard let subtitle, isNewFolder(for: video) else { return nil }
+            let tag = subtitle.deletingPathExtension().lastPathComponent
+                .dropFirst(video.deletingPathExtension().lastPathComponent.count + 1).lowercased()
+            guard requested.contains(tag) else { return nil }
+            return .init(video: video, created: subtitle)
+        }
+    }
+
     private func downloadMedia(_ bin: String, _ args: [String], id: UUID, rootDir: URL, state: JobState, subtitleConfig: SubtitlePolishConfig,
                                wantsYouTubeSubtitles: Bool, hasTrack: Bool, canRetry: Bool,
                                update: @escaping @Sendable (VideoJob) -> Void) throws -> Bool {
@@ -961,8 +1072,17 @@ final class VideoSiteRunner: @unchecked Sendable {
         if VideoSmartNamer.isXPost(args.last ?? "") {
             progress += ["--print", "before_dl:SDXPOST %(description).2048j"]
         }
+        let translates = state.requestsTranslation
+        let scope = translates ? SubtitleDownloadScope(root: rootDir, arguments: args) : nil
+        if translates { progress.append("--no-overwrites") }
         let result = try run(bin, progress + args, id: id, state: state, output: { line in
-            if let job = state.apply(line) { update(job) }
+            let job = state.apply(line)
+            if line.hasPrefix("SDPROG "), let phase = line.split(separator: " ").last {
+                self.setPauseEligible(id, phase == "downloading" && state.canPauseDownload)
+            } else if line.hasPrefix("SDFMT ") || line.hasPrefix("SDFILE ") || line.hasPrefix("SDISLIVE ") {
+                self.setPauseEligible(id, false)
+            }
+            if let job { update(job) }
         })
         if result.code != 0 && canRetry && state.shouldRetryYouTube { return false }
         let stoppedToSave = lock.withLock { transfers[id]?.stoppingToSave == true }
@@ -990,8 +1110,10 @@ final class VideoSiteRunner: @unchecked Sendable {
                 finished.downloaded = Int64(size)
             }
         }
+        let freshFolder = finished.filePath.map { scope?.isNewFolder(for: URL(fileURLWithPath: $0)) == true } ?? false
+        let canRename = !translates || freshFolder
         // Only rename the newly verified output; retain the identity used to prevent cross-post reuse.
-        if finished.state == .done, finished.site == "Facebook", let path = finished.filePath {
+        if canRename, finished.state == .done, finished.site == "Facebook", let path = finished.filePath {
             if VideoSmartNamer.facebookTitleNeedsLookup(finished.title, url: finished.url),
                let title = facebookPublicTitle(bin: bin, url: finished.url) {
                 finished.title = title
@@ -1008,7 +1130,7 @@ final class VideoSiteRunner: @unchecked Sendable {
             }
         }
         guard lock.withLock({ transfers[id]?.cancelled == false }) else { throw CancellationError() }
-        if finished.state == .done, finished.site != "Facebook", let path = finished.filePath,
+        if canRename, finished.state == .done, finished.site != "Facebook", let path = finished.filePath,
            let smartStem = VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig,
                                                         postDescription: state.xPostDescription,
                                                         uploader: state.mediaUploader,
@@ -1026,13 +1148,22 @@ final class VideoSiteRunner: @unchecked Sendable {
             return true
         }
         let video = URL(fileURLWithPath: path)
+        if translates && SubtitlePolisher.sharesSubtitleName(video) {
+            finished.subtitleNotice = SubtitlePolisher.nameConflictMessage
+            finished.subtitleResultStatus = .warning
+            update(finished)
+            return true
+        }
         var subtitle = SubtitlePolisher.findSubtitle(for: video)
+        var generatedEnglish = freshFolder ? scope?.original(video: video, subtitle: subtitle) : nil
         let checkMovieSubtitles = finished.options?.subtitles == true
             && MovieSubtitleLookup.Release(video.lastPathComponent) != nil
         let requestedSubtitleMode = finished.options?.subtitleMode ?? .original
         if (checkMovieSubtitles || explicit) && subtitle == nil, finished.options?.audioOnly != true {
             subtitle = SubtitlePolisher.extractEmbeddedSubtitle(for: video, preferForeign: requestedSubtitleMode == .translate,
+                                                               requireNewFile: true,
                                                                isCancelled: { self.lock.withLock { self.transfers[id]?.cancelled != false } })
+            if let subtitle { generatedEnglish = .init(video: video, created: subtitle) }
         }
         if explicit, requestedSubtitleMode == .translate {
             if let bilingual = SubtitlePolisher.editingSRTSource(for: video),
@@ -1092,7 +1223,9 @@ final class VideoSiteRunner: @unchecked Sendable {
                 }
             }
             switch outcome {
-            case .generated(let file): subtitle = file
+            case .generated(let file):
+                subtitle = file
+                generatedEnglish = .init(video: video, created: file)
             case .noSpeech:
                 finished.subtitleNotice = L("媒体已下载，未检测到可转写的对白。")
                 finished.subtitleResultStatus = .skipped
@@ -1145,23 +1278,20 @@ final class VideoSiteRunner: @unchecked Sendable {
             translating.subtitleNotice = L("提取术语中…")
             update(translating)
 
-            let downloadedSubtitle = subtitle
+            let createdSource = generatedEnglish
             let baseTranslating = translating
             let finalJob = finished
             processSubtitles(id: id) {
                 let summary = await SubtitlePolisher.process(
                     videoURL: video, config: config, mode: mode, chineseEnglish: transcribe && !explicit,
                     translateChineseSource: explicit && requestedSubtitleMode == .translate,
-                    reuseOnlineChineseWithOriginal: checkMovieSubtitles, progress: { completed, total in
+                    generatedEnglish: createdSource, reuseOnlineChineseWithOriginal: checkMovieSubtitles, progress: { completed, total in
                     var job = baseTranslating
                     job.progress = max(0.05, min(0.99, Double(completed) / Double(max(1, total))))
                     job.subtitleNotice = "\(completed * 100 / max(1, total))%"
                     update(job)
                 })
                 guard !Task.isCancelled else { return }
-                if let source = downloadedSubtitle, let output = summary?.outputURL {
-                    SubtitlePolisher.organizeDownloadedOriginal(video: video, source: source, output: output)
-                }
                 var done = finalJob
                 done.state = .done
                 done.stage = nil
@@ -1340,6 +1470,8 @@ final class VideoSiteRunner: @unchecked Sendable {
         try lock.withLock {
             guard let transfer = transfers[id], !transfer.cancelled else { throw CancellationError() }
             transfer.process = nil
+            transfer.pauseEligible = false
+            transfer.pausedGroup = nil
         }
         return (process.terminationStatus, data)
     }
@@ -1412,10 +1544,57 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
     }
 
+    enum PauseAvailability { case unavailable, running, paused }
+
+    private func setPauseEligible(_ id: UUID, _ eligible: Bool) {
+        lock.withLock { transfers[id]?.pauseEligible = eligible }
+    }
+
+    func pauseAvailability(_ id: UUID) -> PauseAvailability {
+        lock.withLock {
+            guard let transfer = transfers[id], !transfer.cancelled, !transfer.stoppingToSave,
+                  let process = transfer.process, process.isRunning else { return .unavailable }
+            if transfer.pausedGroup != nil { return .paused }
+            let pid = process.processIdentifier
+            return transfer.pauseEligible && pid > 1 && getpgid(pid) == pid ? .running : .unavailable
+        }
+    }
+
+    @discardableResult func setPaused(_ id: UUID, paused: Bool) -> Bool {
+        lock.withLock {
+            guard let transfer = transfers[id], !transfer.cancelled, !transfer.stoppingToSave,
+                  let process = transfer.process, process.isRunning else { return false }
+            if !paused { return Self.continuePaused(transfer) }
+            if transfer.pausedGroup != nil { return true }
+            let pid = process.processIdentifier
+            // Foundation 在 macOS 给子进程单独进程组；不属于独立组就拒绝，不能暂停本 App。
+            guard transfer.pauseEligible, pid > 1, getpgid(pid) == pid, kill(-pid, SIGSTOP) == 0 else { return false }
+            transfer.pausedGroup = pid
+            return true
+        }
+    }
+
+    private static func continuePaused(_ transfer: Transfer) -> Bool {
+        guard let group = transfer.pausedGroup else { return false }
+        guard kill(-group, SIGCONT) == 0 else { return false }
+        transfer.pausedGroup = nil
+        return true
+    }
+
+    private static func terminateTransfer(_ transfer: Transfer) {
+        if let group = transfer.pausedGroup {
+            // 先把终止信号排队，再唤醒；否则已暂停的进程可能永远收不到终止。
+            _ = kill(-group, SIGTERM)
+            _ = continuePaused(transfer)
+        } else if let process = transfer.process, process.isRunning { process.terminate() }
+    }
+
     func stopAndSave(_ id: UUID) {
         lock.withLock {
-            transfers[id]?.stoppingToSave = true
-            if let process = transfers[id]?.process, process.isRunning { process.interrupt() }
+            guard let transfer = transfers[id] else { return }
+            transfer.stoppingToSave = true
+            _ = Self.continuePaused(transfer)
+            if let process = transfer.process, process.isRunning { process.interrupt() }
         }
     }
 
@@ -1457,9 +1636,10 @@ final class VideoSiteRunner: @unchecked Sendable {
 
     func cancel(_ id: UUID) {
         lock.withLock {
-            transfers[id]?.cancelled = true
             postTasks[id]?.cancel()
-            if let process = transfers[id]?.process, process.isRunning { process.terminate() }
+            guard let transfer = transfers[id] else { return }
+            transfer.cancelled = true
+            Self.terminateTransfer(transfer)
         }
     }
 
@@ -1468,7 +1648,7 @@ final class VideoSiteRunner: @unchecked Sendable {
             for task in postTasks.values { task.cancel() }
             for transfer in transfers.values {
                 transfer.cancelled = true
-                if let process = transfer.process, process.isRunning { process.terminate() }
+                Self.terminateTransfer(transfer)
             }
         }
     }
@@ -1542,6 +1722,8 @@ final class JobState: @unchecked Sendable {
     private var uploader: String?
     private let lock = NSLock()
 
+    var canPauseDownload: Bool { lock.withLock { job.isLive != true && (job.stage == .video || job.stage == .audio) } }
+    var requestsTranslation: Bool { lock.withLock { job.options?.subtitleMode == .translate } }
     var currentFilePath: String? { lock.withLock { job.filePath } }
     var allCompletedFilePaths: [String] { lock.withLock { completedFilePaths } }
     var plannedDestination: String? { lock.withLock { plannedFilePath } }

@@ -2103,16 +2103,26 @@ private struct ProgressBar: View {
 }
 
 @MainActor
-private final class SubtitleMenuSettings: ObservableObject {
+final class SubtitleMenuSettings: ObservableObject {
     static let shared = SubtitleMenuSettings()
-    @Published private(set) var config = SubtitlePolishConfig.current
+    @Published private(set) var config: SubtitlePolishConfig
+    private let read: @MainActor () -> SubtitlePolishConfig
     private var observer: AnyCancellable?
-    private init() {
-        observer = NotificationCenter.default.publisher(for: SubtitlePolishConfig.didChangeNotification)
-            .sink { [weak self] _ in Task { @MainActor in self?.refresh() } }
+
+    init(center: NotificationCenter = .default, read: @escaping @MainActor () -> SubtitlePolishConfig = { .current }) {
+        self.read = read
+        config = read()
+        observer = center.publisher(for: SubtitlePolishConfig.didChangeNotification).sink { [weak self] _ in
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.refresh() } }
+            else { Task { @MainActor in self?.refresh() } }
+        }
     }
+
+    /// A native menu rebuilt immediately after Settings closes reads live state even if its observer is still queued.
+    var liveConfig: SubtitlePolishConfig { read() }
+
     func refresh() {
-        let current = SubtitlePolishConfig.current
+        let current = read()
         if current != config { config = current }
     }
 }
@@ -2169,10 +2179,13 @@ private struct ItemMenu: View {
                         store: store,
                         videoURL: file,
                         hasExternalSubtitle: hasSub,
-                        menuConfig: subtitleSettings.config,
+                        menuConfig: subtitleSettings.liveConfig,
                         actionKind: item.subtitleResultStatus == .warning || item.subtitleNotice?.contains("未完成") == true
                             ? .retry : (alreadyTranslated ? .retranslate : .normal)
                     )
+                    if isVideo, SubtitlePolisher.originalEnglishName(for: file) != nil {
+                        Button(L("导出英文原字幕…")) { store.exportOriginalEnglish(for: file) }
+                    }
                     if isVideo, let source = SubtitlePolisher.editingSRTSource(for: file) {
                         Button(L("导出剪辑用 SRT…")) {
                             store.exportEditingSRT(from: source, video: file)
@@ -2256,14 +2269,14 @@ private struct SubtitleActions: View {
     @ObservedObject private var subtitleSettings = SubtitleMenuSettings.shared
 
     var body: some View {
-        let shownConfig = menuConfig ?? subtitleSettings.config
+        let shownConfig = menuConfig ?? subtitleSettings.liveConfig
         let mode = SubtitleMode.translate
         let baseLabel: String = switch actionKind {
         case .normal: mode.label
         case .retry: L("重试 AI 翻译")
         case .retranslate: L("重新 AI 翻译")
         }
-        let title = (shownConfig.isConfiguredForAI || shownConfig.canRequestKey) ? baseLabel + " · " + shownConfig.menuServiceLabel : baseLabel
+        let title = (shownConfig.isConfiguredForAI || shownConfig.canRequestKey) ? baseLabel + " · " + shownConfig.newTaskServiceLabel : baseLabel
         Button(title) {
             let config = SubtitlePolishConfig.current
             guard shownConfig.matchesMenuService(config) else {
@@ -2317,8 +2330,16 @@ private struct SubtitleActions: View {
                     store.notice = SubtitlePolishConfig.permissionHint
                     return
                 }
-                guard actionKind != .retry, entered.isConfiguredForAI, entered.usesLocalEndpoint,
-                      await SubtitlePolisher.isLongLocalTranslation(for: videoURL) else {
+                let needsLocalWarning: Bool
+                if actionKind != .retry && entered.isConfiguredForAI && entered.usesLocalEndpoint {
+                    needsLocalWarning = await SubtitlePolisher.isLongLocalTranslation(for: videoURL)
+                } else { needsLocalWarning = false }
+                guard entered.matchesMenuService(SubtitlePolishConfig.current) else {
+                    subtitleSettings.refresh()
+                    store.notice = L("字幕服务已切换，请重新打开菜单再确认。")
+                    return
+                }
+                if !needsLocalWarning {
                     store.polishSubtitles(for: videoURL, mode: mode, config: entered, preservePreviousTranslation: keepPrevious)
                     return
                 }
@@ -2330,6 +2351,11 @@ private struct SubtitleActions: View {
                 alert.addButton(withTitle: L("取消"))
                 switch alert.runModal() {
                 case .alertFirstButtonReturn:
+                    guard entered.matchesMenuService(SubtitlePolishConfig.current) else {
+                        subtitleSettings.refresh()
+                        store.notice = L("字幕服务已切换，请重新打开菜单再确认。")
+                        return
+                    }
                     store.polishSubtitles(for: videoURL, mode: mode, config: entered, preservePreviousTranslation: keepPrevious)
                 case .alertSecondButtonReturn:
                     SettingsNavigation.shared.open(.subtitles)

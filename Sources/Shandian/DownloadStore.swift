@@ -68,9 +68,11 @@ struct Item: Identifiable, Equatable {
     }
     var archiveProgress: ArchiveProgress?
     var progressOverride: Double? = nil
+    var videoCanPause = false
     var canPause: Bool {
         switch source {
         case .engine: true
+        case .video: videoCanPause
         case .archive: archiveProgress?.packing == false
         default: false
         }
@@ -210,6 +212,29 @@ final class DownloadStore: ObservableObject {
     @Published var subtitleDiscoveryTarget: SubtitleDiscoveryTarget?
     private var embeddedChineseExports: Set<URL> = []
 
+    func exportOriginalEnglish(for video: URL) {
+        guard let name = SubtitlePolisher.originalEnglishName(for: video) else {
+            showNotice(L("未找到原字幕备份"), kind: .warning)
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = L("导出英文原字幕…")
+        panel.nameFieldStringValue = name
+        panel.directoryURL = video.deletingLastPathComponent()
+        if let type = UTType(filenameExtension: (name as NSString).pathExtension) { panel.allowedContentTypes = [type] }
+        panel.allowsOtherFileTypes = false
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do {
+            try SubtitlePolisher.exportEnglishOriginal(for: video, to: destination)
+            showNotice(L("已导出英文原字幕，双语字幕未更改。"), kind: .success)
+        } catch CocoaError.fileWriteFileExists {
+            showNotice(L("该文件已存在，请换一个文件名，原字幕未更改。"), kind: .warning)
+        } catch {
+            showNotice(L("无法导出英文原字幕，请检查保存位置。"), kind: .warning)
+        }
+    }
+
     func exportEditingSRT(from source: URL, video: URL) {
         let panel = NSSavePanel()
         panel.title = L("导出剪辑用 SRT…")
@@ -323,6 +348,11 @@ final class DownloadStore: ObservableObject {
     func polishSubtitles(for videoURL: URL, mode: SubtitleMode, config: SubtitlePolishConfig = .current,
                          preservePreviousTranslation: Bool = false,
                          onCompletion: ((SubtitlePolisher.ProcessingResult) -> Void)? = nil) {
+        guard !SubtitlePolisher.sharesSubtitleName(videoURL) else {
+            showNotice(SubtitlePolisher.nameConflictMessage, kind: .warning)
+            onCompletion?(.init(SubtitlePolisher.nameConflictMessage, .warning))
+            return
+        }
         // Translation can complete with an aligned existing Chinese sidecar.
         guard mode == .translate || !mode.isAI || config.isConfiguredForAI else {
             notice = L("请在设置中启用并配置 AI 字幕服务")
@@ -385,14 +415,16 @@ final class DownloadStore: ObservableObject {
                 }
             }
             guard !Task.isCancelled else { return }
+            var generatedEnglish: SubtitlePolisher.GeneratedEnglish?
             if SubtitlePolisher.findSubtitle(for: videoURL, preferForeign: mode == .translate) == nil && !SubtitlePolisher.hasBackup(for: videoURL) {
                 let extraction = Task.detached(priority: .userInitiated) {
-                    SubtitlePolisher.extractEmbeddedSubtitle(for: videoURL, preferForeign: mode == .translate)
+                    SubtitlePolisher.extractEmbeddedSubtitle(for: videoURL, preferForeign: mode == .translate, requireNewFile: true)
                 }
                 let extracted = await withTaskCancellationHandler {
                     await extraction.value
                 } onCancel: { extraction.cancel() }
                 guard !Task.isCancelled else { return }
+                if let extracted { generatedEnglish = .init(video: videoURL, created: extracted) }
                 if extracted == nil, config.isConfiguredForAI || !mode.isAI {
                     if let tools = SubtitleTranscriber.configuredTools {
                         self?.localProcessingByPath[pathKey] = Item.LocalProcessing(label: L("正在转写语音"), detail: L("正在提取音轨…"), progress: 0.05, isTranscribing: true)
@@ -431,6 +463,9 @@ final class DownloadStore: ObservableObject {
                             await recognition.value
                         } onCancel: { recognition.cancel() }
                         guard !Task.isCancelled else { return }
+                        if case .generated(let source) = outcome {
+                            generatedEnglish = .init(video: videoURL, created: source)
+                        }
                         if case .skippedChinese = outcome {
                             let msg = L("识别到中文原声，已跳过翻译。")
                             guard let self else { return }
@@ -459,6 +494,7 @@ final class DownloadStore: ObservableObject {
                                                           chineseEnglish: useChineseEnglish,
                                                           translateChineseSource: singleVideoSubtitleRequest && mode == .translate,
                                                           preservePreviousTranslation: preservePreviousTranslation,
+                                                          generatedEnglish: generatedEnglish,
                                                           progress: onTranslateProgress)
                 ?? SubtitlePolisher.ProcessingResult(L("未找到外挂或内嵌字幕，可在设置中配置本地语音识别"), .warning)
             guard !Task.isCancelled, let self else { return }
@@ -484,7 +520,7 @@ final class DownloadStore: ObservableObject {
         if SubtitlePolisher.restoreOriginal(for: videoURL) {
             showNotice(L("已恢复原字幕"), kind: .success)
         } else {
-            showNotice(L("未找到原字幕备份"), kind: .warning)
+            showNotice(L("未能恢复原字幕，请检查备份或同名文件。"), kind: .warning)
         }
     }
 
@@ -1668,6 +1704,16 @@ final class DownloadStore: ObservableObject {
                 all[k].status = heldSubmissions ? .paused : .waiting
                 all[k].videoStage = nil
             }
+            if case .video(let id) = all[k].source, all[k].status == .running {
+                let availability = videoRunner.pauseAvailability(id)
+                all[k].videoCanPause = availability != .unavailable
+                if availability == .paused {
+                    all[k].status = .paused
+                    all[k].speed = 0
+                    all[k].videoStage = nil
+                    smoothSpeed[all[k].id] = 0
+                }
+            }
             if let path = all[k].file?.path, let proc = localProcessingByPath[path] {
                 all[k].localProcessing = proc
             }
@@ -2485,6 +2531,14 @@ final class DownloadStore: ObservableObject {
     // MARK: 操作
 
     func togglePause(_ item: Item) {
+        if case .video(let id) = item.source {
+            let availability = videoRunner.pauseAvailability(id)
+            if availability == .unavailable || !videoRunner.setPaused(id, paused: availability != .paused) {
+                showNotice(L("这条视频当前阶段不能暂停。"), kind: .warning)
+            }
+            rebuild()
+            return
+        }
         if case .archive(let id) = item.source {
             if item.status == .paused || Self.isFailedStatus(item.status) { archives.resume(id) }
             else { archives.pause(id) }
@@ -2500,8 +2554,10 @@ final class DownloadStore: ObservableObject {
     }
 
     var allPaused: Bool {
-        !items.contains {
+        let hasPaused = items.contains { $0.status == .paused }
+        return !items.contains {
             if case .baidu = $0.source { return false }
+            if case .video = $0.source, $0.status == .running, !$0.canPause, hasPaused { return false }
             return $0.status == .running || $0.status == .waiting
         }
     }
@@ -2536,7 +2592,9 @@ final class DownloadStore: ObservableObject {
                 rebuild()
                 for item in items where item.status == .paused {
                     if case .archive(let id) = item.source { archives.resume(id) }
+                    if case .video(let id) = item.source { videoRunner.setPaused(id, paused: false) }
                 }
+                rebuild()
                 for item in engineItems where item.status == .paused && !protectedEngineIDs.contains(item.id) {
                     if case .engine(let id) = item.source { try? await host.client.resume(id) }
                 }
@@ -2546,9 +2604,12 @@ final class DownloadStore: ObservableObject {
                 }
             } else {
                 heldSubmissions = !admission.waiting.isEmpty
+                var skippedVideos = false
                 for item in items where item.status == .running {
                     if case .archive(let id) = item.source { archives.pause(id) }
+                    if case .video(let id) = item.source, !videoRunner.setPaused(id, paused: true) { skippedVideos = true }
                 }
+                rebuild()
                 try? await host.client.pauseAll()
                 if hasActiveThunderJob {
                     if await ThunderBridge.setAllTasks(paused: true) {
@@ -2559,6 +2620,9 @@ final class DownloadStore: ObservableObject {
                         noticeAction = NoticeAction(title: "打开迅雷", forText: text, run: { [weak self] in self?.openThunder() })
                         notice = text
                     }
+                }
+                if skippedVideos {
+                    showNotice(L("部分视频正在解析、录制或处理，当前不能暂停。"), kind: .warning)
                 }
             }
             await poll()

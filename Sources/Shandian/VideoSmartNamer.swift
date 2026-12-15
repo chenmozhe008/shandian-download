@@ -407,7 +407,9 @@ enum VideoSmartNamer {
                 if let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
                     for entry in entries where entry.standardizedFileURL != target.standardizedFileURL {
                         let name = entry.lastPathComponent
-                        if name.hasPrefix(currentStem + ".") {
+                        if name.hasPrefix(currentStem + "."), SubtitlePolisher.matchesSidecar(entry, video: video),
+                           let flags = try? entry.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                           flags.isRegularFile == true, flags.isSymbolicLink == false {
                             let rest = String(name.dropFirst(currentStem.count))
                             let dest = dir.appendingPathComponent(finalStem + rest)
                             if !fm.fileExists(atPath: dest.path) {

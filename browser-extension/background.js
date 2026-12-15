@@ -614,9 +614,9 @@ async function automaticHandoffReady() {
   } catch (_) { return false; }
 }
 
-async function postBrowserHandoff(url, referrer, name, size, browserHandoffId, browserHandoffEpoch) {
+async function postBrowserHandoff(url, referrer, name, size, browserHandoffId, browserHandoffEpoch, { directPackage = false } = {}) {
   const headers = await headersFor(url, referrer);
-  const cookies = await loginCookies(url, referrer);
+  const cookies = directPackage ? undefined : await loginCookies(url, referrer);
   const body = { url, headers, cookies, name, browserHandoffId, browserHandoffEpoch };
   if (Number.isSafeInteger(size) && size > 0) body.size = size;
   // Retry the same ID once: losing the HTTP response is not a refusal.
@@ -626,7 +626,8 @@ async function postBrowserHandoff(url, referrer, name, size, browserHandoffId, b
       const r = await fetch(APP, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body), signal: AbortSignal.timeout(3000) });
       if (r.ok) return "accepted";
-      if (!ambiguous) return "rejected";
+      if (directPackage && r.status === 409 && !ambiguous) return "existing";
+      if (!ambiguous && (!directPackage || [400, 401, 403, 422, 503].includes(r.status))) return "rejected";
       break;
     } catch (_) { ambiguous = true; }
   }
@@ -966,8 +967,55 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   await sendToApp(url, info.pageUrl, undefined, tab?.id);
 });
 
+// Confirm known GitHub release assets before the browser creates a download row.
+const directGitHubPackages = new Set();
+function githubPackageContext(raw, sender, now = Date.now()) {
+  if (!sender.tab || sender.tab.incognito || sender.frameId !== 0 ||
+      !Number.isFinite(raw.time) || raw.time > now || now - raw.time > 5000) return null;
+  try {
+    const page = new URL(sender.url);
+    const url = new URL(raw.url);
+    if (page.origin !== "https://github.com" || url.origin !== page.origin || url.search ||
+        url.hash || url.username || url.password) return null;
+    const a = url.pathname.slice(1).split("/").map(decodeURIComponent);
+    const p = page.pathname.slice(1).split("/").map(decodeURIComponent);
+    if (a.length !== 6 || a.some(x => !x || x.length > 240 || /[\/\\\u0000-\u001f\u007f]/.test(x)) ||
+        p[2] !== "releases" || a[2] !== "releases" || a[3] !== "download" ||
+        p[0]?.toLowerCase() !== a[0].toLowerCase() || p[1]?.toLowerCase() !== a[1].toLowerCase() ||
+        !/\.(?:zip|tgz|tar\.(?:gz|xz|bz2|zst)|dmg|pkg|exe|msi|7z|rar|AppImage|deb|rpm)$/i.test(a[5])) return null;
+    return { url: url.href, page: page.origin + page.pathname, name: a[5] };
+  } catch (_) { return null; }
+}
+
+async function handleGitHubPackage(raw, sender) {
+  const asset = githubPackageContext(raw, sender);
+  if (!asset) return { handled: false };
+  const { url, page, name } = asset;
+  if (directGitHubPackages.has(url)) return { handled: true };
+  directGitHubPackages.add(url);
+  try {
+    const epoch = await enabled().catch(() => false) ? await automaticHandoffReady() : null;
+    if (epoch) {
+      const receipt = await postBrowserHandoff(url, page, name, undefined, crypto.randomUUID(), epoch, { directPackage: true });
+      if (receipt === "accepted" || receipt === "existing") return { handled: true };
+      // A lost receipt is not proof that the native app rejected the request.
+      if (receipt !== "rejected") return { handled: false };
+    }
+    await chrome.downloads.download({ url });
+    return { handled: true };
+  } catch (_) {
+    return { handled: false };
+  } finally {
+    directGitHubPackages.delete(url);
+  }
+}
+
 // 弹出面板发来的请求
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  if (msg.type === "githubReleasePackage") {
+    void handleGitHubPackage(msg, _sender).then(reply);
+    return true;
+  }
   if (msg.type === "downloadLinkClick") {
     rememberDownloadClick(msg, _sender);
     return;

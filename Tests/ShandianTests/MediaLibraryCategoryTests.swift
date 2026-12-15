@@ -53,6 +53,23 @@ import Testing
         }
     }
 
+    @Test func oldThunderSeedNameCannotHideMovieEvidenceInTheDownloadFolder() {
+        let seed = "远方-HD1080P-MKV-中文字幕-2.15GB.example.torrent"
+        let folder = "【影视发布】远方.[国语配音+中文字幕].Far.Away.2026.1080p.iQIYI.WEB-DL.H264.AAC-Group"
+        #expect(MediaLibraryCategory.fromThunder(main: nil, name: seed, folder: folder,
+            title: "远方 HD1080P MKV torrent", done: true) == .movie)
+        #expect(MediaLibraryCategory.fromThunder(main: nil, name: seed, folder: nil,
+            title: folder, done: true) == .other)
+        #expect(MediaLibraryCategory.fromThunder(main: seed, name: seed, folder: folder,
+            title: "远方", done: true) == .other)
+        #expect(MediaLibraryCategory.fromThunder(main: nil, name: seed, folder: folder,
+            title: "远方", done: false) == .other)
+        #expect(MediaLibraryCategory.fromThunder(main: nil, name: "附件.zip", folder: folder,
+            title: "远方", done: true) == .other)
+        #expect(MediaLibraryCategory.fromThunder(main: nil, name: seed, folder: "普通目录",
+            title: "远方", done: true) == .other)
+    }
+
     @Test func mapsTheEngineReceiptWithoutDependingOnProtocol() throws {
         func item(_ name: String, _ url: String, _ transport: String) throws -> Item {
             let data = try JSONSerialization.data(withJSONObject:[

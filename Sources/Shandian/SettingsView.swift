@@ -1546,6 +1546,14 @@ struct SubtitleSettingsSection: View {
                     }
                 }
 
+                Label(config.isConfiguredForAI
+                    ? String(format: L("新任务使用 %@"), config.newTaskServiceLabel)
+                    : String(format: L("已选择 %@，设置完成后可用于新任务"), config.newTaskServiceLabel),
+                      systemImage: config.isConfiguredForAI ? "checkmark.circle.fill" : "info.circle")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(config.isConfiguredForAI ? Theme.text : Theme.sub)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 if config.provider == .ollama {
                     let isReachable = ollamaManager.reachable == true
                     VStack(alignment: .leading, spacing: 10) {
@@ -1742,10 +1750,12 @@ struct SubtitleSettingsSection: View {
         .onChange(of: config.model) { keys.reset() }
         .onReceive(NotificationCenter.default.publisher(for: SubtitlePolishConfig.didChangeNotification)) { _ in
             let current = SubtitlePolishConfig.current
-            if current.sessionToken != config.sessionToken || current.secureKeyRefs != config.secureKeyRefs || current.legacyProviders != config.legacyProviders {
+            guard current != config else { return }
+            if current.sessionToken != config.sessionToken || current.secureKeyRefs != config.secureKeyRefs ||
+                current.legacyProviders != config.legacyProviders || !current.matchesMenuService(config) {
                 keys.reset()
-                config = current
             }
+            config = current
         }
         .onAppear {
             syncLocalModelsState()

@@ -60,16 +60,20 @@ enum MediaLibraryCategory {
         guard base != .movie else { return base }
         let candidates = file.map { [$0] } ?? stored
         guard !candidates.contains(where: { matches(nonFilm, $0) || matches(ordinaryClip, $0) }) else { return base }
-        let tagged = candidates.contains { value in
+        func hasReleaseEvidence(_ value: String) -> Bool {
             guard value.count <= 260,
                   let y = year.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
                   y.range.location > 0, matches(packageResolution, value) else { return false }
             return matches(distribution, value) || (matches(codec, value) && matches(packageAudio, value)
                 && matches(packageLanguage, value))
         }
-        guard tagged else { return base }
+        guard candidates.contains(where: hasReleaseEvidence) else { return base }
+        // 已完成的旧任务有时只留下种子名和实际下载目录。只有目录本身有完整发行信息，
+        // 才把记录里的 .torrent 视作来源；实际主文件是种子时，前面已返回「其他」。
+        let folderHasReleaseEvidence = folder.map(hasReleaseEvidence) ?? false
         if file == nil && stored.contains(where: { text in
             let ext = (text as NSString).pathExtension.lowercased()
+            if ext == "torrent" { return !(folderHasReleaseEvidence && text != folder) }
             return !ext.isEmpty && (FileSelection.subtitleExt.contains(ext) || UTType(filenameExtension: ext)?.isDeclared == true)
         }) { return .other }
         return .movie
