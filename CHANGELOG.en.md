@@ -1,5 +1,13 @@
 # What's New
 
+## 1.0.7 · 2026-12-15
+
+- For a post containing several videos, downloads show the current item and put the finished files in one folder.
+- When the last download finishes, Shandian opens Completed and selects it. If other downloads are still active, the current page stays open.
+- In the Recycle Bin, use the arrow keys, Shift, Command, or Select All. Use the top toolbar to download selected items again, show them in Finder, or delete their records.
+- Subtitle translation no longer treats lists of brand names or proper nouns kept in the original language as missing translations. Warnings show how many lines still need work.
+- When exporting video with subtitles, Shandian installs a missing video component and resumes the export automatically. Valid short clips are no longer reported as failed just because the output is small.
+
 ## 1.0.0 · 2026-12-13
 - Downloads & Library: Send videos from the browser extension. Get one alert per batch. Use Shift and the arrow keys to select tasks.
 - Video subtitles: Keep the original subtitles or create bilingual ones. Transcribe first if none are available. Export SRT for editing.
