@@ -26,7 +26,7 @@ import Testing
         let a = "远岸.2024.HD1080P.AAC.H264.CHS-ENG.Group8"
         let b = "暮色.V2.2025.HD1080P.AAC.H264.CHS.Group7"
         func classify(_ name: String?, _ folder: String?, _ file: String? = nil,
-                      title: String = "远岸 2024", done: Bool = true) -> Category {
+                      title: String = "远岸 2024", done: Bool = true) -> Shandian.Category {
             MediaLibraryCategory.fromThunder(main: file, name: name, folder: folder, title: title, done: done)
         }
         #expect(classify(a, nil) == .movie)

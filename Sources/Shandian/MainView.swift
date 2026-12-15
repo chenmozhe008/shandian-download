@@ -1002,7 +1002,7 @@ private struct ActivePage: View {
                                 }
                             }
                         }
-                        BatchActionButton(title: L("移除"), symbol: "trash") {
+                        BatchActionButton(title: L("移除"), symbol: "trash", emphasized: true) {
                             RemovalConfirm.presentBatch(selectedItems, store: store)
                         }
                         BatchCloseButton { store.clearSelection() }
@@ -1030,6 +1030,7 @@ private struct ActivePage: View {
 private struct BatchActionButton: View {
     let title: String
     let symbol: String
+    var emphasized = false
     let action: () -> Void
     @State private var hovered = false
 
@@ -1039,12 +1040,12 @@ private struct BatchActionButton: View {
                 Image(systemName: symbol).font(.system(size: 11.5, weight: .semibold))
                 Text(title).font(.system(size: 13, weight: .medium))
             }
-            .foregroundStyle(Theme.text)
+            .foregroundStyle(emphasized ? Color.white : Theme.text)
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
             .background(
                 Capsule()
-                    .fill(hovered ? Color.primary.opacity(0.07) : Color(nsColor: .controlBackgroundColor))
+                    .fill(emphasized ? Theme.tint : (hovered ? Color.primary.opacity(0.07) : Color(nsColor: .controlBackgroundColor)))
             )
             .overlay(
                 Capsule()
@@ -1989,6 +1990,8 @@ struct TaskRow: View {
         case .running where item.videoStage == .converting: item.subtitleNotice ?? L("转换为 M4A")
         case .running where item.videoStage == .transcribing: item.subtitleNotice ?? ""
         case .running where item.videoStage == .translating: item.subtitleNotice ?? L("准备中…")
+        case .running where item.mediaItemIndex != nil && item.mediaItemCount != nil:
+            String(format: L("第 %d / %d 段"), item.mediaItemIndex ?? 1, item.mediaItemCount ?? 1)
         case .running where item.videoStage == .audio && item.avgSpeed == 0: L("正在下载音频")
         case .running where item.isLive:
             L("正在录制直播")
@@ -2360,7 +2363,7 @@ struct DonePage: View {
                         let urls = selectedItems.compactMap { $0.location ?? $0.file }
                         if !urls.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(urls) }
                     }
-                    BatchActionButton(title: L("移除"), symbol: "trash") {
+                    BatchActionButton(title: L("移除"), symbol: "trash", emphasized: true) {
                         RemovalConfirm.presentBatch(selectedItems, store: store)
                     }
                     BatchCloseButton { store.clearSelection() }
@@ -2488,7 +2491,7 @@ private struct DoneRow: View {
                     if !store.isSelected(item.id) { store.clearSelection() }
                 }
         }
-        .help(item.fileGone ? L("文件已不在原位置，可右键从列表移除") : L("双击打开（支持 ⌘ / Shift 多选）"))
+        .help(CompletedFileAction.rowTooltip(for: item))
     }
 
     private var prevSelected: Bool {
@@ -2562,7 +2565,7 @@ private struct DoneCard: View {
                     if !store.isSelected(item.id) { store.clearSelection() }
                 }
         }
-        .help(item.fileGone ? L("文件已不在原位置，可右键从列表移除") : L("双击打开（支持 ⌘ / Shift 多选）"))
+        .help(CompletedFileAction.rowTooltip(for: item))
     }
 }
 
@@ -2765,9 +2768,13 @@ private struct TrashPage: View {
         selection.removableIDs(in: store.removedRecords)
     }
 
+    private var selectedRecords: [DownloadStore.RemovedRecord] {
+        store.removedRecords.filter { selection.ids.contains($0.id) && $0.moveResult != .pending }
+    }
+
     private func requestBatchRemoval(_ id: String? = nil) {
         let selected = currentSelection
-        guard selected.count > 1, id.map(selected.contains) ?? true else { return }
+        guard !selected.isEmpty, id.map(selected.contains) ?? true else { return }
         pendingRemoval = selected
     }
 
@@ -2785,11 +2792,21 @@ private struct TrashPage: View {
             HStack {
                 Text("移除的任务保留在这里，可以重新下载或找到文件").font(.system(size: 14)).foregroundStyle(Theme.sub)
                 Spacer()
-                if selectedCount > 1 {
+                if selectedCount > 0 {
                     Text(String(format: L("已选 %d 项"), selectedCount))
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(Theme.text)
-                    BatchActionButton(title: L("删除所选记录…"), symbol: "trash") { requestBatchRemoval() }
+                    if selectedRecords.contains(where: \.hasDownloadLink) {
+                        BatchActionButton(title: L("重新下载"), symbol: "arrow.clockwise") {
+                            for record in selectedRecords where record.hasDownloadLink { store.redownload(record) }
+                        }
+                    }
+                    if selectedRecords.contains(where: { $0.revealURL != nil }) {
+                        BatchActionButton(title: L("在访达中显示"), symbol: "folder") {
+                            NSWorkspace.shared.activateFileViewerSelecting(selectedRecords.compactMap(\.revealURL))
+                        }
+                    }
+                    BatchActionButton(title: L("删除所选记录…"), symbol: "trash", emphasized: true) { requestBatchRemoval() }
                     BatchCloseButton { selection.pickOnly(nil) }
                 }
                 if !store.removedRecords.isEmpty {
@@ -2963,6 +2980,9 @@ private struct TrashRow: View {
             }
             Spacer()
             RemovedRecordButtons(store: store, record: r)
+                .opacity(selectedCount <= 1 && (hovering || isSelected) ? 1 : 0)
+                .allowsHitTesting(selectedCount <= 1 && (hovering || isSelected))
+                .accessibilityHidden(!(selectedCount <= 1 && (hovering || isSelected)))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 12)
@@ -3000,6 +3020,9 @@ private struct TrashCard: View {
             Text(r.stateLabel)
                 .font(.system(size: 12)).foregroundStyle(Theme.sub).lineLimit(1)
             RemovedRecordButtons(store: store, record: r)
+                .opacity(selectedCount <= 1 && (hovering || isSelected) ? 1 : 0)
+                .allowsHitTesting(selectedCount <= 1 && (hovering || isSelected))
+                .accessibilityHidden(!(selectedCount <= 1 && (hovering || isSelected)))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
@@ -3029,7 +3052,7 @@ private struct RemovedRecordButtons: View {
             if record.revealURL != nil {
                 CircleIconButton(symbol: "folder", help: L("在访达中显示")) { store.revealRemovedRecord(record) }
             }
-            CircleIconButton(symbol: "xmark", help: L("从回收站删除这条记录")) { store.deleteRecord(record) }
+            CircleIconButton(symbol: "trash", help: L("从回收站删除这条记录")) { store.deleteRecord(record) }
         }
     }
 }

@@ -610,10 +610,10 @@ enum SubtitlePolisher {
         let vf = "\(filterName)=\(tempSub.path)"
 
         let attempts: [[String]] = [
-            ["-y", "-nostdin", "-v", "info", "-stats", "-i", videoURL.path, "-vf", vf, "-sn",
+            ["-y", "-nostdin", "-v", "info", "-stats", "-abort_on", "empty_output", "-i", videoURL.path, "-vf", vf, "-sn",
              "-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p",
              "-c:a", "copy", "-movflags", "+faststart", tempOut.path],
-            ["-y", "-nostdin", "-v", "info", "-stats", "-i", videoURL.path, "-vf", vf, "-sn",
+            ["-y", "-nostdin", "-v", "info", "-stats", "-abort_on", "empty_output", "-i", videoURL.path, "-vf", vf, "-sn",
              "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
              "-c:a", "copy", "-movflags", "+faststart", tempOut.path],
         ]
@@ -652,7 +652,7 @@ enum SubtitlePolisher {
                 proc.waitUntilExit()
                 if proc.terminationStatus == 0,
                    let size = (try? tempOut.resourceValues(forKeys: [.fileSizeKey]).fileSize),
-                   size >= 65_536 {
+                   size > 0 {
                     try fm.moveItem(at: tempOut, to: dest)
                     progress?(1.0)
                     return dest
@@ -2216,6 +2216,64 @@ enum SubtitlePolisher {
         return "\(value),000" + punctuation
     }
 
+    /// 判断一句字幕是否完全由逗号分隔的专有名词/品牌名列表组成（如 "TikTok, Twitter, LinkedIn, Substack?"）。
+    /// 模型若原样保留这类品牌名列表，不应被误判为「未翻译」。
+    static func isProperNounList(_ source: String) -> Bool {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\n") else { return false }
+        let body = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ".!?。！？…"))
+        let segments = body.split(whereSeparator: { $0 == "," || $0 == "、" || $0 == "/" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard segments.count >= 2 else { return false }
+
+        let commonWords: Set<String> = [
+            "i", "you", "we", "they", "he", "she", "it", "the", "a", "an",
+            "this", "that", "these", "those", "what", "why", "how", "when", "where", "who",
+            "yes", "no", "not", "ok", "okay", "yeah", "wait", "stop", "look", "come", "go",
+            "get", "make", "take", "see", "know", "think", "want", "like", "just", "now", "here", "there"
+        ]
+        let tokenPattern = #"^[A-Z][A-Za-z0-9.+#-]*$"#
+        var hasBrandShape = false
+        for segment in segments {
+            let words = segment.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard (1...2).contains(words.count) else { return false }
+            for word in words {
+                guard word.range(of: tokenPattern, options: .regularExpression) != nil else { return false }
+                if commonWords.contains(word.lowercased()) { return false }
+                if word.dropFirst().contains(where: { $0.isUppercase || $0.isNumber }) || word.count >= 4 {
+                    hasBrandShape = true
+                }
+            }
+        }
+        return hasBrandShape
+    }
+
+    /// 按实际翻译完成度给出更准确的状态与具体句数提示：
+    /// - 占比 >= 90% 且无服务报错：视为正常完成，写明少数保留原文的句数，不弹出误导性警告感叹号；
+    /// - 占比 < 90% 或发生服务报错：保持警告状态，写明已处理句数/总句数，方便决定是否重试。
+    static func partialCompletionNotice(accepted: Int, total: Int, translate: Bool,
+                                        bilingual: Bool, chineseEnglish: Bool,
+                                        serviceError: String?) -> (message: String, status: ProcessingResult.Status, clearCheckpoint: Bool) {
+        guard accepted > 0, total > 0 else {
+            let summary = L("未生成 AI 字幕，已保留原文")
+            return (serviceError.map { summary + " · " + $0 } ?? summary, .warning, false)
+        }
+        let remaining = max(0, total - accepted)
+        if serviceError == nil, Double(accepted) / Double(total) >= 0.9 {
+            let base: String
+            if chineseEnglish { base = L("已生成中英双语字幕") }
+            else if bilingual { base = L("已生成双语字幕") }
+            else { base = translate ? L("已生成中文字幕") : L("AI 字幕校对完成") }
+            let suffix = String(format: L("（%d 句保留原文）"), remaining)
+            return (base + suffix, .success, true)
+        }
+        let summary = translate
+            ? String(format: L("已翻译 %d/%d 句，其余保留原文"), accepted, total)
+            : String(format: L("已处理 %d/%d 句，其余保留原文"), accepted, total)
+        return (serviceError.map { summary + " · " + $0 } ?? summary, .warning, false)
+    }
+
     static func isPlausibleChineseTranslation(_ translation: String, source: String) -> Bool {
         guard translation.contains(where: \.isCJK) else { return false }
         // A short utterance can legitimately expand in translation. Block only extreme
@@ -2470,7 +2528,7 @@ enum SubtitlePolisher {
                 let translations = Array(result.texts[start..<offset])
                 let chinese = zip(translations, originals).compactMap { line, original -> String? in
                     if let literal = subtitleWithoutModel(original) { return literal }
-                    guard line != original else { return nil }
+                    if line == original { return isProperNounList(original) ? original : nil }
                     let content = originals.count == 2
                         ? line.replacingOccurrences(of: #"^\s*[-–—－]\s*(?=\p{L})"#, with: "", options: .regularExpression)
                         : line
@@ -3717,10 +3775,13 @@ enum SubtitlePolisher {
                 return ProcessingResult(exportNotice(translate ? L("已生成中文字幕") : L("AI 字幕校对完成")),
                                         .success, translated: translate, outputURL: translate ? actualOutputURL : nil)
             }
-            let summary = aiCuesAccepted > 0
-                ? L("部分字幕已完成 AI 处理，其余保留原文")
-                : L("未生成 AI 字幕，已保留原文")
-            return ProcessingResult(exportNotice(serviceError.map { summary + " · " + $0 } ?? summary), .warning, outputURL: aiCuesAccepted > 0 ? actualOutputURL : nil)
+            let partial = partialCompletionNotice(accepted: aiCuesAccepted, total: cleanedCues.count,
+                                                  translate: translate, bilingual: effectiveBilingual,
+                                                  chineseEnglish: effectiveChineseEnglish, serviceError: serviceError)
+            if partial.clearCheckpoint, let checkpointURL { try? fm.removeItem(at: checkpointURL) }
+            return ProcessingResult(exportNotice(partial.message), partial.status,
+                                    translated: translate && partial.status == .success,
+                                    outputURL: aiCuesAccepted > 0 ? actualOutputURL : nil)
         } catch TranslationReplacementError.unmanagedSubtitle {
             return ProcessingResult(L("现有字幕已编辑或不由闪电管理，未替换。"), .warning)
         } catch {

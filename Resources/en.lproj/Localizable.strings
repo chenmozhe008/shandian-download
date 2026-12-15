@@ -1391,3 +1391,8 @@
 
 "视频合并需要 FFmpeg，部分网站解析需要 Deno。缺少时按需下载并校验。FFmpeg 由 Martin Riedl 构建，已有兼容工具不会被替换。" = "Merging tracks needs FFmpeg; some sites require Deno. Missing tools are downloaded and verified as needed. The FFmpeg build is by Martin Riedl. Existing compatible tools are not replaced.";
 "部分组件下载或校验失败。未替换原有工具，可稍后重试。" = "Some tools could not be downloaded or verified. Existing tools were not replaced. Try again later.";
+"找不到原视频或同目录的字幕文件，无法导出。" = "The original video or a subtitle file beside it is missing. Export could not start.";
+"正在补齐视频处理组件…" = "Installing the video processing component…";
+"视频处理组件补齐失败，未导出。可前往设置重试。" = "The video processing component could not be installed. No video was exported. Try again in Settings.";
+"打开下载设置" = "Open Download Settings";
+"第 %d / %d 段" = "Video %d of %d";
