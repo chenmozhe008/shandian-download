@@ -118,7 +118,10 @@ final class NewTaskModel: ObservableObject {
     var close: () -> Void = {}
     var cancel: () -> Void = {}
 
-    @Published var title: String
+    @Published var title: String {
+        didSet { needsYouTubeTitle = false }
+    }
+    private var needsYouTubeTitle = false
     @Published var size: Int64 = 0
     @Published var files: [EngineTask.Meta.File] = []
     @Published var selected = Set<Int>()
@@ -150,7 +153,9 @@ final class NewTaskModel: ObservableObject {
         if links.count == 1, kind == .videoSite, VideoSiteRunner.siteName(links[0]) == "Facebook" {
             title = VideoSmartNamer.facebookTitle(raw: name ?? "", url: links[0])
         } else if links.count == 1 && kind == .videoSite && VideoSiteRunner.youtubeVideoID(links[0]) != nil {
-            title = VideoSiteRunner.meaningfulYouTubeTitle(name) ?? L("YouTube 视频")
+            let knownTitle = VideoSiteRunner.meaningfulYouTubeTitle(name)
+            title = knownTitle ?? L("YouTube 视频")
+            needsYouTubeTitle = knownTitle == nil
         } else {
             title = links.count > 1 ? "" : (name ?? (kind == .magnet || kind == .torrentFile ? PrettyTitle.clean(raw) : raw))
         }
@@ -212,9 +217,9 @@ final class NewTaskModel: ObservableObject {
 
     func checkVideoTitle() async {
         guard single, kind == .videoSite, let id = VideoSiteRunner.youtubeVideoID(links[0]),
-              title == L("YouTube 视频") else { return }
+              needsYouTubeTitle else { return }
         let fetched = await VideoSiteRunner.youtubeTitle(videoID: id)
-        if !Task.isCancelled, title == L("YouTube 视频"), let fetched { title = fetched }
+        if !Task.isCancelled, needsYouTubeTitle, let fetched { title = fetched }
     }
 
     func checkSubtitleAvailability() async {

@@ -2478,8 +2478,9 @@ final class DownloadStore: ObservableObject {
         } else {
             let shownName = name ?? Self.displayName(link)
             let ticket = "submission-" + UUID().uuidString
+            let origin = URL(string: link)?.host ?? "下载"
             var row = Item(id: ticket, source: .pending, title: shownName, rawTitle: shownName,
-                           origin: URL(string: link)?.host ?? L("下载"), category: .other, status: .waiting,
+                           origin: origin, category: .other, status: .waiting,
                            downloaded: 0, total: 0, speed: 0, file: nil, createdAt: Date(), thumbRemote: nil, linkKey: key)
             row.link = link
             pending.append(row)

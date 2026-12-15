@@ -2820,17 +2820,17 @@ enum SubtitlePolisher {
                 sorted = ids.sorted { $0.localizedStandardCompare($1) == .orderedDescending }
             case 401: return (false, [], L("服务拒绝了这把密钥（401），请确认密钥有效且已复制完整"))
             case 403: return (false, [], L("没有权限（403），请确认密钥权限或当前代理节点"))
-            case 402: return (false, [], L("账户余额不足（402）"))
+            case 402: return (false, [], L("账户余额不足（402）。请在服务商处检查余额与用量限额。"))
             case 429: return (false, [], L("请求太频繁，稍后再试"))
             case 404: break
-            default: return (false, [], String(localized: "服务返回错误（\(modelsStatus)）"))
+            default: return (false, [], String(format: L("%@。请检查服务状态，稍后再试。"), String(localized: "服务返回错误（\(modelsStatus)）")))
             }
         } catch {
             return (false, [], L("连接不上，请检查接口地址和网络"))
         }
 
         let probeModel = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !probeModel.isEmpty else { return (false, sorted, L("请先选择要测试的模型。")) }
+        guard !probeModel.isEmpty else { return (false, sorted, L("服务未提供模型列表。请手动填写模型名称。")) }
         let isHunyuan = usesHunyuanTemplate(config, model: probeModel)
         let probeEndpoint = isHunyuan ? ollamaGenerateEndpoint(base) :
             base + (config.provider == .anthropic ? "/messages" : "/chat/completions")
@@ -2866,7 +2866,7 @@ enum SubtitlePolisher {
                     let reply = try? JSONDecoder().decode(OllamaGenerateReply.self, from: data)
                     let line = reply.flatMap { parseJSONTranslationMap($0.response, expectedCount: 1)?[0] }
                     guard line?.contains(where: \.isCJK) == true else {
-                        return (false, sorted, L("AI 字幕服务未返回可用文本"))
+                        return (false, sorted, L("模型未返回可用文字。请确认它支持文本对话，或选择其他模型。"))
                     }
                 }
                 let msg = sorted.isEmpty
@@ -2875,7 +2875,7 @@ enum SubtitlePolisher {
                 return (true, sorted, msg)
             }
             if code == 401 { return (false, sorted, L("服务拒绝了这把密钥（401），请确认密钥有效且已复制完整")) }
-            if code == 402 { return (false, sorted, L("账户余额不足（402）")) }
+            if code == 402 { return (false, sorted, L("账户余额不足（402）。请在服务商处检查余额与用量限额。")) }
             if code == 429 { return (false, sorted, L("请求太频繁，稍后再试")) }
             return (false, sorted, String(localized: "接口已连通，但当前模型「\(probeModel)」调用失败（HTTP \(code)），请切换其他模型"))
         } catch {

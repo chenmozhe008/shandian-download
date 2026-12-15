@@ -320,10 +320,14 @@ enum VideoSmartNamer {
         return false
     }
 
+    private static func isGenericFacebookTitle(_ title: String) -> Bool {
+        title.range(of: #"(?i)^facebook (?:视频|video)$"#, options: .regularExpression) != nil
+    }
+
     static func facebookTitleNeedsLookup(_ title: String, url: String) -> Bool {
         guard LinkKind.facebookVideoID(url) != nil else { return false }
         let clean = facebookTitle(raw: title, url: url)
-        return clean == L("Facebook 视频") || isFacebookAuthorFallback(clean)
+        return isGenericFacebookTitle(clean) || isFacebookAuthorFallback(clean)
     }
 
     // 只用同一身份且已核实文件归属的真实标题，不用猜测覆盖历史标题。
@@ -345,7 +349,7 @@ enum VideoSmartNamer {
            let path = job.filePath,
            facebookFileMatches(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent, id: id),
            // 新的「某人视频」样式可能恰好也是用户的真实标题，不能仅凭后缀覆盖。
-           (title == L("Facebook 视频") || job.title.range(of: legacyFacebookFallback, options: .regularExpression) != nil),
+           (isGenericFacebookTitle(title) || job.title.range(of: legacyFacebookFallback, options: .regularExpression) != nil),
            let verified = verifiedTitles[id] {
             return verified
         }
