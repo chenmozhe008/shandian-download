@@ -85,17 +85,32 @@
         return m ? `https://x.com/${m[1]}` : null;
       } catch (_) { return null; }
     };
+    let base = null;
     const article = el?.closest?.("article");
     if (article) {
       const timeLink = article.querySelector('a[href*="/status/"] time')?.closest?.("a");
-      const fromTime = normalize(timeLink?.getAttribute("href"));
-      if (fromTime) return fromTime;
-      for (const a of article.querySelectorAll('a[href*="/status/"]')) {
-        const url = normalize(a.getAttribute("href"));
-        if (url) return url;
+      base = normalize(timeLink?.getAttribute("href"));
+      if (!base) {
+        for (const a of article.querySelectorAll('a[href*="/status/"]')) {
+          const url = normalize(a.getAttribute("href"));
+          if (url) { base = url; break; }
+        }
       }
     }
-    return normalize(location.href);
+    if (!base) base = normalize(location.href);
+    if (!base) return null;
+    if (article && el) {
+      let slots = [...article.querySelectorAll('[data-testid="videoComponent"]')];
+      if (slots.length === 0) slots = [...article.querySelectorAll('[data-testid="videoPlayer"]')];
+      slots = slots.filter((slot) => !slots.some((other) => other !== slot && other.contains(slot)));
+      if (slots.length > 1) {
+        const idx = slots.findIndex((slot) => slot === el || slot.contains(el) || el.contains(slot));
+        if (idx >= 0) return `${base}/video/${idx + 1}`;
+      }
+    }
+    const pageVideo = location.href.match(/^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\/(?:[^/]+\/status|i\/web\/status)\/\d+\/video\/(\d+)/i);
+    if (pageVideo) return `${base}/video/${pageVideo[1]}`;
+    return base;
   }
 
   function largeVideoAt(x, y) {

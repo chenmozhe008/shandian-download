@@ -178,7 +178,8 @@ def main():
     require(a.resources, "缺少成品资源目录")
     info = plistlib.loads((a.resources.parent / "Info.plist").read_bytes())
     version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
-    require(re.fullmatch(r"\d+\.\d+\.\d+", version) and re.fullmatch(r"\d+", build), "成品实际版本或构建号无效")
+    version_pattern = r"\d+\.\d+\.\d+" if a.release else r"\d+\.\d+\.\d+(?:-dev\.\d+)?"
+    require(re.fullmatch(version_pattern, version) and re.fullmatch(r"\d+", build), "成品实际版本或构建号无效")
     require((info.get("SDDevBuild") == "1") == (not a.release), "构建渠道与成品不符")
     embedded = a.resources / "gopeed"
     require(sha(embedded.read_bytes()) == sha(a.binary.read_bytes()), "复制后的内核有变更")
