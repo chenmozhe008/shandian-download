@@ -1,5 +1,13 @@
 # What's New
 
+## 1.0.14 · 2026-12-18（开发版）
+
+- Menu bar download speed now uses a fixed right-aligned width and stays steady during brief speed drops, preventing nearby menu bar icons from jittering.
+
+## 1.0.13 · 2026-12-18（开发版）
+
+- Added a "Show Icon in Dock" toggle under Settings > Startup & System (on by default). When turned off, the Dock icon appears only while a window is open and hides after all windows close, keeping the menu bar icon.
+
 ## 1.0.12 · 2026-12-15
 
 - Double-click a video download to pause or resume it, or use Pause All and Resume All. Pausing keeps your progress. Live recording, merging, and conversion are not paused.

@@ -229,6 +229,8 @@
 "下载完成时播放提示音" = "Play a sound when downloads finish";
 "字幕翻译完成时播放提示音" = "Play a sound when subtitle translation finishes";
 "登录时自动打开闪电全能下载" = "Open Shandian at Login";
+"在程序坞中显示图标" = "Show Icon in Dock";
+"关闭后仅在打开窗口时显示程序坞图标，关闭窗口后隐藏并保留顶部菜单栏图标" = "When turned off, the Dock icon appears only while a window is open and hides after all windows close, keeping the menu bar icon.";
 "给 AI 工具用（MCP）" = "For AI Tools (MCP)";
 "让 Claude Code 等 AI 工具提交下载、查看进度、暂停和继续。只在本机运行，不能删除任务或文件。" = "Lets AI tools such as Claude Code add downloads, check progress, pause and resume. Runs locally and cannot delete tasks or files.";
 "复制 Claude Code 命令" = "Copy Claude Code Command";
