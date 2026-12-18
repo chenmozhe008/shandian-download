@@ -1,5 +1,11 @@
 # What's New
 
+## 1.0.22 · 2026-12-18（开发版）
+
+- Fixed the hover download button not appearing on X due to the site's Trusted Types policy.
+- Styled the browser extension popup switches as smooth rounded toggles.
+- Saved subtitle translation API keys now unlock automatically from Keychain when viewing Settings or translating, removing the need to re-enable them after each restart.
+
 ## 1.0.21 · 2026-12-18（开发版）
 
 - Fixed multi-video posts on X and Instagram skipping smart naming; both the outer folder and the clips inside now use the cleaned title with sequential numbers.

@@ -916,7 +916,14 @@ private struct SubtitleProviderMenu: NSViewRepresentable {
 @MainActor
 enum SubtitleKeyPrompt {
     static func forUserAction(_ config: SubtitlePolishConfig, manual: Bool = false) -> SubtitlePolishConfig {
-        guard let store = SubtitleCredentialStore.live, store.offerOnce(config, manual: manual) else { return config }
+        guard let store = SubtitleCredentialStore.live else { return config }
+        let ready = store.autoEnableIfSaved(config)
+        if ready.isConfiguredForAI {
+            ready.notifyCredentialChange()
+            return ready
+        }
+        guard store.offerOnce(ready, manual: manual) else { return ready }
+        let config = ready
         let alert = NSAlert()
         alert.messageText = L("在线翻译") + " · " + config.serviceName
         alert.informativeText = config.credentialExplanation + "\n\n" + config.storageExplanation + "\n" + L("翻译可能按用量计费。")
@@ -1195,6 +1202,7 @@ struct SubtitleServiceKeyPanel: View {
     @Binding var config: SubtitlePolishConfig
     @Binding var manualModel: Bool
     @ObservedObject var keys: SubtitleKeyControls
+    @State private var autoAttemptedScope: String?
     @FocusState private var focus: Focus?
     private enum Focus { case primary, manage, input, remember, apply, cancel, replace, pause, delete }
     private var state: SubtitleKeyControls.State { SubtitleKeyControls.state(config) }
@@ -1204,7 +1212,7 @@ struct SubtitleServiceKeyPanel: View {
         switch state {
         case .empty: L("未启用")
         case .remembered: L("尚未启用")
-        case .enabled: L("本次已启用")
+        case .enabled: L("已启用")
         case .local: L("本机接口 · 无需密钥")
         case .invalid, .hidden: ""
         }
@@ -1371,12 +1379,16 @@ struct SubtitleServiceKeyPanel: View {
                     .focused($focus, equals: .remember)
                 note(config.storageExplanation)
             } else {
-                note(L("启用时 macOS 可能请求钥匙串授权。退出闪电后需重新启用。"))
+                note(L("点击后从本机钥匙串读取已存密钥，首次授权时 macOS 可能请求允许。"))
             }
         } else if state == .empty {
             note(config.hasStoredKey ? config.storageExplanation : L("不设置也能下载视频和原字幕。默认仅本次使用，退出后失效。"))
         } else if state == .enabled || state == .local {
-            if state == .enabled { note(L("退出闪电后本次授权结束，已存密钥不会删除。")) }
+            if state == .enabled {
+                note(config.canUseSavedKey
+                     ? L("密钥已保存在本机钥匙串中，下次打开自动启用。")
+                     : L("仅本次有效，退出后不会保留。"))
+            }
             if blankModel { note(L("填写模型名称，或点「获取模型」向此服务请求列表。")) }
             else { note(config.usesLocalEndpoint
                         ? L("测试时会向本机接口发送一条短请求，不会更换模型。")
@@ -1414,7 +1426,17 @@ struct SubtitleServiceKeyPanel: View {
                 guard let current else { return }
                 AccessibilityNotification.Announcement(current.spoken).post()
             }
+            .onAppear { autoEnableSavedKeyIfNeeded() }
+            .onChange(of: config.consentScope) { _, _ in autoEnableSavedKeyIfNeeded() }
+            .onChange(of: config.aiEnabled) { _, _ in autoEnableSavedKeyIfNeeded() }
         }
+    }
+
+    private func autoEnableSavedKeyIfNeeded() {
+        guard state == .remembered, !config.isLegacyKey, !config.storageWarning,
+              keys.mode == .overview, autoAttemptedScope != config.consentScope else { return }
+        autoAttemptedScope = config.consentScope
+        keys.activate(config, saved: true, update: update)
     }
 }
 

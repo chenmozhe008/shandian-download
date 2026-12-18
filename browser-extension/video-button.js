@@ -33,14 +33,17 @@
   const host = document.createElement("div");
   host.style.cssText = "all: initial; position: fixed; z-index: 2147483647; top: 0; left: 0; display: none; transform: translateX(-100%);";
   const root = host.attachShadow({ mode: "closed" });
-  root.innerHTML = `<style>
+  const style = document.createElement("style");
+  style.textContent = `
     button { display: flex; align-items: center; gap: 5px; padding: 6px 12px; border: 0; border-radius: 8px; cursor: pointer;
       font: 600 13px "PingFang SC", -apple-system, sans-serif; color: #fff; background: rgba(224, 153, 47, .95);
       box-shadow: 0 2px 10px rgba(0, 0, 0, .3); white-space: nowrap; }
     button:hover { background: rgb(210, 135, 30); }
     button:disabled { cursor: default; opacity: .9; }
-  </style><button type="button"></button>`;
-  const button = root.querySelector("button");
+  `;
+  const button = document.createElement("button");
+  button.type = "button";
+  root.append(style, button);
   let video = null, busy = false, hideTimer = 0, lastMove = 0, facebookFallback = null, fallbackTimer = 0;
 
   const idle = () => {
