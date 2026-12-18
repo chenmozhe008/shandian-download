@@ -18,6 +18,7 @@
   const isStockSite = /(^|\.)(vjshi|pixabay)\.com$/.test(hostName);
   const isPixabay = /(^|\.)pixabay\.com$/.test(hostName);
   const isX = /(^|\.)(x|twitter)\.com$/.test(hostName);
+  const isYouTube = /(^|\.)youtube\.com$/.test(hostName);
   const isFacebook = typeof facebookVideoSelection === "function" && facebookVideoSelection(location.href).facebook;
   const facebookDetailHelp = zh ? "未确认这条视频，请打开详情或复制分享链接" : "Video unconfirmed. Open its details or copy its share link";
   const facebookDetailAction = zh ? "打开这条视频的详情" : "Open this video's detail page";
@@ -113,11 +114,35 @@
     return base;
   }
 
+  function youtubeVideoURLFor(el) {
+    if (!isYouTube) return null;
+    const isVideoRoute = (href) => {
+      try {
+        const u = new URL(href, location.origin);
+        if (!/(^|\.)youtube\.com$/i.test(u.hostname)) return null;
+        if (u.pathname === "/watch" && u.searchParams.get("v")) return u.href;
+        if (/^\/(?:shorts|live)\/[^/?#]+/i.test(u.pathname)) return u.href;
+      } catch (_) {}
+      return null;
+    };
+    const fromPage = isVideoRoute(location.href);
+    if (fromPage) return fromPage;
+    const card = el?.closest?.("ytd-video-preview, ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-compact-video-renderer, #video-preview");
+    if (card) {
+      for (const a of card.querySelectorAll('a[href*="/watch?v="], a[href*="/shorts/"], a[href*="/live/"]')) {
+        const matched = isVideoRoute(a.getAttribute("href"));
+        if (matched) return matched;
+      }
+    }
+    return null;
+  }
+
   function largeVideoAt(x, y) {
     const selector = isX ? 'video, [data-testid="videoComponent"], [data-testid="videoPlayer"]' : "video";
     for (const v of document.querySelectorAll(selector)) {
       const r = v.getBoundingClientRect();
       if (isHeroBackgroundVideo(v, r)) continue;
+      if (isYouTube && !youtubeVideoURLFor(v)) continue;
       if (r.width >= MIN_WIDTH && r.height >= MIN_HEIGHT && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return v;
     }
     return null;
@@ -213,7 +238,8 @@
         const isDouyin = /(^|\.)douyin\.com$/.test(location.hostname);
         const douyinID = isDouyin ? video?.closest("[data-e2e-vid]")?.getAttribute("data-e2e-vid") || "" : null;
         const xPostURL = xPostURLFor(video);
-        const response = await chrome.runtime.sendMessage({ type: "downloadPage", requireVideo: false, douyinID, xPostURL });
+        const ytURL = youtubeVideoURLFor(video);
+        const response = await chrome.runtime.sendMessage({ type: "downloadPage", requireVideo: false, douyinID, xPostURL, targetURL: ytURL });
         ok = response?.ok === true;
         needsDetails = isDouyin && response?.noVideo === true;
       }

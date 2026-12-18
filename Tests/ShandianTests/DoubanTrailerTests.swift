@@ -16,4 +16,14 @@ final class DoubanTrailerTests: XCTestCase {
         }
         XCTAssertFalse(LinkKind.worthPopup("https://movie.douban.com/subject/1292052/"))
     }
+
+    @MainActor
+    func testTrailerThumbnailExtractionAndDisplayName() {
+        let html = #"<script type="application/ld+json">{"thumbnailUrl": "https://img3.doubanio.com/img/trailer/small/2937801370.jpg"}</script>"#
+        XCTAssertEqual(
+            VideoSiteRunner.doubanThumbnailURL(in: html),
+            "https://img3.doubanio.com/img/trailer/small/2937801370.jpg"
+        )
+        XCTAssertEqual(DownloadStore.displayName("https://movie.douban.com/trailer/326959/#content"), L("豆瓣预告片"))
+    }
 }
