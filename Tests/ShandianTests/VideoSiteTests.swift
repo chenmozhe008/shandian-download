@@ -231,4 +231,15 @@ struct VideoSiteTests {
         #expect(translateWithFFmpeg.contains("--write-subs"))
         #expect(!translateWithFFmpeg.contains("--embed-subs"))
     }
+
+    @Test func xAndInstagramOutputTemplateIncludesConditionalPlaylistIndex() {
+        let options = VideoOptions()
+        let xTemplate = options.outputTemplate(for: "https://x.com/dashiAIxz/status/123456789")
+        let igTemplate = options.outputTemplate(for: "https://www.instagram.com/p/C12345678/")
+        let ytTemplate = options.outputTemplate(for: "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+        #expect(xTemplate == "%(title).80s%(playlist_index& - |)s%(playlist_index|)s.%(ext)s")
+        #expect(igTemplate == "%(title).80s%(playlist_index& - |)s%(playlist_index|)s.%(ext)s")
+        #expect(ytTemplate == "%(title).80s.%(ext)s")
+    }
 }

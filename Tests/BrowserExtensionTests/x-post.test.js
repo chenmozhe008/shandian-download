@@ -20,4 +20,8 @@ test('X posts hand off the permalink even with an unrelated captured video', asy
   for (const url of ['https://notx.com/author/status/123', 'https://x.com/home']) {
     assert.equal(await env.downloadVideoInTab({id:7,url}), 'https://example.org/advert.mp4');
   }
+  assert.equal(
+    await env.downloadVideoInTab({id:7,url:'https://x.com/home'}, false, null, 'https://x.com/dashiAIxz/status/123456789'),
+    'https://x.com/dashiAIxz/status/123456789'
+  );
 });

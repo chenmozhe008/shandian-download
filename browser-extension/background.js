@@ -504,15 +504,19 @@ function douyinFileStem(title, author) {
   return [meaningful(body) ? body : T("抖音视频"), meaningful(by) ? by : ""].filter(Boolean).join(" · ");
 }
 
-async function downloadVideoInTab(tab, requireVideo = false, clickedDouyinID = null) {
+async function downloadVideoInTab(tab, requireVideo = false, clickedDouyinID = null, clickedXPostURL = null) {
   // Facebook posts are handled by their exact permalink; raw feed fetches can
   // be audio-only, init chunks, or ranges from a completely different video.
   if (typeof facebookVideoSelection === "function" && facebookVideoSelection(tab.url).facebook) {
     const selected = await scanFacebookInTab(tab);
     return selected.url ? handoffFacebookVideo(tab, selected.url, selected) : null;
   }
+  const xStatusPattern = /^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\/(?:\w+\/status|i\/web\/status)\/\d+(?:\/video\/\d+)?\/?(?:[?#]|$)/i;
+  if (clickedXPostURL && xStatusPattern.test(clickedXPostURL)) {
+    return requireVideo ? null : sendToApp(clickedXPostURL, clickedXPostURL, undefined, tab.id);
+  }
   // Send the post permalink, never a stream from a reply or an advertisement.
-  if (/^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\/(?:\w+\/status|i\/web\/status)\/\d+(?:\/video\/\d+)?\/?(?:[?#]|$)/i.test(tab.url)) {
+  if (xStatusPattern.test(tab.url)) {
     return requireVideo ? null : sendToApp(tab.url, tab.url, undefined, tab.id);
   }
   const picked = await pickInTab(tab.id, clickedDouyinID);
@@ -1081,7 +1085,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   }
   if (msg.type === "downloadPage") {
     // 工具栏面板会带 tabId；视频上的「下载」按钮从页面里发来，用发送它的标签页
-    chrome.tabs.get(msg.tabId ?? _sender.tab?.id).then((tab) => downloadVideoInTab(tab, msg.requireVideo, msg.douyinID)).then((ok) => reply({ ok: ok === true, noVideo: ok === null })).catch(() => reply({ ok: false }));
+    chrome.tabs.get(msg.tabId ?? _sender.tab?.id).then((tab) => downloadVideoInTab(tab, msg.requireVideo, msg.douyinID, msg.xPostURL)).then((ok) => reply({ ok: ok === true, noVideo: ok === null })).catch(() => reply({ ok: false }));
     return true; // 异步回复
   }
   if (msg.type === "startCapture") {
