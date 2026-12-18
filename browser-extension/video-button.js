@@ -2,6 +2,9 @@
 // 按钮放在独立的 Shadow DOM 里叠在页面上方，不改页面自己的元素和脚本（抖音会检查脚本被改动，见 douyin-hook.js）。
 // 不引用 i18n.js：它加载时会翻译整页文字，只能给扩展自己的面板用。
 (() => {
+  const ver = chrome.runtime?.getManifest?.()?.version || "1";
+  if (document.documentElement?.dataset?.shandianVideoBtn === ver) return;
+  if (document.documentElement) document.documentElement.dataset.shandianVideoBtn = ver;
   const zh = (chrome.i18n?.getUILanguage?.() || "zh").toLowerCase().startsWith("zh");
   const words = {
     idle: zh ? "下载" : "Download",

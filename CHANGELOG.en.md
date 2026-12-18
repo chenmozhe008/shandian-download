@@ -1,5 +1,14 @@
 # What's New
 
+## 1.0.24 · 2026-12-18（开发版）
+
+- Stopped reading Keychain automatically when opening Subtitle Settings so no unexpected system password prompt appears, and split the Keychain explanation into two clear lines.
+- Added duplicate-injection guards and dynamic injection fallback for the X hover download button.
+
+## 1.0.23 · 2026-12-18（开发版）
+
+- Fixed opening Subtitle Settings unexpectedly triggering a macOS Keychain password prompt: automatic unlock now runs silently only when already allowed, and stays quiet otherwise.
+
 ## 1.0.22 · 2026-12-18（开发版）
 
 - Fixed the hover download button not appearing on X due to the site's Trusted Types policy.

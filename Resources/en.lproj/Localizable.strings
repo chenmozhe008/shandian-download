@@ -230,8 +230,9 @@
 "字幕翻译完成时播放提示音" = "Play a sound when subtitle translation finishes";
 "登录时自动打开闪电全能下载" = "Open Shandian at Login";
 "已启用" = "Enabled";
-"点击后从本机钥匙串读取已存密钥，首次授权时 macOS 可能请求允许。" = "Click to read the saved key from Keychain. macOS may ask for permission the first time.";
-"密钥已保存在本机钥匙串中，下次打开自动启用。" = "Saved in Keychain and enabled automatically next time.";
+"API 密钥加密保存在本机 Mac 钥匙串中，闪电不会收集或上传你的电脑密码。" = "Your API key is encrypted in your Mac Keychain. Shandian never collects or uploads your Mac password.";
+"点「启用已存密钥」后系统会请求授权；选「始终允许」后续更省心，点拒绝也不影响下载。" = "Click \"Enable Saved Key\" to grant Keychain access. Choose \"Always Allow\" for convenience, or deny without affecting downloads.";
+"API 密钥已保存在本机 Mac 钥匙串中，随时可用于翻译。" = "Your API key is saved in your Mac Keychain and ready for translation.";
 "仅本次有效，退出后不会保留。" = "Active for this session only and cleared when you quit.";
 "在程序坞中显示图标" = "Show Icon in Dock";
 "关闭后仅在打开窗口时显示程序坞图标，关闭窗口后隐藏并保留顶部菜单栏图标" = "When turned off, the Dock icon appears only while a window is open and hides after all windows close, keeping the menu bar icon.";

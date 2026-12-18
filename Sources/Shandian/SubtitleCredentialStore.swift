@@ -181,16 +181,6 @@ final class SubtitleCredentialStore: @unchecked Sendable {
         }
     }
 
-    /// 已存在本机钥匙串中的密钥，在用户实际需要翻译或查看设置时静默启用，避免每次重启重复点击。
-    func autoEnableIfSaved(_ config: SubtitlePolishConfig) -> SubtitlePolishConfig {
-        guard config.aiEnabled, config.provider.needsAPIKey, config.canUseSavedKey,
-              !config.isLegacyKey, !config.isConfiguredForAI, !hasWarning(for: config) else {
-            return config
-        }
-        guard use(config, source: .saved) else { return config }
-        return load()
-    }
-
     /// The only entry to stored credentials is a foreground button with a visible destination.
     func use(_ config: SubtitlePolishConfig, source: Source, remember: Bool = false) -> Bool {
         guard config.provider.needsAPIKey, let endpoint = config.serviceEndpoint else { return false }

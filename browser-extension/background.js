@@ -1361,11 +1361,26 @@ function grabPikPakSession() {
 // PikPak 网页一打开会自己跳到 /drive/all，地址里的 #shandian-link 会丢：记住是哪个标签页
 const linkTabs = new Set();
 
+async function ensureXVideoButton(tabId, url) {
+  if (!/^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\//i.test(url || "")) return;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["video-button.js"] });
+  } catch (_) {}
+}
+
 chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
-  if ((change.url || tab.url || "").includes("#shandian-link")) linkTabs.add(tabId);
+  const currentURL = change.url || tab.url || "";
+  if (change.status === "complete" || change.url) {
+    ensureXVideoButton(tabId, currentURL);
+  }
+  if (currentURL.includes("#shandian-link")) linkTabs.add(tabId);
   if (change.status !== "complete" || !linkTabs.has(tabId) || !tab.url || !tab.url.startsWith("https://mypikpak.com/")) return;
   if (await linkPikPak(tabId)) linkTabs.delete(tabId);
 });
+
+chrome.tabs.query?.({ url: ["*://x.com/*", "*://*.x.com/*", "*://twitter.com/*", "*://*.twitter.com/*"] })
+  ?.then?.((tabs) => { for (const t of tabs) if (t.id) ensureXVideoButton(t.id, t.url); })
+  ?.catch?.(() => {});
 
 async function linkPikPak(tabId) {
   for (let i = 0; i < 10; i++) {   // 网页登录信息可能稍后才写好
