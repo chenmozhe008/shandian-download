@@ -137,10 +137,32 @@
     return null;
   }
 
+  function visibleRect(el) {
+    const base = el.getBoundingClientRect();
+    let left = base.left, top = base.top, right = base.right, bottom = base.bottom;
+    let cur = el.parentElement;
+    for (let i = 0; cur && i < 12; i++, cur = cur.parentElement) {
+      if (cur === document.body || cur === document.documentElement) break;
+      const st = getComputedStyle(cur);
+      const clipX = /^(hidden|clip|scroll|auto)$/.test(st.overflowX);
+      const clipY = /^(hidden|clip|scroll|auto)$/.test(st.overflowY);
+      const isArticle = isX && cur.tagName === "ARTICLE";
+      if (!clipX && !clipY && !isArticle) continue;
+      const cr = cur.getBoundingClientRect();
+      if (clipX || isArticle) { left = Math.max(left, cr.left); right = Math.min(right, cr.right); }
+      if (clipY || isArticle) { top = Math.max(top, cr.top); bottom = Math.min(bottom, cr.bottom); }
+    }
+    left = Math.max(left, 0);
+    top = Math.max(top, 0);
+    right = Math.min(right, innerWidth);
+    bottom = Math.min(bottom, innerHeight);
+    return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+  }
+
   function largeVideoAt(x, y) {
     const selector = isX ? 'video, [data-testid="videoComponent"], [data-testid="videoPlayer"]' : "video";
     for (const v of document.querySelectorAll(selector)) {
-      const r = v.getBoundingClientRect();
+      const r = visibleRect(v);
       if (isHeroBackgroundVideo(v, r)) continue;
       if (isYouTube && !youtubeVideoURLFor(v)) continue;
       if (r.width >= MIN_WIDTH && r.height >= MIN_HEIGHT && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return v;
@@ -167,7 +189,7 @@
 
   function place() {
     if (!video?.isConnected) return hide(true);
-    const r = video.getBoundingClientRect();
+    const r = visibleRect(video);
     const minTop = isX ? 64 : 12;
     const top = Math.max(r.top + 12, minTop);
     const useLeft = isPixabay && r.width < 560;

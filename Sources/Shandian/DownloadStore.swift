@@ -2219,7 +2219,9 @@ final class DownloadStore: ObservableObject {
                 && ($0.isVisible || $0.isMiniaturized)
         }) {
             if win.isMiniaturized { win.deminiaturize(nil) }
+            win.orderFrontRegardless()
             win.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
         } else {
             openMainWindow?()
         }

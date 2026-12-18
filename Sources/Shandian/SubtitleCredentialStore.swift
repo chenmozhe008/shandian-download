@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import IOKit
 import Security
 
 /// Only references belong in preferences. The test runner never opens a real user's vault.
@@ -6,23 +8,77 @@ protocol SubtitleSecretVault {
     func put(_ value: String, account: String) throws
     func read(_ account: String) throws -> String
     func remove(_ account: String) throws
+    func hasSilentSecret(_ account: String) -> Bool
 }
 
+extension SubtitleSecretVault {
+    func hasSilentSecret(_ account: String) -> Bool { false }
+}
+
+/// 自签名应用每次更新后，macOS 登录钥匙串的「始终允许」会因二进制哈希变化失效并重复弹窗。
+/// 本机私有加密文件（AES-GCM + 0600 权限）不依赖系统钥匙串弹窗；首次读取旧钥匙串密钥后会自动迁移进来。
 private struct DeviceSubtitleVault: SubtitleSecretVault {
     enum Failure: Error { case inaccessible }
-    private func query(_ account: String) -> [String: Any] {
+    private static let lock = NSLock()
+    private static var fileURL: URL { EngineConfig.supportDir.appendingPathComponent("subtitle-secrets.bin") }
+
+    private static func encryptionKey() -> SymmetricKey {
+        let uuid: String = {
+            let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+            guard service != 0 else { return "" }
+            defer { IOObjectRelease(service) }
+            return (IORegistryEntryCreateCFProperty(service, "IOPlatformUUID" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String) ?? ""
+        }()
+        let seed = "io.github.chenmozhe008.shandian.subtitles.v1|\(uuid)|\(NSUserName())"
+        return SymmetricKey(data: SHA256.hash(data: Data(seed.utf8)))
+    }
+
+    private static func loadLocalMap() -> [String: String] {
+        guard let raw = try? Data(contentsOf: fileURL), !raw.isEmpty,
+              let box = try? AES.GCM.SealedBox(combined: raw),
+              let plain = try? AES.GCM.open(box, using: encryptionKey()),
+              let map = try? JSONDecoder().decode([String: String].self, from: plain) else { return [:] }
+        return map
+    }
+
+    private static func saveLocalMap(_ map: [String: String]) throws {
+        if map.isEmpty {
+            try? FileManager.default.removeItem(at: fileURL)
+            return
+        }
+        let plain = try JSONEncoder().encode(map)
+        let sealed = try AES.GCM.seal(plain, using: encryptionKey())
+        guard let combined = sealed.combined else { throw Failure.inaccessible }
+        try PrivateFile.write(combined, to: fileURL)
+    }
+
+    private func legacyQuery(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "io.github.chenmozhe008.shandian.subtitles",
          kSecAttrAccount as String: account]
     }
-    func put(_ value: String, account: String) throws {
-        var item = query(account)
-        item[kSecValueData as String] = Data(value.utf8)
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw Failure.inaccessible }
+
+    func hasSilentSecret(_ account: String) -> Bool {
+        Self.lock.withLock {
+            if let v = Self.loadLocalMap()[account], !v.isEmpty { return true }
+            return false
+        }
     }
+
+    func put(_ value: String, account: String) throws {
+        try Self.lock.withLock {
+            var map = Self.loadLocalMap()
+            map[account] = value
+            try Self.saveLocalMap(map)
+        }
+    }
+
     func read(_ account: String) throws -> String {
-        var item = query(account)
+        if let local = Self.lock.withLock({ Self.loadLocalMap()[account] }), !local.isEmpty {
+            return local
+        }
+        // 兼容旧版存在系统钥匙串里的密钥：读出一次后自动迁移到本机加密文件，以后重装不再弹窗。
+        var item = legacyQuery(account)
         item[kSecReturnData as String] = true
         item[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -30,10 +86,17 @@ private struct DeviceSubtitleVault: SubtitleSecretVault {
               let data = result as? Data, let value = String(data: data, encoding: .utf8), !value.isEmpty else {
             throw Failure.inaccessible
         }
+        try? put(value, account: account)
         return value
     }
+
     func remove(_ account: String) throws {
-        let status = SecItemDelete(query(account) as CFDictionary)
+        try Self.lock.withLock {
+            var map = Self.loadLocalMap()
+            map.removeValue(forKey: account)
+            try Self.saveLocalMap(map)
+        }
+        let status = SecItemDelete(legacyQuery(account) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.inaccessible }
     }
 }
@@ -93,6 +156,7 @@ final class SubtitleCredentialStore: @unchecked Sendable {
     }
 
     // Launch, menus, badges and enqueuing read metadata only. No probes or migrations.
+    // 已迁移到本机加密文件的密钥不触发系统钥匙串弹窗，重启或更新后可静默恢复会话。
     func load() -> SubtitlePolishConfig {
         metadata.withLock {
             do {
@@ -100,6 +164,17 @@ final class SubtitleCredentialStore: @unchecked Sendable {
                 value.legacyProviders = Set(value.apiKeys.compactMap { $0.value.isEmpty ? nil : $0.key })
                 value.apiKey = ""
                 value.apiKeys = [:]
+                let id = value.provider.rawValue
+                if value.aiEnabled, value.provider.needsAPIKey,
+                   let endpoint = value.serviceEndpoint,
+                   sessions[id] == nil,
+                   !skipped.contains(value.consentScope),
+                   (value.provider != .custom || value.customKeyEndpoint == endpoint),
+                   let ref = try? reference(in: value, id: id),
+                   vault.hasSilentSecret(ref),
+                   let secret = try? vault.read(ref), !secret.isEmpty {
+                    sessions[id] = Access(endpoint: endpoint, secret: secret)
+                }
                 value.sessionTokens = sessions.mapValues(\.token)
                 if sessions["custom"]?.endpoint != value.serviceEndpoint { value.sessionTokens["custom"] = nil }
                 value.sessionEndpoint = value.serviceEndpoint

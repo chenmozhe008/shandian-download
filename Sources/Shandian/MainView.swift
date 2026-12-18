@@ -1701,18 +1701,50 @@ struct YouTubeFailureHelp: View {
                      : L("多为当前网络出口被 YouTube 临时拦截。可切换代理节点，或开启登录态重试。"))
                     .font(.system(size: 12)).foregroundStyle(Theme.sub)
             }
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 if (restriction == .bot || restriction == .verification) && !Prefs.youtubeLoginAssist {
-                    Button("开启登录态重试") { SettingsNavigation.shared.open(.download) }
-                        .help("在设置里开启「遇到人机验证时，借用浏览器登录态重试」")
+                    Button {
+                        SettingsNavigation.shared.open(.download)
+                    } label: {
+                        Text("开启登录态重试")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.tint))
+                    }
+                    .help("在设置里开启「遇到人机验证时，借用浏览器登录态重试」")
                 }
-                Button("在 YouTube 打开") { NSWorkspace.shared.open(video.officialURL) }
-                    .help("用默认浏览器查看原视频，不会读取登录信息或自动重试。")
-                Button("导出脱敏诊断…", action: export)
+                Button {
+                    NSWorkspace.shared.open(video.officialURL)
+                } label: {
+                    Text("在 YouTube 打开")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.tint)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Theme.tint.opacity(0.08))
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.tint.opacity(0.28), lineWidth: 1))
+                        )
+                }
+                .help("用默认浏览器查看原视频，不会读取登录信息或自动重试。")
+                Button(action: export) {
+                    Text("导出脱敏诊断…")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.sub)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.primary.opacity(0.04))
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
+                        )
+                }
             }
             .buttonStyle(.plain)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Theme.tint)
+            .padding(.top, 3)
         }
         .fixedSize(horizontal: false, vertical: true)
     }

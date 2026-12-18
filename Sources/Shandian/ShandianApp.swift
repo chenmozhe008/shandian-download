@@ -133,6 +133,24 @@ enum DockIconVisibility {
         app.activate(ignoringOtherApps: true)
     }
 
+    /// 从菜单栏后台（.accessory）切回 .regular 并打开主窗口时，窗口创建滞后于 activate，
+    /// 需要补一次前置唤起，避免主窗口被压在浏览器后面。
+    static func bringMainWindowToFront() {
+        guard let app = NSApp else { return }
+        if app.activationPolicy() != .regular {
+            app.setActivationPolicy(.regular)
+        }
+        if let win = app.windows.first(where: {
+            ($0.identifier?.rawValue == "main" || ($0.level == .normal && !($0 is NSPanel) && $0.frame.width >= 900))
+                && ($0.isVisible || $0.isMiniaturized)
+        }) {
+            if win.isMiniaturized { win.deminiaturize(nil) }
+            win.orderFrontRegardless()
+            win.makeKeyAndOrderFront(nil)
+        }
+        app.activate(ignoringOtherApps: true)
+    }
+
     static func sync(excluding closingWindow: NSWindow? = nil) {
         guard let app = NSApp else { return }
         let hasWindow = hasVisibleAppWindow(in: app.windows, excluding: closingWindow)
@@ -421,6 +439,11 @@ struct MenuBarLabel: View {
                 store.openMainWindow = {
                     DockIconVisibility.prepareForWindowPresentation()
                     openWindow(id: "main")
+                    for delay in [0.03, 0.14] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                            DockIconVisibility.bringMainWindowToFront()
+                        }
+                    }
                 }
             }
     }
