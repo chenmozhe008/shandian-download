@@ -8,6 +8,7 @@ import SwiftUI
 enum Prefs {
     static let maxRunningKey = "maxRunning"
     static let preventSleepKey = "preventSleep"
+    static let showDockIconKey = "showDockIcon"
     static let notifyKey = "notifyOnFinish"
     static let downloadLimitKey = "downloadLimit"   // KB/s，0 不限
     static let autoThunderKey = "autoThunder"
@@ -24,6 +25,7 @@ enum Prefs {
 
     static var maxRunning: Int { let v = UserDefaults.standard.integer(forKey: maxRunningKey); return v > 0 ? v : 5 }
     static var preventSleep: Bool { UserDefaults.standard.object(forKey: preventSleepKey) as? Bool ?? true }
+    static var showDockIcon: Bool { UserDefaults.standard.object(forKey: showDockIconKey) as? Bool ?? true }
     static var notify: Bool { UserDefaults.standard.object(forKey: notifyKey) as? Bool ?? true }
     static let doneSoundKey = "doneSound"
     static let processingSoundKey = "processingDoneSound"
@@ -80,6 +82,7 @@ final class SettingsNavigation: ObservableObject {
 
     func open(_ tab: SettingsTab) {
         requestedTab = tab
+        DockIconVisibility.prepareForWindowPresentation()
         NSApp.activate(ignoringOtherApps: true)
         if let opener {
             opener()
@@ -172,6 +175,7 @@ struct SettingsView: View {
     let store: DownloadStore
     @AppStorage(Prefs.maxRunningKey) private var maxRunning = 5
     @AppStorage(Prefs.preventSleepKey) private var preventSleep = true
+    @AppStorage(Prefs.showDockIconKey) private var showDockIcon = true
     @AppStorage(Prefs.notifyKey) private var notify = true
     @AppStorage(Prefs.doneSoundKey) private var doneSound = true
     @AppStorage(Prefs.processingSoundKey) private var processingSound = true
@@ -216,6 +220,11 @@ struct SettingsView: View {
                     .onChange(of: launchAtLogin) { _, on in
                         do { try LoginLaunch.set(on) }
                         catch { launchAtLogin = LoginLaunch.isEnabled }
+                    }
+                Toggle("在程序坞中显示图标", isOn: $showDockIcon)
+                    .help("关闭后仅在打开窗口时显示程序坞图标，关闭窗口后隐藏并保留顶部菜单栏图标")
+                    .onChange(of: showDockIcon) { _, _ in
+                        DockIconVisibility.sync()
                     }
                 Toggle("下载时不让 Mac 进入睡眠", isOn: $preventSleep)
                     .help("只阻止闲置睡眠；合上盖子或手动睡眠照常")

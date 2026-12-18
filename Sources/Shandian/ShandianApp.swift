@@ -77,14 +77,67 @@ struct ClipboardToggle: View {
 
 struct BrowserMenuButton: View {
     @Environment(\.openWindow) private var openWindow
-    var body: some View { Button("浏览器扩展…") { openWindow(id: "browser"); NSApp.activate(ignoringOtherApps: true) } }
+    var body: some View {
+        Button("浏览器扩展…") {
+            DockIconVisibility.prepareForWindowPresentation()
+            openWindow(id: "browser")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
 }
 
 private struct AboutMenuButton: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
-        Button("关于闪电全能下载") { AppInfo.showAbout(.intro, openWindow) }
-        Button("更新记录") { AppInfo.showAbout(.changelog, openWindow) }
+        Button("关于闪电全能下载") {
+            DockIconVisibility.prepareForWindowPresentation()
+            AppInfo.showAbout(.intro, openWindow)
+        }
+        Button("更新记录") {
+            DockIconVisibility.prepareForWindowPresentation()
+            AppInfo.showAbout(.changelog, openWindow)
+        }
+    }
+}
+
+enum DockIconPolicy {
+    static func activationPolicy(showInDock: Bool, hasVisibleAppWindow: Bool) -> NSApplication.ActivationPolicy {
+        (showInDock || hasVisibleAppWindow) ? .regular : .accessory
+    }
+}
+
+@MainActor
+enum DockIconVisibility {
+    static func isManagedAppWindow(_ window: NSWindow) -> Bool {
+        !(window is NSPanel)
+            && window.level == .normal
+            && (window.styleMask.contains(.titled) || window.styleMask.contains(.resizable))
+    }
+
+    static func hasVisibleAppWindow(in windows: [NSWindow], excluding excluded: NSWindow? = nil) -> Bool {
+        windows.contains { window in
+            window !== excluded && isManagedAppWindow(window) && (window.isVisible || window.isMiniaturized)
+        }
+    }
+
+    static func prepareForWindowPresentation() {
+        guard let app = NSApp else { return }
+        if app.activationPolicy() != .regular {
+            app.setActivationPolicy(.regular)
+        }
+        app.activate(ignoringOtherApps: true)
+    }
+
+    static func sync(excluding closingWindow: NSWindow? = nil) {
+        guard let app = NSApp else { return }
+        let hasWindow = hasVisibleAppWindow(in: app.windows, excluding: closingWindow)
+        let target = DockIconPolicy.activationPolicy(showInDock: Prefs.showDockIcon, hasVisibleAppWindow: hasWindow)
+        if app.activationPolicy() != target {
+            app.setActivationPolicy(target)
+            if target == .regular, hasWindow {
+                app.activate(ignoringOtherApps: true)
+            }
+        }
     }
 }
 
@@ -96,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     weak var store: DownloadStore?
 
     private var keyMonitor: Any?
+    private var windowObservers: [NSObjectProtocol] = []
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
@@ -144,6 +198,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { DefaultHandler.askOnce() }
         UNUserNotificationCenter.current().delegate = self
         DownloadStore.registerNotificationActions()
+        installWindowObservers()
+        DispatchQueue.main.async { DockIconVisibility.sync() }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53, event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock).isEmpty,
                MainActor.assumeIsolated({ Self.exitMainFullScreen(event.window ?? NSApp.keyWindow, isRepeat: event.isARepeat) }) {
@@ -196,7 +252,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
         MainActor.assumeIsolated { store?.shutdown() }
+    }
+
+    private func installWindowObservers() {
+        let nc = NotificationCenter.default
+        let showNames: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didBecomeMainNotification,
+        ]
+        for name in showNames {
+            windowObservers.append(nc.addObserver(forName: name, object: nil, queue: .main) { notification in
+                let window = notification.object as? NSWindow
+                MainActor.assumeIsolated {
+                    if let window, DockIconVisibility.isManagedAppWindow(window) {
+                        DockIconVisibility.sync()
+                    }
+                }
+            })
+        }
+        windowObservers.append(nc.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { notification in
+            let closing = notification.object as? NSWindow
+            MainActor.assumeIsolated {
+                guard closing == nil || DockIconVisibility.isManagedAppWindow(closing!) else { return }
+                DispatchQueue.main.async { DockIconVisibility.sync() }
+            }
+        })
     }
 
     /// 磁力链接、.torrent 文件用本 App 打开时走这里；
@@ -222,17 +307,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 }
 
+@MainActor
+enum MenuBarSpeed {
+    private static let iconHeight: CGFloat = 18
+    private static let canvasHeight: CGFloat = 18
+    private static let spacing: CGFloat = 5
+    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+
+    private static let textSlotWidth: CGFloat = {
+        let samples = ["999 KB/s", "99.9 MB/s", "999 MB/s", "9.99 GB/s"]
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        let widest = samples.map { ($0 as NSString).size(withAttributes: attrs).width }.max() ?? 62
+        return ceil(widest) + 2
+    }()
+
+    static func format(_ bytesPerSecond: Int64) -> String {
+        guard bytesPerSecond >= 1000 else { return "0 KB/s" }
+        let kb = Double(bytesPerSecond) / 1000.0
+        if kb < 1000 {
+            return "\(Int(kb.rounded())) KB/s"
+        }
+        let mb = kb / 1000.0
+        if mb < 100 {
+            return String(format: "%.1f MB/s", mb)
+        }
+        if mb < 1000 {
+            return "\(Int(mb.rounded())) MB/s"
+        }
+        let gb = mb / 1000.0
+        if gb < 10 {
+            return String(format: "%.2f GB/s", gb)
+        }
+        if gb < 100 {
+            return String(format: "%.1f GB/s", gb)
+        }
+        return "\(Int(gb.rounded())) GB/s"
+    }
+
+    static func labelText(for items: [Item], totalSpeed: Int64) -> String? {
+        let hasLiveDownload = items.contains { item in
+            if case .thunder = item.source { return false }
+            switch item.status {
+            case .running, .resolving, .waiting:
+                return true
+            case .paused, .done, .failed:
+                return false
+            }
+        }
+        guard hasLiveDownload || totalSpeed > 0 else { return nil }
+        return format(max(0, totalSpeed))
+    }
+
+    static func statusImage(speedText: String?) -> NSImage {
+        let icon = BrandGlyph.image(height: iconHeight)
+        guard let speedText else { return icon }
+        let iconWidth = ceil(icon.size.width)
+        let totalWidth = iconWidth + spacing + textSlotWidth
+        let image = NSImage(size: NSSize(width: totalWidth, height: canvasHeight), flipped: false) { _ in
+            icon.draw(in: NSRect(x: 0, y: (canvasHeight - icon.size.height) / 2,
+                                 width: icon.size.width, height: icon.size.height))
+            let style = NSMutableParagraphStyle()
+            style.alignment = .right
+            style.lineBreakMode = .byClipping
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: NSColor.black,
+                .paragraphStyle: style,
+            ]
+            let textSize = (speedText as NSString).size(withAttributes: attrs)
+            let textRect = NSRect(
+                x: iconWidth + spacing,
+                y: floor((canvasHeight - textSize.height) / 2),
+                width: textSlotWidth,
+                height: ceil(textSize.height)
+            )
+            (speedText as NSString).draw(in: textRect, withAttributes: attrs)
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
 struct MenuBarLabel: View {
     @ObservedObject var store: DownloadStore
     @Environment(\.openWindow) private var openWindow
     var body: some View {
-        // 图标常在；有速度时跟在图标右边
-        let speed = store.totalSpeed
-        HStack(spacing: 4) {
-            Image(nsImage: BrandGlyph.image(height: 18))  // 15 点太细（10-29 用户：跟闪电说并排显得虚）
-            if speed > 0 { Text(speed.speedText).monospacedDigit() }
-        }
-        .onAppear { store.openMainWindow = { openWindow(id: "main") } }
+        let speedText = MenuBarSpeed.labelText(for: store.items, totalSpeed: store.totalSpeed)
+        Image(nsImage: MenuBarSpeed.statusImage(speedText: speedText))
+            .accessibilityLabel(speedText.map { "\(L("闪电全能下载")) \($0)" } ?? L("闪电全能下载"))
+            .onAppear {
+                store.openMainWindow = {
+                    DockIconVisibility.prepareForWindowPresentation()
+                    openWindow(id: "main")
+                }
+            }
     }
 }
 
@@ -246,7 +415,11 @@ struct MenuBarContent: View {
             Text("\(i.title)　\(Int(i.progress * 100))%")
         }
         Divider()
-        Button("打开闪电全能下载") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+        Button("打开闪电全能下载") {
+            DockIconVisibility.prepareForWindowPresentation()
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
         Button(store.allPaused ? L("全部继续") : L("全部暂停")) { store.toggleAll() }.disabled(active.isEmpty)
         Divider()
         ClipboardToggle()

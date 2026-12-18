@@ -217,4 +217,67 @@ struct MacInterfaceRegressionTests {
             isARepeat: false, keyCode: 48))
         #expect(!AppDelegate.shouldHandleSidebarTab(event, in: nil))
     }
+
+    @MainActor @Test func dockIconPolicyHidesOnlyWhenDisabledAndNoWindowIsOpen() {
+        #expect(DockIconPolicy.activationPolicy(showInDock: true, hasVisibleAppWindow: true) == .regular)
+        #expect(DockIconPolicy.activationPolicy(showInDock: true, hasVisibleAppWindow: false) == .regular)
+        #expect(DockIconPolicy.activationPolicy(showInDock: false, hasVisibleAppWindow: true) == .regular)
+        #expect(DockIconPolicy.activationPolicy(showInDock: false, hasVisibleAppWindow: false) == .accessory)
+    }
+
+    @MainActor @Test func dockIconVisibilityTracksNormalAppWindowsOnly() {
+        _ = NSApplication.shared
+        let appWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+                                 styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let floatingPanel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 240, height: 120),
+                                    styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+        let statusWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 22),
+                                    styleMask: [.borderless], backing: .buffered, defer: false)
+        statusWindow.level = .statusBar
+
+        #expect(DockIconVisibility.isManagedAppWindow(appWindow))
+        #expect(!DockIconVisibility.isManagedAppWindow(floatingPanel))
+        #expect(!DockIconVisibility.isManagedAppWindow(statusWindow))
+        #expect(!DockIconVisibility.hasVisibleAppWindow(in: [appWindow, floatingPanel, statusWindow]))
+
+        appWindow.orderBack(nil)
+        defer { appWindow.orderOut(nil) }
+        #expect(DockIconVisibility.hasVisibleAppWindow(in: [appWindow, floatingPanel, statusWindow]))
+        #expect(!DockIconVisibility.hasVisibleAppWindow(in: [appWindow, floatingPanel, statusWindow], excluding: appWindow))
+    }
+
+    @MainActor @Test func menuBarSpeedFormattingAndWidthStayStableAcrossRanges() {
+        #expect(MenuBarSpeed.format(0) == "0 KB/s")
+        #expect(MenuBarSpeed.format(512) == "0 KB/s")
+        #expect(MenuBarSpeed.format(8_400) == "8 KB/s")
+        #expect(MenuBarSpeed.format(850_000) == "850 KB/s")
+        #expect(MenuBarSpeed.format(12_400_000) == "12.4 MB/s")
+        #expect(MenuBarSpeed.format(125_400_000) == "125 MB/s")
+        #expect(MenuBarSpeed.format(1_250_000_000) == "1.25 GB/s")
+
+        let idleWidth = MenuBarSpeed.statusImage(speedText: nil).size.width
+        let samples = ["0 KB/s", "8 KB/s", "850 KB/s", "1.2 MB/s", "12.4 MB/s", "125 MB/s", "1.25 GB/s"]
+        let widths = Set(samples.map { MenuBarSpeed.statusImage(speedText: $0).size.width })
+        #expect(widths.count == 1)
+        #expect((widths.first ?? 0) > idleWidth)
+        #expect(MenuBarSpeed.statusImage(speedText: "12.4 MB/s").isTemplate)
+    }
+
+    @MainActor @Test func menuBarSpeedStaysVisibleDuringZeroSpeedDipsAndHidesWhenIdle() {
+        func makeItem(_ status: Item.Status, source: Item.Source = .engine("e1")) -> Item {
+            Item(id: UUID().uuidString, source: source, title: "sample", rawTitle: "sample",
+                 origin: "https://example.com", category: .other, status: status,
+                 downloaded: 0, total: 100, speed: 0, createdAt: .now, linkKey: "sample")
+        }
+
+        #expect(MenuBarSpeed.labelText(for: [], totalSpeed: 0) == nil)
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.paused), makeItem(.done)], totalSpeed: 0) == nil)
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.failed("err"))], totalSpeed: 0) == nil)
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.running, source: .thunder("t1"))], totalSpeed: 0) == nil)
+
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.running)], totalSpeed: 0) == "0 KB/s")
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.resolving(.now))], totalSpeed: 0) == "0 KB/s")
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.waiting)], totalSpeed: 0) == "0 KB/s")
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.running)], totalSpeed: 12_400_000) == "12.4 MB/s")
+    }
 }
