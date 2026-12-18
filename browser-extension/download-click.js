@@ -33,6 +33,12 @@
     setTimeout(() => note.remove(), 6000);
   }
 
+  function safeSend(message) {
+    try {
+      chrome.runtime.sendMessage(message)?.catch?.(() => {});
+    } catch (_) {}
+  }
+
   function rememberDownloadClick(event) {
     if (!event.isTrusted || (event.type === "click" ? event.button !== 0 : event.button !== 1)) return;
     const now = Date.now();
@@ -41,17 +47,21 @@
         !event.ctrlKey && !event.shiftKey && !event.altKey && githubReleasePackage(link)) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      void chrome.runtime.sendMessage({ type: "githubReleasePackage", url: link.href, time: now })
-        .then(result => { if (!result?.handled) showUncertainHandoff(); })
-        .catch(showUncertainHandoff);
+      try {
+        void chrome.runtime.sendMessage({ type: "githubReleasePackage", url: link.href, time: now })
+          .then(result => { if (!result?.handled) showUncertainHandoff(); })
+          .catch(showUncertainHandoff);
+      } catch (_) {
+        showUncertainHandoff();
+      }
       return;
     }
     if (link && /^https?:/i.test(link.href)) {
-      chrome.runtime.sendMessage({ type: "downloadLinkClick", url: link.href, time: now }).catch(() => {});
+      safeSend({ type: "downloadLinkClick", url: link.href, time: now });
     }
     if (now - lastActionSentAt >= 300) {
       lastActionSentAt = now;
-      chrome.runtime.sendMessage({ type: "downloadUserAction", time: now }).catch(() => {});
+      safeSend({ type: "downloadUserAction", time: now });
     }
   }
 
@@ -60,7 +70,7 @@
     const now = Date.now();
     if (now - lastActionSentAt >= 300) {
       lastActionSentAt = now;
-      chrome.runtime.sendMessage({ type: "downloadUserAction", time: now }).catch(() => {});
+      safeSend({ type: "downloadUserAction", time: now });
     }
   }
 

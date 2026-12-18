@@ -391,7 +391,7 @@ extension Int64 {
 func remainingText(_ seconds: Double) -> String {
     // 极慢或无稳定速度时不显示荒谬的剩余时间，也避免浮点转整数溢出。
     guard seconds.isFinite, seconds > 0, seconds < 7 * 24 * 3600 else { return "" }
-    let s = Int(seconds)
+    let s = max(1, Int(seconds.rounded(.up)))
     if s < 60 { return String(localized: "剩余 \(s) 秒") }
     if s < 3600 { return String(localized: "剩余 \(s / 60) 分钟") }
     return String(localized: "剩余 \(s / 3600) 小时 \(s % 3600 / 60) 分")
