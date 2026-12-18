@@ -1061,9 +1061,8 @@ final class VideoSiteRunner: @unchecked Sendable {
     private func downloadMedia(_ bin: String, _ args: [String], id: UUID, rootDir: URL, state: JobState, subtitleConfig: SubtitlePolishConfig,
                                wantsYouTubeSubtitles: Bool, hasTrack: Bool, canRetry: Bool,
                                update: @escaping @Sendable (VideoJob) -> Void) throws -> Bool {
-        let fragmentConcurrency = Self.isYouTube(args.last ?? "") ? "4" : "8"
         var progress = [
-            "--progress", "--concurrent-fragments", fragmentConcurrency,
+            "--progress", "--concurrent-fragments", "4",
             "--print", "before_dl:SDITEM %(playlist_index)s %(playlist_count)s",
             "--print", "before_dl:SDTITLE %(title)s",
             "--print", "before_dl:SDMEDIAID %(id)s",

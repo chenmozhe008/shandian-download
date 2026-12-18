@@ -1,5 +1,11 @@
 # What's New
 
+## 1.1.0-dev.2 · 2026-12-18（开发版）
+
+- Restored video fragment concurrency to 4 to prevent CDN throttling stalls near the end of downloads on sites like Bilibili.
+- Fixed estimated remaining time showing "0 seconds left" when under 1 second remained; it now displays at least 1 second.
+- Prevented stale browser tabs from logging an extension context error after the browser extension is reloaded.
+
 ## 1.1.0-dev.1 · 2026-12-18（开发版）
 
 - Clicking the hover download button on a single video in an X multi-video post now downloads only that clip, while the toolbar extension popup still downloads all clips in the post.
