@@ -46,9 +46,14 @@ struct ShandianApp: App {
         }
 
         Window(L("浏览器扩展"), id: "browser") {
-            BrowserSetupView(token: store.engineToken)
+            ScrollView(.vertical) {
+                BrowserSetupView(token: store.engineToken)
+            }
+            .frame(minWidth: 708, idealWidth: 724, maxWidth: 724, minHeight: 520, idealHeight: 680, maxHeight: 860)
+            .background(Theme.window)
         }
-        .windowResizability(.contentSize)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 724, height: 680)
 
         Window(L("登录 PikPak"), id: "pikpak-login") {
             PikPakLoginWindow()
@@ -69,10 +74,10 @@ struct ShandianApp: App {
     }
 }
 
-/// 「监听剪贴板」开关（菜单栏「闪电全能下载」和状态栏菜单里都有）
+/// 「监听剪贴板」开关（菜单栏下拉菜单里使用，文案保持简短齐整）
 struct ClipboardToggle: View {
     @AppStorage(ClipboardWatcher.enabledKey) private var on = true
-    var body: some View { Toggle("复制链接后弹出下载提示", isOn: $on) }
+    var body: some View { Toggle("监听剪贴板", isOn: $on) }
 }
 
 struct BrowserMenuButton: View {
@@ -405,25 +410,62 @@ struct MenuBarLabel: View {
     }
 }
 
+enum MenuBarMenu {
+    static let maxTitleLength = 22
+
+    static func taskRow(title: String, progress: Double) -> String {
+        let collapsed = title
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle: String
+        if collapsed.count > maxTitleLength {
+            displayTitle = String(collapsed.prefix(maxTitleLength - 1)) + "…"
+        } else {
+            displayTitle = collapsed
+        }
+        let percent = max(0, min(100, Int((progress * 100).rounded(.down))))
+        return "\(displayTitle)  \(percent)%"
+    }
+}
+
 struct MenuBarContent: View {
     @ObservedObject var store: DownloadStore
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         let active = store.items.filter(\.isActive)
-        if active.isEmpty { Text("没有进行中的下载") }
-        ForEach(active.prefix(6)) { i in
-            Text("\(i.title)　\(Int(i.progress * 100))%")
+        if active.isEmpty {
+            Text("没有进行中的下载")
+        } else {
+            ForEach(active.prefix(6)) { i in
+                Text(MenuBarMenu.taskRow(title: i.title, progress: i.progress))
+            }
+            if active.count > 6 {
+                Text(String(format: L("还有 %lld 个进行中的任务…"), Int64(active.count - 6)))
+            }
         }
         Divider()
-        Button("打开闪电全能下载") {
+        Button("打开主窗口") {
             DockIconVisibility.prepareForWindowPresentation()
             openWindow(id: "main")
             NSApp.activate(ignoringOtherApps: true)
+        }
+        Button("粘贴并下载") {
+            if let s = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                store.add(text: s)
+            } else {
+                DockIconVisibility.prepareForWindowPresentation()
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+                store.showNewSheet = true
+            }
         }
         Button(store.allPaused ? L("全部继续") : L("全部暂停")) { store.toggleAll() }.disabled(active.isEmpty)
         Divider()
         ClipboardToggle()
         BrowserMenuButton()
+        Button("设置…") {
+            SettingsNavigation.shared.open(.general)
+        }
         Divider()
         Button("退出") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
