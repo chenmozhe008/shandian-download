@@ -975,6 +975,9 @@ final class VideoSiteRunner: @unchecked Sendable {
 
     private static func requestArguments(for url: String, headers: [String: String], cookies: URL?, jsRuntime: String?, ffmpeg: String?) -> [String] {
         var args = ["--no-playlist", "--newline", "--no-colors", "--encoding", "utf-8"]
+        if let idx = xVideoIndex(in: url) {
+            args += ["--playlist-items", "\(idx)"]
+        }
         if isYouTube(url) { args += ["--ignore-config", "--abort-on-unavailable-fragments"] }
         else if ffmpeg == nil { args += ["--ignore-config"] }
         args += SiteCookies.ytdlpArguments(for: url)
@@ -987,6 +990,18 @@ final class VideoSiteRunner: @unchecked Sendable {
             args += ["--no-js-runtimes", "--js-runtimes", js]
         }
         return args
+    }
+
+    /// X 推文显式指定 /video/N 时提取编号，配合 --playlist-items N 确保不顺带下载引用推文视频。
+    static func xVideoIndex(in rawURL: String) -> Int? {
+        guard let url = URL(string: rawURL),
+              let host = url.host?.lowercased(),
+              host == "x.com" || host.hasSuffix(".x.com") || host == "twitter.com" || host.hasSuffix(".twitter.com") else { return nil }
+        let parts = url.path.split(separator: "/")
+        guard parts.count >= 5,
+              parts[parts.count - 2].lowercased() == "video",
+              let idx = Int(parts[parts.count - 1]), idx > 0 else { return nil }
+        return idx
     }
 
     static func doubanThumbnailURL(in html: String) -> String? {
@@ -1163,6 +1178,10 @@ final class VideoSiteRunner: @unchecked Sendable {
                 finished.total = grouped.size
                 finished.downloaded = grouped.size
                 finished.mediaItemIndex = nil
+            }
+            if finished.options?.explicitSingleSubtitleRequest == true || finished.options?.needsBilingualASR == true {
+                finished.subtitleNotice = L("本次下载包含多个视频，暂不自动生成字幕，可在文件夹内对单个视频单独翻译。")
+                finished.subtitleResultStatus = .skipped
             }
             update(finished)
             return true

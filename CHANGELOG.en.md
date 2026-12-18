@@ -1,5 +1,10 @@
 # What's New
 
+## 1.1.0-dev.6 · 2026-12-18（开发版）
+
+- Added compact transcription and translation progress to the menu bar with tighter fixed-width spacing, listed active subtitle tasks in the menu bar dropdown, and added a system notification when translation finishes.
+- Fixed clicking the hover download button on an X quote-tweet video downloading the quoted video as well and skipping subtitle translation.
+
 ## 1.1.0-dev.5 · 2026-12-18（开发版）
 
 - Fixed the main window failing to come to the front when starting a download from the browser while the Dock icon is hidden.

@@ -176,11 +176,17 @@ final class DownloadStore: ObservableObject {
     }
 
     private func showSubtitleResult(_ message: String, status: SubtitlePolisher.ProcessingResult.Status,
-                                    playsTranslationSound: Bool = false) {
+                                    playsTranslationSound: Bool = false,
+                                    notifyTitle: String? = nil, notifyItemID: String? = nil, notifyPath: String? = nil) {
         switch status {
         case .success:
             showNotice(message, kind: .success)
-            if playsTranslationSound { Self.playProcessingSound() }
+            if playsTranslationSound {
+                Self.playProcessingSound()
+                if let notifyTitle {
+                    notifySubtitleDone(title: notifyTitle, itemID: notifyItemID, path: notifyPath)
+                }
+            }
         case .warning:
             showNotice(message, kind: .warning)
         case .skipped:
@@ -511,7 +517,10 @@ final class DownloadStore: ObservableObject {
             } else {
                 self.rebuild()
             }
-            self.showSubtitleResult(result.message, status: result.status, playsTranslationSound: result.playsTranslationSound)
+            self.showSubtitleResult(result.message, status: result.status,
+                                    playsTranslationSound: result.playsTranslationSound,
+                                    notifyTitle: videoURL.deletingPathExtension().lastPathComponent,
+                                    notifyPath: videoURL.path)
             onCompletion?(result)
         }
     }
@@ -3827,6 +3836,24 @@ final class DownloadStore: ObservableObject {
         }
     }
 
+    private func notifySubtitleDone(title: String, itemID: String? = nil, path: String? = nil) {
+        guard Prefs.notify, Bundle.main.bundleURL.pathExtension == "app" else { return }
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .authorized else { return }
+            let c = UNMutableNotificationContent()
+            c.title = L("字幕翻译完成")
+            c.body = title
+            c.sound = nil
+            c.categoryIdentifier = Self.doneCategory
+            var info: [AnyHashable: Any] = [:]
+            if let itemID { info["itemID"] = itemID }
+            if let path { info["path"] = path }
+            c.userInfo = info
+            center.add(UNNotificationRequest(identifier: "subtitle-" + UUID().uuidString, content: c, trigger: nil))
+        }
+    }
+
     /// 下载完成提示音；同一秒内多个任务完成只响一次。
     private static var lastSound = Date.distantPast
     private static let doneSound = Bundle.main.url(forResource: "done", withExtension: "wav").flatMap { NSSound(contentsOf: $0, byReference: true) }
@@ -4060,7 +4087,11 @@ final class DownloadStore: ObservableObject {
         guard announcesSubtitleResult, !subtitleProgress, let summary = job.subtitleNotice,
               summary != previous.subtitleNotice || job.subtitleResultStatus != previous.subtitleResultStatus else { return }
         if let status = job.subtitleResultStatus {
-            showSubtitleResult(summary, status: status, playsTranslationSound: !inBatch && job.subtitleDidTranslate == true)
+            showSubtitleResult(summary, status: status,
+                               playsTranslationSound: !inBatch && job.subtitleDidTranslate == true,
+                               notifyTitle: job.title,
+                               notifyItemID: job.id.uuidString,
+                               notifyPath: job.filePath)
             if let id = mcpSubtitleJobs.first(where: { $0.value.videoID == job.id })?.key {
                 showMCPResult(mcpSubtitleStatus(id))
             }
