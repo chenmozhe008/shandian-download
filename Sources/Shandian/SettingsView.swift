@@ -22,6 +22,9 @@ enum Prefs {
     static var scheduleFrom: Int { UserDefaults.standard.object(forKey: scheduleFromKey) as? Int ?? 1 }
     static var scheduleTo: Int { UserDefaults.standard.object(forKey: scheduleToKey) as? Int ?? 8 }
     static var downloadLimit: Int { UserDefaults.standard.integer(forKey: downloadLimitKey) }
+    /// YouTube 遇到人机验证时借用浏览器登录态重试。默认关闭，仅用户显式开启后才保存和使用 YouTube Cookie。
+    static let youtubeLoginAssistKey = "youtubeLoginAssist"
+    static var youtubeLoginAssist: Bool { UserDefaults.standard.bool(forKey: youtubeLoginAssistKey) }
 
     static var maxRunning: Int { let v = UserDefaults.standard.integer(forKey: maxRunningKey); return v > 0 ? v : 5 }
     static var preventSleep: Bool { UserDefaults.standard.object(forKey: preventSleepKey) as? Bool ?? true }
@@ -194,6 +197,8 @@ struct SettingsView: View {
     @State private var hasJSRuntime = false
     @AppStorage(Prefs.autoCleanCloudKey) private var autoCleanCloud = true
     @AppStorage(Prefs.scheduleOnKey) private var scheduleOn = false
+    @AppStorage(Prefs.youtubeLoginAssistKey) private var youtubeLoginAssist = false
+    @State private var youtubeCookiesReady = SiteCookies.hasYouTubeCookies
     @AppStorage(Prefs.scheduleFromKey) private var scheduleFrom = 1
     @AppStorage(Prefs.scheduleToKey) private var scheduleTo = 8
     @AppStorage(DownloadStore.rescuedKey) private var rescuedCount = 0
@@ -302,6 +307,26 @@ struct SettingsView: View {
                 }
                 Text("时段外自动暂停，到点自动继续；时段外手动继续的任务不会被再次暂停。闪电全能下载需要开着。迅雷和视频网站的任务不受影响。")
                     .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+            }
+
+            Section("YouTube") {
+                Toggle("遇到人机验证时，借用浏览器登录态重试", isOn: $youtubeLoginAssist)
+                    .onChange(of: youtubeLoginAssist) { _, on in
+                        if !on { SiteCookies.clearYouTube() }
+                        youtubeCookiesReady = SiteCookies.hasYouTubeCookies
+                    }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("平时仍先不带登录信息下载；只有 YouTube 要求人机验证时，才用浏览器里的 YouTube 登录态自动再试一次。")
+                    Text("登录信息只保存在本机，不会上传。关闭后立即删除。建议避免短时间大量下载，也可以用备用 Google 账号登录浏览器。")
+                    if youtubeLoginAssist {
+                        Text(youtubeCookiesReady
+                             ? L("已同步浏览器登录态。")
+                             : L("尚未同步：在浏览器里打开任意 YouTube 视频并用扩展下载一次，就会自动同步。"))
+                            .foregroundStyle(youtubeCookiesReady ? Color(nsColor: .systemGreen) : Theme.sub)
+                    }
+                }
+                .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+                .onAppear { youtubeCookiesReady = SiteCookies.hasYouTubeCookies }
             }
 
             Section {

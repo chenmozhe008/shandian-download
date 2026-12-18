@@ -4349,9 +4349,19 @@ final class DownloadStore: ObservableObject {
     }
 
     /// 磁力按 hash 去重，Facebook、YouTube 单条视频按编号去重。YouTube 编号区分大小写。
+    /// 豆瓣预告片按编号去重：带不带 #content、查询参数、末尾斜杠都算同一个。
+    static func doubanTrailerID(_ link: String) -> String? {
+        guard let url = URL(string: link), url.host?.lowercased() == "movie.douban.com" else { return nil }
+        let path = url.path.split(separator: "/")
+        guard path.count == 2, path[0].lowercased() == "trailer", !path[1].isEmpty,
+              path[1].allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return String(path[1])
+    }
+
     static func linkKey(_ link: String) -> String {
         if let id = LinkKind.facebookVideoID(link) { return "facebook-video:" + id }
         if let video = YouTubeVideoLink(link) { return "youtube-video:" + video.id }
+        if let id = Self.doubanTrailerID(link) { return "douban-trailer:" + id }
         let l = link.lowercased()
         if let r = l.range(of: "btih:") { return "btih:" + l[r.upperBound...].prefix(40) }
         return l
