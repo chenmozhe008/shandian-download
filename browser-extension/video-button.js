@@ -108,6 +108,7 @@
     const el = document.elementFromPoint(x, y);
     host.style.display = prevDisplay;
     if (!el || el === video || video.contains(el)) return false;
+    if (isX && video.closest?.("article")?.contains(el)) return false;
     if (el.closest && el.closest("ytd-masthead, #masthead-container, header, nav")) return true;
     let cur = el;
     for (let i = 0; cur && i < 6; i++, cur = cur.parentElement) {

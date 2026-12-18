@@ -1099,7 +1099,12 @@ final class VideoSiteRunner: @unchecked Sendable {
         if finished.state == .done && (VideoSmartNamer.isXPost(finished.url) || finished.site == "Instagram"),
            state.allCompletedFilePaths.count > 1 {
             guard lock.withLock({ transfers[id]?.cancelled == false }) else { throw CancellationError() }
-            if let grouped = Self.bundlePostFiles(state.allCompletedFilePaths, title: finished.title, root: rootDir) {
+            let smartStem = VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig,
+                                                          postDescription: state.xPostDescription,
+                                                          uploader: state.mediaUploader,
+                                                          translatedVideo: finished.options?.subtitleMode == .translate)
+            let bundleTitle = smartStem ?? finished.title
+            if let grouped = Self.bundlePostFiles(state.allCompletedFilePaths, title: bundleTitle, root: rootDir, renameItems: smartStem != nil) {
                 finished.filePath = grouped.folder.path
                 finished.title = grouped.folder.lastPathComponent
                 finished.total = grouped.size
@@ -1332,11 +1337,13 @@ final class VideoSiteRunner: @unchecked Sendable {
         return true
     }
 
-    static func bundlePostFiles(_ paths: [String], title: String, root: URL) -> (folder: URL, size: Int64)? {
+    static func bundlePostFiles(_ paths: [String], title: String, root: URL, renameItems: Bool = false) -> (folder: URL, size: Int64)? {
         let fm = FileManager.default
         let root = root.resolvingSymlinksInPath()
         let scopedPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        let urls = Array(Set(paths)).sorted().map { URL(fileURLWithPath: $0) }
+        var seen = Set<String>()
+        let orderedPaths = paths.filter { seen.insert($0).inserted }
+        let urls = orderedPaths.map { URL(fileURLWithPath: $0) }
         guard urls.count > 1 else { return nil }
         var size: Int64 = 0
         for url in urls {
@@ -1358,13 +1365,14 @@ final class VideoSiteRunner: @unchecked Sendable {
             }
             var moved: [(URL, URL)] = []
             do {
-                for file in urls {
-                    let name = file.lastPathComponent
-                    let base = file.deletingPathExtension().lastPathComponent
+                for (index, file) in urls.enumerated() {
+                    let ext = file.pathExtension
+                    let base = renameItems ? "\(stem) - \(index + 1)" : file.deletingPathExtension().lastPathComponent
+                    let name = ext.isEmpty ? base : "\(base).\(ext)"
                     var destination = folder.appendingPathComponent(name)
                     var serial = 2
                     while fm.fileExists(atPath: destination.path) {
-                        destination = folder.appendingPathComponent("\(base) (\(serial)).\(file.pathExtension)")
+                        destination = folder.appendingPathComponent(ext.isEmpty ? "\(base) (\(serial))" : "\(base) (\(serial)).\(ext)")
                         serial += 1
                     }
                     try fm.moveItem(at: file, to: destination)
