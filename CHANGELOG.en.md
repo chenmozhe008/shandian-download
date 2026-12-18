@@ -1,5 +1,10 @@
 # What's New
 
+## 1.0.21 · 2026-12-18（开发版）
+
+- Fixed multi-video posts on X and Instagram skipping smart naming; both the outer folder and the clips inside now use the cleaned title with sequential numbers.
+- Prevented X's in-tweet video overlay controls from hiding the hover download button.
+
 ## 1.0.20 · 2026-12-18（开发版）
 
 - Fixed duplicate-download prompts not reopening the main window when Shandian was closed to the menu bar.
