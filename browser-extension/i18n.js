@@ -188,6 +188,8 @@ const SHANDIAN_EN = {
   "下载所选": "Download Selected",
   "接管浏览器下载": "Take Over Browser Downloads",
   "网页上点下载时交给闪电全能下载": "Send downloads you start on web pages to Shandian",
+  "视频上显示下载按钮": "Show Download Button on Videos",
+  "悬停在视频上时显示快捷下载按钮": "Show a quick download button when hovering over videos",
   "请登录腾讯元宝，然后继续下载这个视频。": "Sign in to Tencent Yuanbao, then continue this download.",
   "继续下载视频号": "Continue WeChat Channels Download",
   "正在通过腾讯元宝解析视频号…": "Resolving the WeChat Channels video through Tencent Yuanbao…",

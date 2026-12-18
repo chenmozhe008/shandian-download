@@ -1,5 +1,11 @@
 # What's New
 
+## 1.0.19 · 2026-12-18（开发版）
+
+- Fixed multi-video posts on X and Instagram only downloading the first clip due to identical filenames; clips are now numbered and grouped into a single folder.
+- Improved the browser extension hover download button on X to support unplayed videos, side-by-side multi-video cards, and direct downloads from the home feed.
+- Added a "Show Download Button on Videos" toggle in the browser extension popup (on by default) to disable or re-enable floating video buttons globally.
+
 ## 1.0.18 · 2026-12-18（开发版）
 
 - Left-aligned the menu bar download speed closer to the icon with slightly tighter sizing so it stays jitter-free without leaving a gap between the icon and digits.

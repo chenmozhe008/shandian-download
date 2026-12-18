@@ -14,12 +14,22 @@
   if (isBilibiliLiveHome) return;
   const isStockSite = /(^|\.)(vjshi|pixabay)\.com$/.test(hostName);
   const isPixabay = /(^|\.)pixabay\.com$/.test(hostName);
+  const isX = /(^|\.)(x|twitter)\.com$/.test(hostName);
   const isFacebook = typeof facebookVideoSelection === "function" && facebookVideoSelection(location.href).facebook;
   const facebookDetailHelp = zh ? "未确认这条视频，请打开详情或复制分享链接" : "Video unconfirmed. Open its details or copy its share link";
   const facebookDetailAction = zh ? "打开这条视频的详情" : "Open this video's detail page";
 
-  // 信息流里的小预览不出按钮（素材站卡片尺寸较小，允许 ≥ 180×100）
-  const MIN_WIDTH = isStockSite ? 180 : 400, MIN_HEIGHT = isStockSite ? 100 : 225;
+  // 信息流里的小预览不出按钮（素材站卡片尺寸较小，允许 ≥ 180×100；X 多视频并排卡片允许 ≥ 240×160）
+  const MIN_WIDTH = isStockSite ? 180 : isX ? 240 : 400, MIN_HEIGHT = isStockSite ? 100 : isX ? 160 : 225;
+  let buttonEnabled = true;
+  chrome.storage?.local?.get?.("showVideoButton").then?.((res) => {
+    if (res?.showVideoButton === false) { buttonEnabled = false; hide(true); }
+  }).catch?.(() => {});
+  chrome.storage?.onChanged?.addListener?.((changes, area) => {
+    if (area !== "local" || !changes.showVideoButton) return;
+    buttonEnabled = changes.showVideoButton.newValue !== false;
+    if (!buttonEnabled) hide(true);
+  });
   const host = document.createElement("div");
   host.style.cssText = "all: initial; position: fixed; z-index: 2147483647; top: 0; left: 0; display: none; transform: translateX(-100%);";
   const root = host.attachShadow({ mode: "closed" });
@@ -58,8 +68,33 @@
     return { src, title: rawTitle };
   }
 
+  function xPostURLFor(el) {
+    if (!isX) return null;
+    const statusPattern = /^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\/((?:[^/]+\/status|i\/web\/status)\/\d+)/i;
+    const normalize = (href) => {
+      if (!href) return null;
+      try {
+        const u = new URL(href, location.origin);
+        const m = u.href.match(statusPattern);
+        return m ? `https://x.com/${m[1]}` : null;
+      } catch (_) { return null; }
+    };
+    const article = el?.closest?.("article");
+    if (article) {
+      const timeLink = article.querySelector('a[href*="/status/"] time')?.closest?.("a");
+      const fromTime = normalize(timeLink?.getAttribute("href"));
+      if (fromTime) return fromTime;
+      for (const a of article.querySelectorAll('a[href*="/status/"]')) {
+        const url = normalize(a.getAttribute("href"));
+        if (url) return url;
+      }
+    }
+    return normalize(location.href);
+  }
+
   function largeVideoAt(x, y) {
-    for (const v of document.querySelectorAll("video")) {
+    const selector = isX ? 'video, [data-testid="videoComponent"], [data-testid="videoPlayer"]' : "video";
+    for (const v of document.querySelectorAll(selector)) {
       const r = v.getBoundingClientRect();
       if (isHeroBackgroundVideo(v, r)) continue;
       if (r.width >= MIN_WIDTH && r.height >= MIN_HEIGHT && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return v;
@@ -108,6 +143,7 @@
   }
 
   document.addEventListener("mousemove", (e) => {
+    if (!buttonEnabled) return;
     if (e.composedPath().includes(host)) { clearTimeout(hideTimer); return; }
     const now = Date.now();
     if (now - lastMove < 120) return;
@@ -153,7 +189,8 @@
       } else {
         const isDouyin = /(^|\.)douyin\.com$/.test(location.hostname);
         const douyinID = isDouyin ? video?.closest("[data-e2e-vid]")?.getAttribute("data-e2e-vid") || "" : null;
-        const response = await chrome.runtime.sendMessage({ type: "downloadPage", requireVideo: false, douyinID });
+        const xPostURL = xPostURLFor(video);
+        const response = await chrome.runtime.sendMessage({ type: "downloadPage", requireVideo: false, douyinID, xPostURL });
         ok = response?.ok === true;
         needsDetails = isDouyin && response?.noVideo === true;
       }

@@ -113,10 +113,16 @@ struct VideoOptions: Codable, Equatable {
 
     /// 勾选字幕时为视频建独立文件夹，视频与各语种字幕集中存放；未勾选时平铺存放。
     func outputTemplate(for url: String) -> String {
-        guard VideoSiteRunner.siteName(url) == "Facebook" else { return outputTemplate }
-        let stem = "%(title).68s [fb-%(id)s]"
-        return (subtitles || transcribeForBilingual == true) && (!audioOnly || explicitSingleSubtitleRequest == true)
-            ? stem + "/" + stem + ".%(ext)s" : stem + ".%(ext)s"
+        let groupedWithSubtitles = (subtitles || transcribeForBilingual == true) && (!audioOnly || explicitSingleSubtitleRequest == true)
+        if VideoSiteRunner.siteName(url) == "Facebook" {
+            let stem = "%(title).68s [fb-%(id)s]"
+            return groupedWithSubtitles ? stem + "/" + stem + ".%(ext)s" : stem + ".%(ext)s"
+        }
+        if VideoSmartNamer.isXPost(url) || VideoSiteRunner.siteName(url) == "Instagram" {
+            let stem = "%(title).80s%(playlist_index& - |)s%(playlist_index|)s"
+            return groupedWithSubtitles ? stem + "/" + stem + ".%(ext)s" : stem + ".%(ext)s"
+        }
+        return outputTemplate
     }
 
     var outputTemplate: String {

@@ -1030,11 +1030,18 @@ async function main() {
     document.getElementById("handoff-browser").onclick = () => chrome.tabs.create({ url: "chrome://downloads/" }).catch(() => {});
   }
   const box = document.getElementById("takeover");
-  const { takeover = true } = await chrome.storage.local.get("takeover");
+  const { takeover = true, showVideoButton = true } = await chrome.storage.local.get(["takeover", "showVideoButton"]);
   box.checked = takeover;
   box.onchange = async () => {
     await chrome.storage.local.set({ takeover: box.checked });
     chrome.runtime.sendMessage({ type: "refreshBadge" });
   };
+  const videoButtonBox = document.getElementById("video-button");
+  if (videoButtonBox) {
+    videoButtonBox.checked = showVideoButton;
+    videoButtonBox.onchange = async () => {
+      await chrome.storage.local.set({ showVideoButton: videoButtonBox.checked });
+    };
+  }
 }
 main();
