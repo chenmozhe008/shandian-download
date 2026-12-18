@@ -1,5 +1,10 @@
 # What's New
 
+## 1.0.20 · 2026-12-18（开发版）
+
+- Fixed duplicate-download prompts not reopening the main window when Shandian was closed to the menu bar.
+- Improved floating video download button placement so it stays visible even when the top of a video scrolls slightly above the viewport.
+
 ## 1.0.19 · 2026-12-18（开发版）
 
 - Fixed multi-video posts on X and Instagram only downloading the first clip due to identical filenames; clips are now numbered and grouped into a single folder.
