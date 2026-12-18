@@ -1,5 +1,12 @@
 # What's New
 
+## 1.1.0-dev.5 · 2026-12-18（开发版）
+
+- Fixed the main window failing to come to the front when starting a download from the browser while the Dock icon is hidden.
+- Stored subtitle translation API keys in a local encrypted private file (with automatic migration from legacy Keychain) so updates no longer repeatedly prompt for the macOS Keychain password.
+- Improved button sizing, borders, and visual hierarchy on YouTube download failure cards.
+- Fixed the hover download button on X horizontal carousel videos drifting outside the video card into the right sidebar.
+
 ## 1.1.0-dev.4 · 2026-12-18（开发版）
 
 - Added optional YouTube sign-in retry: when turned on in Settings, a bot verification failure retries once with your browser's YouTube sign-in. Off by default; sign-in info stays on this Mac.
