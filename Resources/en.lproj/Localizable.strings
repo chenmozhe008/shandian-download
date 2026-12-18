@@ -229,6 +229,10 @@
 "下载完成时播放提示音" = "Play a sound when downloads finish";
 "字幕翻译完成时播放提示音" = "Play a sound when subtitle translation finishes";
 "登录时自动打开闪电全能下载" = "Open Shandian at Login";
+"已启用" = "Enabled";
+"点击后从本机钥匙串读取已存密钥，首次授权时 macOS 可能请求允许。" = "Click to read the saved key from Keychain. macOS may ask for permission the first time.";
+"密钥已保存在本机钥匙串中，下次打开自动启用。" = "Saved in Keychain and enabled automatically next time.";
+"仅本次有效，退出后不会保留。" = "Active for this session only and cleared when you quit.";
 "在程序坞中显示图标" = "Show Icon in Dock";
 "关闭后仅在打开窗口时显示程序坞图标，关闭窗口后隐藏并保留顶部菜单栏图标" = "When turned off, the Dock icon appears only while a window is open and hides after all windows close, keeping the menu bar icon.";
 "给 AI 工具用（MCP）" = "For AI Tools (MCP)";
