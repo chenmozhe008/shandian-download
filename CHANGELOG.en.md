@@ -1,5 +1,13 @@
 # What's New
 
+## 1.1.0-dev.1 · 2026-12-18（开发版）
+
+- Clicking the hover download button on a single video in an X multi-video post now downloads only that clip, while the toolbar extension popup still downloads all clips in the post.
+- Opening the extension popup on the X home feed no longer auto-lists raw M3U8 streams and instead shows a concise hint.
+- Increased HLS/DASH fragment concurrency for non-YouTube sites (such as X, Bilibili, and Instagram) for faster startup without changing video quality.
+- Clarified the initial resolving status when starting a video download so the first few seconds clearly show progress.
+- Added support for comparing pre-release development versions against release versions in the update checker.
+
 ## 1.0.24 · 2026-12-18（开发版）
 
 - Stopped reading Keychain automatically when opening Subtitle Settings so no unexpected system password prompt appears, and split the Keychain explanation into two clear lines.

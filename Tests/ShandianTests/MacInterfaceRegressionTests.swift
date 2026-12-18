@@ -74,6 +74,10 @@ struct MacInterfaceRegressionTests {
         #expect(checker.phase == .idle)
         #expect(!UpdateChecker.isNewer("0.23..1", than: "0.23.0"))
         #expect(!UpdateChecker.isNewer("win-v0.24.0", than: "0.23.0"))
+        #expect(UpdateChecker.isNewer("1.1.0-dev.1", than: "1.0.12"))
+        #expect(UpdateChecker.isNewer("1.1.0-dev.2", than: "1.1.0-dev.1"))
+        #expect(UpdateChecker.isNewer("1.1.0", than: "1.1.0-dev.2"))
+        #expect(!UpdateChecker.isNewer("1.1.0-dev.2", than: "1.1.0"))
     }
 
     @MainActor @Test func notesOnlyAfterUpgradeAndOnlyOncePerVersion() throws {

@@ -911,8 +911,11 @@ async function main() {
       finally { clearCapture.disabled = false; setCaptureLabel(); }
     };
     try { await snapshotCapture(); } catch (_) { setCaptureLabel(); }
+    const isXFeed = (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com")) && !onVideoSite;
     if (hasRetained && capturing && !resultsTruncated) {
       hint.textContent = T("正在检测当前页，最新资源排在最前。");
+    } else if (!hasRetained && isXFeed) {
+      hint.textContent = T("悬停在任意视频上即可直接下载，或点进帖子详情页下载全部视频。");
     } else if (!hasRetained && !onVideoSite && results.replaceChildren && document.createElement) {
       try {
         const scanned = await chrome.runtime.sendMessage({ type: "scanMedia", tabId: tab.id });

@@ -1949,7 +1949,7 @@ struct TaskRow: View {
         case .running where item.archiveProgress?.packing == true: L("正在生成压缩包")
         case .running where item.isBaidu && item.downloaded == 0: L("正在准备下载")
         case .running where item.isBaidu && item.avgSpeed == 0: L("正在等待数据")
-        case .running where item.videoStage == .preparing: L("正在解析")
+        case .running where item.videoStage == .preparing: L("正在解析视频…")
         case .running where item.videoStage == .merging: L("正在合并")
         case .running where item.videoStage == .converting:
             item.progress > 0.05 ? String(localized: "导出中 \(Int(item.progress * 100))%") : L("正在导出")
@@ -1985,7 +1985,7 @@ struct TaskRow: View {
                 ? remainingText(Double(max(0, item.total - item.downloaded)) / Double(item.avgSpeed))
                 : (item.total > 0 ? "\(Int(item.progress * 100))%" : item.downloaded > 0 ? L("正在下载") : "")
         case .running where item.archiveProgress != nil && item.total == 0 && item.avgSpeed > 0: ""
-        case .running where item.videoStage == .preparing: ""   // 标题已写「正在读取视频信息」
+        case .running where item.videoStage == .preparing: L("获取下载地址中")
         case .running where item.videoStage == .merging: L("合并视频和音频")
         case .running where item.videoStage == .converting: item.subtitleNotice ?? L("转换为 M4A")
         case .running where item.videoStage == .transcribing: item.subtitleNotice ?? ""

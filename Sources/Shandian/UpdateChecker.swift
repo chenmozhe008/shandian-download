@@ -615,16 +615,35 @@ final class UpdateChecker: ObservableObject {
 
     /// Numeric, part by part: 1.10.0 is newer than 1.9.2. A development build ("开发版") never asks.
     nonisolated static func isNewer(_ candidate: String, than current: String) -> Bool {
-        let parse = { (value: String) in value.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) } }
-        let new = parse(candidate), old = parse(current)
-        guard new.count >= 2, old.count >= 2, !new.contains(nil), !old.contains(nil),
-              (new + old).allSatisfy({ ($0 ?? -1) >= 0 }) else { return false }
-        for index in 0..<max(new.count, old.count) {
-            let a = index < new.count ? new[index]! : 0
-            let b = index < old.count ? old[index]! : 0
+        struct ParsedVersion {
+            let core: [Int]
+            let devBuild: Int?   // nil 表示正式版，遵循 SemVer：1.1.0-dev.2 < 1.1.0
+        }
+        func parse(_ value: String) -> ParsedVersion? {
+            let parts = value.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+            let coreRaw = parts[0].split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+            guard coreRaw.count >= 2, !coreRaw.contains(nil),
+                  coreRaw.allSatisfy({ ($0 ?? -1) >= 0 }) else { return nil }
+            let core = coreRaw.compactMap { $0 }
+            if parts.count == 1 {
+                return ParsedVersion(core: core, devBuild: nil)
+            }
+            let pre = String(parts[1])
+            guard pre.hasPrefix("dev."), let build = Int(pre.dropFirst(4)), build >= 0 else { return nil }
+            return ParsedVersion(core: core, devBuild: build)
+        }
+        guard let new = parse(candidate), let old = parse(current) else { return false }
+        for index in 0..<max(new.core.count, old.core.count) {
+            let a = index < new.core.count ? new.core[index] : 0
+            let b = index < old.core.count ? old.core[index] : 0
             if a != b { return a > b }
         }
-        return false
+        switch (new.devBuild, old.devBuild) {
+        case (nil, .some): return true
+        case (.some, nil): return false
+        case (.some(let a), .some(let b)): return a > b
+        case (nil, nil): return false
+        }
     }
 }
 
