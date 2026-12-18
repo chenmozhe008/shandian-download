@@ -204,7 +204,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         UNUserNotificationCenter.current().delegate = self
         DownloadStore.registerNotificationActions()
         installWindowObservers()
-        DispatchQueue.main.async { DockIconVisibility.sync() }
+        DispatchQueue.main.async {
+            DockIconVisibility.sync()
+            MenuBarSpeed.applyStatusBarToolTip(L("闪电全能下载"))
+        }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53, event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock).isEmpty,
                MainActor.assumeIsolated({ Self.exitMainFullScreen(event.window ?? NSApp.keyWindow, isRepeat: event.isARepeat) }) {
@@ -392,6 +395,17 @@ enum MenuBarSpeed {
         image.isTemplate = true
         return image
     }
+    static func applyStatusBarToolTip(_ text: String) {
+        guard let app = NSApp else { return }
+        for window in app.windows where window.level == .statusBar {
+            if let contentView = window.contentView {
+                contentView.toolTip = text
+                for subview in contentView.subviews {
+                    subview.toolTip = text
+                }
+            }
+        }
+    }
 }
 
 struct MenuBarLabel: View {
@@ -400,8 +414,10 @@ struct MenuBarLabel: View {
     var body: some View {
         let speedText = MenuBarSpeed.labelText(for: store.items, totalSpeed: store.totalSpeed)
         Image(nsImage: MenuBarSpeed.statusImage(speedText: speedText))
+            .help(L("闪电全能下载"))
             .accessibilityLabel(speedText.map { "\(L("闪电全能下载")) \($0)" } ?? L("闪电全能下载"))
             .onAppear {
+                MenuBarSpeed.applyStatusBarToolTip(L("闪电全能下载"))
                 store.openMainWindow = {
                     DockIconVisibility.prepareForWindowPresentation()
                     openWindow(id: "main")
@@ -444,7 +460,7 @@ struct MenuBarContent: View {
             }
         }
         Divider()
-        Button("打开主窗口") {
+        Button("打开闪电全能下载") {
             DockIconVisibility.prepareForWindowPresentation()
             openWindow(id: "main")
             NSApp.activate(ignoringOtherApps: true)
@@ -459,13 +475,16 @@ struct MenuBarContent: View {
                 store.showNewSheet = true
             }
         }
-        Button(store.allPaused ? L("全部继续") : L("全部暂停")) { store.toggleAll() }.disabled(active.isEmpty)
+        if !active.isEmpty {
+            Button(store.allPaused ? L("全部继续") : L("全部暂停")) { store.toggleAll() }
+        }
         Divider()
         ClipboardToggle()
         BrowserMenuButton()
         Button("设置…") {
             SettingsNavigation.shared.open(.general)
         }
+        .keyboardShortcut(",")
         Divider()
         Button("退出") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
