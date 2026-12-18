@@ -260,11 +260,25 @@ struct MacInterfaceRegressionTests {
         #expect(MenuBarSpeed.format(1_250_000_000) == "1.25 GB/s")
 
         let idleWidth = MenuBarSpeed.statusImage(speedText: nil).size.width
-        let samples = ["0 KB/s", "8 KB/s", "850 KB/s", "1.2 MB/s", "12.4 MB/s", "125 MB/s", "1.25 GB/s"]
-        let widths = Set(samples.map { MenuBarSpeed.statusImage(speedText: $0).size.width })
-        #expect(widths.count == 1)
-        #expect((widths.first ?? 0) > idleWidth)
+        let sameRangeSpeed = ["11.1 MB/s", "12.4 MB/s", "88.9 MB/s"]
+        let speedWidths = Set(sameRangeSpeed.map { MenuBarSpeed.statusImage(speedText: $0).size.width })
+        #expect(speedWidths.count == 1)
+        let sameRangeProgress = ["转写 12%", "转写 45%", "转写 99%"]
+        let progressWidths = Set(sameRangeProgress.map { MenuBarSpeed.statusImage(speedText: $0).size.width })
+        #expect(progressWidths.count == 1)
+        let shortWidth = MenuBarSpeed.statusImage(speedText: "0 KB/s").size.width
+        let wideWidth = MenuBarSpeed.statusImage(speedText: "12.4 MB/s").size.width
+        #expect(shortWidth > idleWidth && shortWidth < wideWidth)
         #expect(MenuBarSpeed.statusImage(speedText: "12.4 MB/s").isTemplate)
+    }
+
+    @Test func whisperHallucinationOnlyTranscriptIsDetectedAsNoSpeech() {
+        let makeCue: (String) -> SubtitlePolisher.Cue = { SubtitlePolisher.Cue(startMs: 0, endMs: 2000, text: $0) }
+        #expect(SubtitleTranscriber.isHallucinationOnly([makeCue("The End")]))
+        #expect(SubtitleTranscriber.isHallucinationOnly([makeCue("[Music]"), makeCue("Thank you for watching.")]))
+        #expect(SubtitleTranscriber.isHallucinationOnly([makeCue("♪ ♪")]))
+        #expect(!SubtitleTranscriber.isHallucinationOnly([makeCue("Welcome back to our demo today.")]))
+        #expect(!SubtitleTranscriber.isHallucinationOnly([makeCue("The End"), makeCue("Actually let me explain this part.")]))
     }
 
     @MainActor @Test func menuBarSpeedStaysVisibleDuringZeroSpeedDipsAndHidesWhenIdle() {

@@ -223,6 +223,7 @@ enum SubtitleTranscriber {
         let dtwCues = metadata.flatMap(cuesFromWhisperJSON)
         let cues = (dtwCues?.isEmpty == false) ? dtwCues! : SubtitlePolisher.parse(text)
         guard !cues.isEmpty else { return allowChinese ? .noSpeech : nil }
+        if isHallucinationOnly(cues) { return .noSpeech }
         if allowChinese && SubtitlePolisher.prepareTranslationCues(cues, resolveRollingOverlap: false).isEmpty { return .noSpeech }
         let language = metadata.flatMap(sourceLanguage)
         if !allowChinese && (language == "zh" || (language == nil && SubtitlePolisher.isChineseContent(cues))) {
@@ -236,6 +237,43 @@ enum SubtitleTranscriber {
         guard !isCancelled() else { throw CancellationError() }
         try finalSRT.write(to: target, options: .withoutOverwriting)
         return .generated(target)
+    }
+
+    /// 过滤 Whisper 在纯音乐、静音或片尾画面下常见的幻觉词句（如 "The End"、"Thank you for watching"、"[Music]"）。
+    /// 只有整段转写全由这类无对白幻觉构成时才判定为无对白，避免误伤正常对话。
+    static func isHallucinationOnly(_ cues: [SubtitlePolisher.Cue]) -> Bool {
+        guard !cues.isEmpty, cues.count <= 3 else { return false }
+        let phantomPhrases: Set<String> = [
+            "the end", "end", "thank you", "thank you very much", "thank you so much",
+            "thank you for watching", "thanks for watching", "thanks for listening",
+            "please subscribe", "subscribe", "like and subscribe",
+            "bye", "bye bye", "goodbye", "you",
+            "music", "applause", "laughter", "silence", "blank audio", "blank_audio", "no speech",
+            "完", "剧终", "谢谢观看", "感谢观看", "谢谢大家", "请订阅",
+            "ご視聴ありがとうございました", "チャンネル登録お願いします",
+        ]
+        let phantomPrefixes = ["subtitles by", "captioned by", "transcribed by", "amara.org", "字幕由", "mbc 뉴스"]
+        for cue in cues {
+            let trimmed = cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            // 纯方括号/圆括号非语音标记（如 [Music]、(Applause)、[BLANK_AUDIO]）或纯音符
+            if (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) ||
+               (trimmed.hasPrefix("(") && trimmed.hasSuffix(")")) ||
+               (trimmed.hasPrefix("（") && trimmed.hasSuffix("）")) ||
+               trimmed.unicodeScalars.allSatisfy({ CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.punctuationCharacters.contains($0) || $0 == "♪" || $0 == "♫" }) {
+                continue
+            }
+            let normalized = trimmed
+                .lowercased()
+                .replacingOccurrences(of: #"[♪♫\[\]\(\)（）【】.,!?;:'"~…\-—。，！？；：、]+"#, with: " ", options: .regularExpression)
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if normalized.isEmpty { continue }
+            if phantomPhrases.contains(normalized) { continue }
+            if phantomPrefixes.contains(where: { normalized.hasPrefix($0) }) { continue }
+            return false
+        }
+        return true
     }
 
     /// Only classify audio that is effectively digital silence. Unknown headers,

@@ -1,5 +1,10 @@
 # What's New
 
+## 1.1.0-dev.7 · 2026-12-18（开发版）
+
+- Tightened menu bar speed and subtitle progress width to fit the displayed text cleanly without trailing gaps, while keeping monospaced digits stable.
+- Filtered common Whisper non-speech hallucinations on silent or music-only videos so they report no speech detected and skip unnecessary translation.
+
 ## 1.1.0-dev.6 · 2026-12-18（开发版）
 
 - Added compact transcription and translation progress to the menu bar with tighter fixed-width spacing, listed active subtitle tasks in the menu bar dropdown, and added a system notification when translation finishes.
