@@ -328,6 +328,10 @@
 "检查更新…" = "Check for Updates…";
 "新建下载…" = "New Download…";
 "粘贴并下载" = "Paste and Download";
+"打开主窗口" = "Open Main Window";
+"监听剪贴板" = "Watch Clipboard";
+"设置…" = "Settings…";
+"还有 %lld 个进行中的任务…" = "and %lld more active…";
 "打开闪电全能下载" = "Open Shandian";
 "暂时连不上 GitHub，下面显示本机记录。" = "Can’t reach GitHub right now. Showing local records.";
 "GitHub 暂无正式发布记录，下面显示本机记录。" = "No releases on GitHub yet. Showing local records.";

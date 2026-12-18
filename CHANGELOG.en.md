@@ -1,5 +1,10 @@
 # What's New
 
+## 1.0.15 · 2026-12-18（开发版）
+
+- Fixed the Browser Extension window opened from the menu bar not scrolling vertically on smaller screens.
+- Refined the menu bar menu with Paste and Download and Settings entries, cleaner labels, and truncated task titles for a tidier layout.
+
 ## 1.0.14 · 2026-12-18（开发版）
 
 - Menu bar download speed now uses a fixed right-aligned width and stays steady during brief speed drops, preventing nearby menu bar icons from jittering.
