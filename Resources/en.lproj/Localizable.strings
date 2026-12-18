@@ -1428,3 +1428,8 @@
 "多为当前网络出口被 YouTube 临时拦截。可切换代理节点，或开启登录态重试。" = "Usually YouTube is temporarily blocking your current network exit. Try another proxy node, or turn on sign-in retry.";
 "开启登录态重试" = "Turn On Sign-in Retry";
 "在设置里开启「遇到人机验证时，借用浏览器登录态重试」" = "Turn on \"Retry with browser sign-in when YouTube asks to verify\" in Settings";
+"转写" = "ASR";
+"翻译" = "Sub";
+"没有进行中的任务" = "No active tasks";
+"字幕翻译完成" = "Subtitle Translation Done";
+"本次下载包含多个视频，暂不自动生成字幕，可在文件夹内对单个视频单独翻译。" = "This download contains multiple videos. Automatic subtitles are skipped; translate individual videos from the folder.";

@@ -104,10 +104,11 @@
       let slots = [...article.querySelectorAll('[data-testid="videoComponent"]')];
       if (slots.length === 0) slots = [...article.querySelectorAll('[data-testid="videoPlayer"]')];
       slots = slots.filter((slot) => !slots.some((other) => other !== slot && other.contains(slot)));
-      if (slots.length > 1) {
+      if (slots.length > 0) {
         const idx = slots.findIndex((slot) => slot === el || slot.contains(el) || el.contains(slot));
         if (idx >= 0) return `${base}/video/${idx + 1}`;
       }
+      return `${base}/video/1`;
     }
     const pageVideo = location.href.match(/^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\/(?:[^/]+\/status|i\/web\/status)\/\d+\/video\/(\d+)/i);
     if (pageVideo) return `${base}/video/${pageVideo[1]}`;

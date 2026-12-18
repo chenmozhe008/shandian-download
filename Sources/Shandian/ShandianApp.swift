@@ -337,13 +337,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 enum MenuBarSpeed {
     private static let iconHeight: CGFloat = 18
     private static let canvasHeight: CGFloat = 18
-    private static let spacing: CGFloat = 4
-    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+    private static let spacing: CGFloat = 3
+    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
 
-    private static let textSlotWidth: CGFloat = {
+    private static let speedSlotWidth: CGFloat = {
         let samples = ["999 KB/s", "99.9 MB/s", "999 MB/s", "9.99 GB/s"]
         let attrs: [NSAttributedString.Key: Any] = [.font: font]
-        let widest = samples.map { ($0 as NSString).size(withAttributes: attrs).width }.max() ?? 58
+        let widest = samples.map { ($0 as NSString).size(withAttributes: attrs).width }.max() ?? 52
+        return ceil(widest) + 1
+    }()
+
+    private static let processingSlotWidth: CGFloat = {
+        let samples = ["\(L("转写")) 99%", "\(L("翻译")) 99%"]
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        let widest = samples.map { ($0 as NSString).size(withAttributes: attrs).width }.max() ?? 46
         return ceil(widest) + 1
     }()
 
@@ -380,15 +387,23 @@ enum MenuBarSpeed {
                 return false
             }
         }
-        guard hasLiveDownload || totalSpeed > 0 else { return nil }
-        return format(max(0, totalSpeed))
+        if hasLiveDownload || totalSpeed > 0 {
+            return format(max(0, totalSpeed))
+        }
+        if let proc = items.compactMap(\.localProcessing).first {
+            let pct = max(1, min(99, Int((proc.progress * 100).rounded(.down))))
+            let prefix = proc.isTranscribing ? L("转写") : L("翻译")
+            return "\(prefix) \(pct)%"
+        }
+        return nil
     }
 
     static func statusImage(speedText: String?) -> NSImage {
         let icon = BrandGlyph.image(height: iconHeight)
         guard let speedText else { return icon }
         let iconWidth = ceil(icon.size.width)
-        let totalWidth = iconWidth + spacing + textSlotWidth
+        let slotWidth = speedText.hasSuffix("/s") ? speedSlotWidth : processingSlotWidth
+        let totalWidth = iconWidth + spacing + slotWidth
         let image = NSImage(size: NSSize(width: totalWidth, height: canvasHeight), flipped: false) { _ in
             icon.draw(in: NSRect(x: 0, y: (canvasHeight - icon.size.height) / 2,
                                  width: icon.size.width, height: icon.size.height))
@@ -404,7 +419,7 @@ enum MenuBarSpeed {
             let textRect = NSRect(
                 x: iconWidth + spacing,
                 y: floor((canvasHeight - textSize.height) / 2),
-                width: textSlotWidth,
+                width: slotWidth,
                 height: ceil(textSize.height)
             )
             (speedText as NSString).draw(in: textRect, withAttributes: attrs)
@@ -452,7 +467,7 @@ struct MenuBarLabel: View {
 enum MenuBarMenu {
     static let maxTitleLength = 22
 
-    static func taskRow(title: String, progress: Double) -> String {
+    static func taskRow(title: String, progress: Double, tag: String? = nil) -> String {
         let collapsed = title
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -463,6 +478,9 @@ enum MenuBarMenu {
             displayTitle = collapsed
         }
         let percent = max(0, min(100, Int((progress * 100).rounded(.down))))
+        if let tag, !tag.isEmpty {
+            return "\(displayTitle)  \(tag) \(percent)%"
+        }
         return "\(displayTitle)  \(percent)%"
     }
 }
@@ -472,14 +490,22 @@ struct MenuBarContent: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         let active = store.items.filter(\.isActive)
-        if active.isEmpty {
-            Text("没有进行中的下载")
+        let processing = store.items.filter { !$0.isActive && $0.localProcessing != nil }
+        let ongoing = active + processing
+        if ongoing.isEmpty {
+            Text("没有进行中的任务")
         } else {
-            ForEach(active.prefix(6)) { i in
-                Text(MenuBarMenu.taskRow(title: i.title, progress: i.progress))
+            ForEach(ongoing.prefix(6)) { i in
+                if let proc = i.localProcessing, !i.isActive {
+                    Button(MenuBarMenu.taskRow(title: i.title, progress: proc.progress, tag: proc.isTranscribing ? L("转写") : L("翻译"))) {
+                        store.focus(i.id)
+                    }
+                } else {
+                    Text(MenuBarMenu.taskRow(title: i.title, progress: i.progress))
+                }
             }
-            if active.count > 6 {
-                Text(String(format: L("还有 %lld 个进行中的任务…"), Int64(active.count - 6)))
+            if ongoing.count > 6 {
+                Text(String(format: L("还有 %lld 个进行中的任务…"), Int64(ongoing.count - 6)))
             }
         }
         Divider()
