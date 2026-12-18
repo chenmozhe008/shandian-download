@@ -1,5 +1,13 @@
 # What's New
 
+## 1.0.17 · 2026-12-18（开发版）
+
+- Hovering over the menu bar icon now displays a "Shandian" tooltip.
+
+## 1.0.16 · 2026-12-18（开发版）
+
+- Kept "Open Shandian" in the menu bar menu for clear identification, hid Pause/Resume All when no downloads are active, and added the Command-Comma shortcut hint to Settings.
+
 ## 1.0.15 · 2026-12-18（开发版）
 
 - Fixed the Browser Extension window opened from the menu bar not scrolling vertically on smaller screens.
