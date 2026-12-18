@@ -319,14 +319,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 enum MenuBarSpeed {
     private static let iconHeight: CGFloat = 18
     private static let canvasHeight: CGFloat = 18
-    private static let spacing: CGFloat = 5
-    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+    private static let spacing: CGFloat = 4
+    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
 
     private static let textSlotWidth: CGFloat = {
         let samples = ["999 KB/s", "99.9 MB/s", "999 MB/s", "9.99 GB/s"]
         let attrs: [NSAttributedString.Key: Any] = [.font: font]
-        let widest = samples.map { ($0 as NSString).size(withAttributes: attrs).width }.max() ?? 62
-        return ceil(widest) + 2
+        let widest = samples.map { ($0 as NSString).size(withAttributes: attrs).width }.max() ?? 58
+        return ceil(widest) + 1
     }()
 
     static func format(_ bytesPerSecond: Int64) -> String {
@@ -375,7 +375,7 @@ enum MenuBarSpeed {
             icon.draw(in: NSRect(x: 0, y: (canvasHeight - icon.size.height) / 2,
                                  width: icon.size.width, height: icon.size.height))
             let style = NSMutableParagraphStyle()
-            style.alignment = .right
+            style.alignment = .left
             style.lineBreakMode = .byClipping
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
