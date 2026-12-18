@@ -121,10 +121,11 @@
   function place() {
     if (!video?.isConnected) return hide(true);
     const r = video.getBoundingClientRect();
-    const top = r.top + 12;
+    const minTop = isX ? 64 : 12;
+    const top = Math.max(r.top + 12, minTop);
     const useLeft = isPixabay && r.width < 560;
     const anchorX = useLeft ? r.left + 12 : r.right - 12;
-    if (r.width < MIN_WIDTH || r.height < MIN_HEIGHT || r.top < 0 || top > innerHeight - 48 || r.bottom < 60 || anchorX < 0 || anchorX > innerWidth) {
+    if (r.width < MIN_WIDTH || r.height < MIN_HEIGHT || r.bottom < top + 40 || top > innerHeight - 48 || anchorX < 0 || anchorX > innerWidth) {
       return hide(true);
     }
     if (isCoveredByHeader(useLeft ? anchorX + 24 : Math.max(0, anchorX - 24), top + 12)) return hide(true);
