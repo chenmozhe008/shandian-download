@@ -1,5 +1,9 @@
 # What's New
 
+## 1.0.18 · 2026-12-18（开发版）
+
+- Left-aligned the menu bar download speed closer to the icon with slightly tighter sizing so it stays jitter-free without leaving a gap between the icon and digits.
+
 ## 1.0.17 · 2026-12-18（开发版）
 
 - Hovering over the menu bar icon now displays a "Shandian" tooltip.
