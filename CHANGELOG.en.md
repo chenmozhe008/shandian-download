@@ -1,5 +1,10 @@
 # What's New
 
+## 1.1.0-dev.3 · 2026-12-18（开发版）
+
+- Fixed Douban trailer pages missing the hover download button, showing no cover preview while downloading, and producing random filenames via the extension.
+- Fixed clicking the hover download button on YouTube homepage preview videos sending the homepage URL instead of the specific video link.
+
 ## 1.1.0-dev.2 · 2026-12-18（开发版）
 
 - Restored video fragment concurrency to 4 to prevent CDN throttling stalls near the end of downloads on sites like Bilibili.

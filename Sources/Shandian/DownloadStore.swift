@@ -4360,6 +4360,7 @@ final class DownloadStore: ObservableObject {
     static func displayName(_ link: String) -> String {
         if LinkKind.douyinBrowserURL(link) != nil { return L("抖音视频") }
         if YouTubeVideoLink(link) != nil { return L("YouTube 视频") }
+        if VideoSiteRunner.siteName(link) == "豆瓣" { return L("豆瓣预告片") }
         // 磁力 dn 里的空格常写成 +（表单编码），URLComponents 不会转
         if let comps = URLComponents(string: link), let dn = comps.queryItems?.first(where: { $0.name == "dn" })?.value, !dn.isEmpty {
             return dn.replacingOccurrences(of: "+", with: " ")
