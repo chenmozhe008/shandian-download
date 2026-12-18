@@ -26,4 +26,16 @@ final class DoubanTrailerTests: XCTestCase {
         )
         XCTAssertEqual(DownloadStore.displayName("https://movie.douban.com/trailer/326959/#content"), L("豆瓣预告片"))
     }
+
+    @MainActor
+    func testTrailerDuplicateKeyIgnoresFragmentQueryAndSlash() {
+        let key = DownloadStore.linkKey("https://movie.douban.com/trailer/326959/#content")
+        XCTAssertEqual(key, "douban-trailer:326959")
+        for url in ["https://movie.douban.com/trailer/326959", "https://movie.douban.com/trailer/326959/?from=subject",
+                    "http://MOVIE.douban.com/trailer/326959/"] {
+            XCTAssertEqual(DownloadStore.linkKey(url), key)
+        }
+        XCTAssertNotEqual(DownloadStore.linkKey("https://movie.douban.com/trailer/326960/"), key)
+        XCTAssertNotEqual(DownloadStore.linkKey("https://movie.douban.com.example.org/trailer/326959/"), key)
+    }
 }

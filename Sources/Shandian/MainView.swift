@@ -1696,10 +1696,16 @@ struct YouTubeFailureHelp: View {
                 .font(.system(size: 12.5))
                 .foregroundStyle(Color(red: 0.72, green: 0.34, blue: 0.22))
             if restriction == .bot || restriction == .verification {
-                Text("网页能播放不代表闪电能下载，登录也不保证恢复。")
+                Text(Prefs.youtubeLoginAssist
+                     ? L("已借用浏览器登录态重试仍被拒绝。可切换代理节点后再试。")
+                     : L("多为当前网络出口被 YouTube 临时拦截。可切换代理节点，或开启登录态重试。"))
                     .font(.system(size: 12)).foregroundStyle(Theme.sub)
             }
             HStack(spacing: 12) {
+                if (restriction == .bot || restriction == .verification) && !Prefs.youtubeLoginAssist {
+                    Button("开启登录态重试") { SettingsNavigation.shared.open(.download) }
+                        .help("在设置里开启「遇到人机验证时，借用浏览器登录态重试」")
+                }
                 Button("在 YouTube 打开") { NSWorkspace.shared.open(video.officialURL) }
                     .help("用默认浏览器查看原视频，不会读取登录信息或自动重试。")
                 Button("导出脱敏诊断…", action: export)

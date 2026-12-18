@@ -14,10 +14,28 @@ enum SiteCookies {
     }
 
     static func file(for site: String) -> URL { EngineConfig.supportDir.appendingPathComponent("cookies-\(site).txt") }
+    static var youtubeFile: URL { file(for: "youtube") }
+    static var hasYouTubeCookies: Bool { FileManager.default.fileExists(atPath: youtubeFile.path) }
+    static func clearYouTube() { try? FileManager.default.removeItem(at: youtubeFile) }
+
+    /// 仅在用户显式开启 YouTube 登录态辅助且已同步本机登录态时，作为人机验证失败后的兜底参数返回。
+    static func youtubeFallbackArguments() -> [String] {
+        guard Prefs.youtubeLoginAssist, hasYouTubeCookies else { return [] }
+        return ["--cookies", youtubeFile.path]
+    }
 
     /// 扩展传来的 Cookie：[{domain, path, secure, expires, name, value}]
     static func save(_ cookies: [[String: Any]], for link: String) {
-        guard let site = site(of: link), !cookies.isEmpty else { return }
+        let targetSite: String
+        if VideoSiteRunner.isYouTube(link) {
+            guard Prefs.youtubeLoginAssist else { return }
+            targetSite = "youtube"
+        } else if let s = site(of: link) {
+            targetSite = s
+        } else {
+            return
+        }
+        guard !cookies.isEmpty else { return }
         var lines = ["# Netscape HTTP Cookie File", "# 闪电全能下载：浏览器扩展带来的登录信息，供 yt-dlp 使用"]
         for c in cookies {
             guard let name = c["name"] as? String, let value = c["value"] as? String, var domain = c["domain"] as? String else { continue }
@@ -26,7 +44,7 @@ enum SiteCookies {
             lines.append([domain, "TRUE", c["path"] as? String ?? "/", (c["secure"] as? Bool ?? false) ? "TRUE" : "FALSE", "\(expiry)", name, value]
                 .joined(separator: "\t"))
         }
-        let f = file(for: site)
+        let f = file(for: targetSite)
         if let data = (lines.joined(separator: "\n") + "\n").data(using: .utf8) { try? PrivateFile.write(data, to: f) }
     }
 

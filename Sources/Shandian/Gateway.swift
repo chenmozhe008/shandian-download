@@ -253,7 +253,7 @@ final class Gateway: @unchecked Sendable {
         if r.path.hasPrefix("/extension/ping") {
             // ready：内核已就绪。扩展拉起 App 后等到它为 true 再交任务，否则任务要排队等内核启动
             let ready = await MainActor.run { handoffReady() }
-            return (200, json(["ok": true, "version": BrowserExtension.bundledVersion, "ready": ready, "browserHandoffVersion": 1, "browserHandoffEpoch": browserHandoffEpoch]))
+            return (200, json(["ok": true, "version": BrowserExtension.bundledVersion, "ready": ready, "browserHandoffVersion": 1, "browserHandoffEpoch": browserHandoffEpoch, "youtubeLoginAssist": Prefs.youtubeLoginAssist]))
         }
         guard r.method == "POST", let obj = try? JSONSerialization.jsonObject(with: r.body) as? [String: Any] else { return (400, json(["ok": false])) }
         if let origin = r.headers["origin"], Self.storeOrigins.contains(origin), !Self.validStorePayload(obj) { return (400, json(["ok": false])) }

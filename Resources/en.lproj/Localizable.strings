@@ -1419,3 +1419,12 @@
 "无法导出英文原字幕，请检查保存位置。" = "Couldn’t export the English subtitles. Check the save location.";
 "未能恢复原字幕，请检查备份或同名文件。" = "Couldn’t restore the original subtitles. Check the backup or a file with the same name.";
 "同一文件夹中有同名视频，请先给其中一个改名，再处理字幕。" = "Two videos in this folder have the same name. Rename one before processing subtitles.";
+"遇到人机验证时，借用浏览器登录态重试" = "Retry with browser sign-in when YouTube asks to verify";
+"平时仍先不带登录信息下载；只有 YouTube 要求人机验证时，才用浏览器里的 YouTube 登录态自动再试一次。" = "Downloads start without sign-in info. Only when YouTube asks for bot verification, Shandian retries once with your browser's YouTube sign-in.";
+"登录信息只保存在本机，不会上传。关闭后立即删除。建议避免短时间大量下载，也可以用备用 Google 账号登录浏览器。" = "Sign-in info stays on this Mac and is never uploaded. It is deleted as soon as you turn this off. Avoid bulk downloads in a short time, or use a spare Google account in the browser.";
+"已同步浏览器登录态。" = "Browser sign-in synced.";
+"尚未同步：在浏览器里打开任意 YouTube 视频并用扩展下载一次，就会自动同步。" = "Not synced yet: open any YouTube video in the browser and download it once with the extension.";
+"已借用浏览器登录态重试仍被拒绝。可切换代理节点后再试。" = "Still rejected after retrying with browser sign-in. Try another proxy node.";
+"多为当前网络出口被 YouTube 临时拦截。可切换代理节点，或开启登录态重试。" = "Usually YouTube is temporarily blocking your current network exit. Try another proxy node, or turn on sign-in retry.";
+"开启登录态重试" = "Turn On Sign-in Retry";
+"在设置里开启「遇到人机验证时，借用浏览器登录态重试」" = "Turn on \"Retry with browser sign-in when YouTube asks to verify\" in Settings";

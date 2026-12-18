@@ -56,7 +56,8 @@ async function refreshBadge() {
 }
 
 // 网盘、登录后才能下的文件要带上浏览器的 Cookie、来源页和 UA，内核才能以同样身份下载
-// YouTube 下载器只使用公开信息。手动下载、浏览器接管和打包入口都不读取登录态。
+// YouTube 默认只使用公开信息，请求头永不带 Cookie。只有用户在 App 设置里开启「遇到人机验证时借用浏览器登录态重试」后，
+// 才把 YouTube 登录态单独交给 App 存在本机，仅在人机验证失败后重试使用。
 function isYouTubeTransfer(url, referrer) {
   return [url, referrer].some(value => {
     if (!value) return false;
@@ -81,8 +82,19 @@ async function headersFor(url, referrer) {
 // 抖音、小红书要登录才能拿到视频：把浏览器里这两家的登录信息一起交给 App（只在用户右键这两家的页面时）
 const LOGIN_SITES = ["douyin.com", "xiaohongshu.com", "xinpianchang.com"];
 
+async function youtubeLoginAssistEnabled() {
+  try {
+    const r = await fetch("http://127.0.0.1:6800/extension/ping", { method: "POST", signal: AbortSignal.timeout(1500) });
+    return (await r.json()).youtubeLoginAssist === true;
+  } catch (_) { return false; }
+}
+
 async function loginCookies(url, referrer) {
-  if (isYouTubeTransfer(url, referrer)) return undefined;
+  if (isYouTubeTransfer(url, referrer)) {
+    if (!(await youtubeLoginAssistEnabled())) return undefined;
+    const cookies = await chrome.cookies.getAll({ domain: "youtube.com" });
+    return cookies.map((c) => ({ domain: c.domain, path: c.path, secure: c.secure, expires: c.expirationDate, name: c.name, value: c.value }));
+  }
   const host = new URL(referrer || url).hostname;
   const site = LOGIN_SITES.find((d) => host === d || host.endsWith("." + d));
   if (!site) return undefined;

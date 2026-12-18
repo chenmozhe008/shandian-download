@@ -1,5 +1,10 @@
 # What's New
 
+## 1.1.0-dev.4 · 2026-12-18（开发版）
+
+- Added optional YouTube sign-in retry: when turned on in Settings, a bot verification failure retries once with your browser's YouTube sign-in. Off by default; sign-in info stays on this Mac.
+- Fixed the same Douban trailer not showing the already-downloaded prompt when its link differed only by an anchor or query.
+
 ## 1.1.0-dev.3 · 2026-12-18（开发版）
 
 - Fixed Douban trailer pages missing the hover download button, showing no cover preview while downloading, and producing random filenames via the extension.

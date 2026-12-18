@@ -951,12 +951,19 @@ final class VideoSiteRunner: @unchecked Sendable {
 
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            for attempt in 0..<(youtube ? 2 : 1) {
-                let canRetry = youtube && attempt == 0
+            // YouTube：第一次匿名；网络或签名地址失效时再取一次；遇到人机验证且用户开启登录态辅助时带本机登录态再试一次。
+            let maxAttempts = youtube ? 3 : 1
+            var useLogin = false
+            for attempt in 0..<maxAttempts {
+                let loginArgs = useLogin ? SiteCookies.youtubeFallbackArguments() : []
+                let assistLeft = youtube && !useLogin && !SiteCookies.youtubeFallbackArguments().isEmpty
+                state.setLoginAssistAvailable(assistLeft)
+                let canRetry = youtube && attempt < maxAttempts - 1 && (attempt == 0 || assistLeft)
                 let proxy = youtube ? LocalProxy.youtubeYtdlpArguments() : LocalProxy.ytdlpArguments(for: job.url)
-                let completed = try downloadAttempt(bin, job: job, into: dir, options: options, common: common + proxy, hasFFmpeg: ffmpeg != nil,
+                let completed = try downloadAttempt(bin, job: job, into: dir, options: options, common: common + loginArgs + proxy, hasFFmpeg: ffmpeg != nil,
                                                     state: state, subtitleConfig: subtitleConfig, canRetry: canRetry, update: update)
                 if completed { return }
+                if assistLeft && state.blockedByBotCheck { useLogin = true }
                 state.beginRetry()
             }
         } catch is CancellationError {
@@ -1776,6 +1783,11 @@ final class JobState: @unchecked Sendable {
     private var lastError: String?
     private var restriction: VideoRestriction?
     private var challengeFailed = false
+    private var loginAssistAvailable = false
+    func setLoginAssistAvailable(_ value: Bool) { lock.withLock { loginAssistAvailable = value } }
+    var blockedByBotCheck: Bool {
+        lock.withLock { job.filePath == nil && (restriction == .bot || restriction == .verification) }
+    }
     private var plannedFilePath: String?
     private var completedFilePaths: [String] = []
     private var postDescription: String?
@@ -1988,6 +2000,8 @@ final class JobState: @unchecked Sendable {
     var shouldRetryYouTube: Bool {
         lock.withLock {
             guard job.filePath == nil, let lastError else { return false }
+            // 用户开启了登录态辅助时，人机验证失败可以带本机登录态再试一次。
+            if loginAssistAvailable, restriction == .bot || restriction == .verification { return true }
             let lower = lastError.lowercased()
             guard restriction == nil, !lower.contains("http error 401") else { return false }
             if lower.contains("http error 403") {

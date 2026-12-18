@@ -60,3 +60,17 @@ test('其他站点照常交接；域名或查询参数碰巧包含 YouTube 不�
   }
   assert.equal(reads.length, 9);
 });
+
+test('仅当 App 开启 YouTube 登录态辅助时才单独交出 YouTube 登录态，请求头仍不带 Cookie', async () => {
+  const { context, reads, posts } = worker();
+  context.fetch = async (_, request) => {
+    if (!request.body) return { ok: true, json: async () => ({ youtubeLoginAssist: true }) };
+    posts.push(JSON.parse(request.body));
+    return { ok: true };
+  };
+  const youtube = 'https://www.youtube.com/watch?v=abcdefghijk';
+  assert.equal(await context.sendToApp(youtube, undefined, 'video'), true);
+  assert.equal(reads.at(-1).domain, 'youtube.com');
+  assert.equal(posts.at(-1).cookies[0].name, 'test');
+  assert.equal('Cookie' in posts.at(-1).headers, false);
+});
