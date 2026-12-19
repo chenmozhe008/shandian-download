@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.1 · 2026-12-19（开发版）
+
+- Fixed macOS repeatedly prompting for Downloads folder access on launch: legacy handoff folder cleanup now runs once with a persisted flag and only inspects directories that actually held handoff tasks.
+
 ## 1.1.0 · 2026-12-19
 
 - Added a "Show Icon in Dock" toggle in Settings (on by default). When off, the Dock icon appears only while a window is open and stays hidden in the menu bar otherwise; browser-triggered downloads reliably bring the main window to the front.

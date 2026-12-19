@@ -156,6 +156,17 @@ final class CloudRecoveryTests: XCTestCase {
         XCTAssertNil(HandoffFiles.cloudBase(of: URL(fileURLWithPath: "/m/other/cloud-1")))
     }
 
+    func testHandoffCleanupRootsAvoidsUnrelatedDownloadsFolder() {
+        let roots = HandoffFiles.handoffCleanupRoots(
+            cloudDirs: [URL(fileURLWithPath: "/ext/PikPak 下载/cloud-1"), URL(fileURLWithPath: "/Users/test/Downloads")],
+            thunderDirs: [URL(fileURLWithPath: "/vol/迅雷下载/thunder-2"), URL(fileURLWithPath: "/Users/test/Downloads/plain")],
+            migratedCloudBases: [URL(fileURLWithPath: "/migrated")]
+        )
+        XCTAssertEqual(Set(roots.map(\.path)), Set(["/ext", "/vol", "/migrated"]))
+        XCTAssertTrue(HandoffFiles.handoffCleanupRoots(cloudDirs: [], thunderDirs: [], migratedCloudBases: []).isEmpty)
+        HandoffFiles.removeIfEmpty(URL(fileURLWithPath: "/tmp/nonexistent-shandian-handoff-\(UUID().uuidString)"))
+    }
+
     func testOnlySmallerPartialInsideBaseIsDisposable() throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let finished = base.appendingPathComponent("迅雷下载/thunder-1/片名")
