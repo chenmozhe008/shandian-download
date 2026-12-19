@@ -1463,10 +1463,27 @@ private struct Thumb: View {
         return NSImage(contentsOf: f)
     }
 
+    private static let audioExtensions: Set<String> = ["mp3", "wav", "m4a", "flac", "aac", "ogg", "opus", "aiff"]
+
+    private var isAudioItem: Bool {
+        item.isAudioOnly || Self.audioExtensions.contains(fileExtension)
+    }
+
     private var visualStyle: VisualStyle {
         let ext = fileExtension
         let shortExt = (!ext.isEmpty && ext.count <= 4) ? ext.uppercased() : ""
         let origin = item.origin
+
+        // 0. 纯音频任务或音频文件优先显示音频波形卡片
+        if isAudioItem {
+            return VisualStyle(
+                topColor: Color(red: 0.75, green: 0.09, blue: 0.36),
+                bottomColor: Color(red: 0.35, green: 0.11, blue: 0.53),
+                glowColor: Color(red: 0.96, green: 0.45, blue: 0.71),
+                symbol: "waveform",
+                label: shortExt.isEmpty ? L("音频") : shortExt
+            )
+        }
 
         // 1. 明确的文件后缀优先（安装包、压缩包、音视频、文档、图片）
         if ["dmg", "pkg", "iso", "app", "msi", "exe"].contains(ext) {
@@ -1602,15 +1619,15 @@ private struct Thumb: View {
     var body: some View {
         let h = width * 9 / 16
         let radius: CGFloat = width > 150 ? 10 : 8
-        let hasArtwork = thumbs.poster(for: item.id) != nil || (thumbs.image(for: item.id) ?? (item.isActive ? nil : localImage)) != nil
+        let hasArtwork = !isAudioItem && (thumbs.poster(for: item.id) != nil || (thumbs.image(for: item.id) ?? (item.isActive ? nil : localImage)) != nil)
         ZStack {
-            if let poster = thumbs.poster(for: item.id) {
+            if !isAudioItem, let poster = thumbs.poster(for: item.id) {
                 Image(nsImage: poster).resizable().aspectRatio(contentMode: .fill).blur(radius: width / 10).opacity(0.85)
                 Color.black.opacity(0.12)
                 Image(nsImage: poster).resizable().aspectRatio(contentMode: .fit)
                     .shadow(color: .black.opacity(0.35), radius: 4)
                     .padding(.vertical, h * 0.06)
-            } else if let img = thumbs.image(for: item.id) ?? (item.isActive ? nil : localImage) {
+            } else if !isAudioItem, let img = thumbs.image(for: item.id) ?? (item.isActive ? nil : localImage) {
                 Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
             } else {
                 let style = visualStyle

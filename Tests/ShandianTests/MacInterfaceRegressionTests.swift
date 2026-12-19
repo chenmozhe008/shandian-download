@@ -282,10 +282,12 @@ struct MacInterfaceRegressionTests {
     }
 
     @MainActor @Test func menuBarSpeedStaysVisibleDuringZeroSpeedDipsAndHidesWhenIdle() {
-        func makeItem(_ status: Item.Status, source: Item.Source = .engine("e1")) -> Item {
-            Item(id: UUID().uuidString, source: source, title: "sample", rawTitle: "sample",
-                 origin: "https://example.com", category: .other, status: status,
-                 downloaded: 0, total: 100, speed: 0, createdAt: .now, linkKey: "sample")
+        func makeItem(_ status: Item.Status, source: Item.Source = .engine("e1"), downloaded: Int64 = 0, videoStage: VideoJob.Stage? = nil) -> Item {
+            var item = Item(id: UUID().uuidString, source: source, title: "sample", rawTitle: "sample",
+                            origin: "https://example.com", category: .other, status: status,
+                            downloaded: downloaded, total: 100, speed: 0, createdAt: .now, linkKey: "sample")
+            item.videoStage = videoStage
+            return item
         }
 
         #expect(MenuBarSpeed.labelText(for: [], totalSpeed: 0) == nil)
@@ -293,10 +295,13 @@ struct MacInterfaceRegressionTests {
         #expect(MenuBarSpeed.labelText(for: [makeItem(.failed("err"))], totalSpeed: 0) == nil)
         #expect(MenuBarSpeed.labelText(for: [makeItem(.running, source: .thunder("t1"))], totalSpeed: 0) == nil)
 
-        #expect(MenuBarSpeed.labelText(for: [makeItem(.running)], totalSpeed: 0) == "0 KB/s")
-        #expect(MenuBarSpeed.labelText(for: [makeItem(.resolving(.now))], totalSpeed: 0) == "0 KB/s")
-        #expect(MenuBarSpeed.labelText(for: [makeItem(.waiting)], totalSpeed: 0) == "0 KB/s")
-        #expect(MenuBarSpeed.labelText(for: [makeItem(.running)], totalSpeed: 12_400_000) == "12.4 MB/s")
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.running)], totalSpeed: 0) == L("解析中"))
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.resolving(.now))], totalSpeed: 0) == L("解析中"))
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.waiting)], totalSpeed: 0) == L("等待中"))
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.running, videoStage: .merging)], totalSpeed: 0) == L("合并中"))
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.running, videoStage: .converting)], totalSpeed: 0) == L("转换中"))
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.running, downloaded: 20)], totalSpeed: 0) == "0 KB/s")
+        #expect(MenuBarSpeed.labelText(for: [makeItem(.running, downloaded: 20)], totalSpeed: 12_400_000) == "12.4 MB/s")
     }
 
     @MainActor @Test func menuBarTaskRowClampsLongTitlesAndProgress() {
