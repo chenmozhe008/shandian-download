@@ -199,7 +199,7 @@ enum Diagnostics {
             // origin 可能是用户自己的域名、IP 或任意文本，不能直接写出。
             switch item.origin {
             case "YouTube", "Facebook", "Instagram", "X", "B 站", "百度网盘", "抖音", "小红书",
-                 "Vimeo", "快手", "微博", "西瓜视频", "微信视频号", "磁力", "种子文件": site = item.origin
+                 "Vimeo", "新片场", "豆瓣", "快手", "微博", "西瓜视频", "微信视频号", "磁力", "种子文件": site = item.origin
             default:
                 site = switch item.source {
                 case .video: "其他视频网站"
