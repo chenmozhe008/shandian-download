@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.9 · 2026-12-19（开发版）
+
+- Cleaned social post video titles (X, Douyin, Xiaohongshu, Weibo, Instagram) immediately while downloading instead of showing the entire raw post paragraph until completion, while preserving the full original text for post-download AI summarization.
+
 ## 1.1.1-dev.8 · 2026-12-19（开发版）
 
 - Fixed regular X downloads being overwritten by the New Task dialog placeholder name (such as "X 视频 · @author"), which bypassed configured AI title summarization and real post text; shorter English X posts now also use AI summarization when configured.

@@ -1190,7 +1190,7 @@ final class VideoSiteRunner: @unchecked Sendable {
            state.allCompletedFilePaths.count > 1 {
             guard lock.withLock({ transfers[id]?.cancelled == false }) else { throw CancellationError() }
             let quotedHint = finished.site == "X" ? finished.suggestedTitle.map(VideoSmartNamer.splitQuotedHint) : nil
-            let smartRaw = quotedHint.map { hint in hint.author.map { "\($0) - \(hint.body)" } ?? hint.body } ?? finished.title
+            let smartRaw = quotedHint.map { hint in hint.author.map { "\($0) - \(hint.body)" } ?? hint.body } ?? state.extractedTitle ?? finished.title
             let smartStem = VideoSmartNamer.smartFileStem(rawTitle: smartRaw,
                                                           url: finished.url, config: subtitleConfig,
                                                           postDescription: quotedHint?.body ?? state.xPostDescription,
@@ -1241,7 +1241,7 @@ final class VideoSiteRunner: @unchecked Sendable {
         if canRename, finished.state == .done, finished.site != "Facebook", let path = finished.filePath,
            let smartStem = { () -> String? in
                let quotedHint = finished.site == "X" ? finished.suggestedTitle.map(VideoSmartNamer.splitQuotedHint) : nil
-               let raw = quotedHint.map { hint in hint.author.map { "\($0) - \(hint.body)" } ?? hint.body } ?? finished.title
+               let raw = quotedHint.map { hint in hint.author.map { "\($0) - \(hint.body)" } ?? hint.body } ?? state.extractedTitle ?? finished.title
                return VideoSmartNamer.smartFileStem(rawTitle: raw, url: finished.url, config: subtitleConfig,
                                                     postDescription: quotedHint?.body ?? state.xPostDescription,
                                                     uploader: quotedHint?.author ?? state.mediaUploader,
@@ -1850,6 +1850,7 @@ final class JobState: @unchecked Sendable {
     private var completedFilePaths: [String] = []
     private var postDescription: String?
     private var uploader: String?
+    private var rawExtractedTitle: String?
     private let lock = NSLock()
 
     var canPauseDownload: Bool { lock.withLock { job.isLive != true && (job.stage == .video || job.stage == .audio) } }
@@ -1859,6 +1860,7 @@ final class JobState: @unchecked Sendable {
     var plannedDestination: String? { lock.withLock { plannedFilePath } }
     var xPostDescription: String? { lock.withLock { postDescription } }
     var mediaUploader: String? { lock.withLock { uploader } }
+    var extractedTitle: String? { lock.withLock { rawExtractedTitle } }
     func setFilePath(_ path: String) { lock.withLock { job.filePath = path } }
 
     init(_ job: VideoJob) {
@@ -1892,6 +1894,7 @@ final class JobState: @unchecked Sendable {
                 }
             } else if line.hasPrefix("SDTITLE ") {
                 let raw = String(line.dropFirst(8))
+                rawExtractedTitle = raw
                 if job.site == "Facebook" {
                     facebookRawTitle = raw
                     job.title = resolvedFacebookTitle(raw: raw)
@@ -1899,6 +1902,8 @@ final class JobState: @unchecked Sendable {
                     let parsed = VideoSmartNamer.splitQuotedHint(hinted)
                     let normalized = parsed.author.map { "\($0) - \(parsed.body)" } ?? parsed.body
                     job.title = VideoSmartNamer.cleanFileStem(rawTitle: normalized, url: job.url) ?? hinted
+                } else if VideoSmartNamer.isPostPlatform(job.url) {
+                    job.title = VideoSmartNamer.cleanFileStem(rawTitle: raw, url: job.url) ?? raw
                 } else {
                     job.title = raw
                 }
