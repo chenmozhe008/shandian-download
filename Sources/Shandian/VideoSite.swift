@@ -581,7 +581,7 @@ final class VideoSiteRunner: @unchecked Sendable {
         if isYouTube(url) { return "YouTube" }
         let names: [(String, String)] = [("movie.douban.com", "豆瓣"), ("bilibili", "B 站"), ("b23.tv", "B 站"), ("douyin", "抖音"),
                                          ("xiaohongshu", "小红书"), ("xhslink", "小红书"), ("kuaishou", "快手"), ("weibo", "微博"),
-                                         ("ixigua", "西瓜视频"), ("vimeo", "Vimeo"), ("x.com", "X"), ("twitter", "X"),
+                                         ("ixigua", "西瓜视频"), ("vimeo", "Vimeo"), ("xinpianchang", "新片场"), ("x.com", "X"), ("twitter", "X"),
                                          ("facebook.com", "Facebook"), ("fb.watch", "Facebook"), ("instagram.com", "Instagram")]
         return names.first { host.contains($0.0) }?.1 ?? host
     }

@@ -1444,3 +1444,14 @@
 "如果只是想收起界面，可以选择「在后台继续运行」。彻底退出会中断当前下载、转写或翻译。" = "Choose \"Keep Running in Background\" to hide the window. Quitting will interrupt active downloads, transcription, or translation.";
 "在后台继续运行" = "Keep Running in Background";
 "仍然退出" = "Quit Anyway";
+"Vimeo 视频" = "Vimeo Video";
+"新片场视频" = "Xinpianchang Video";
+"B 站视频" = "Bilibili Video";
+"小红书视频" = "Xiaohongshu Video";
+"快手视频" = "Kuaishou Video";
+"微博视频" = "Weibo Video";
+"西瓜视频" = "Ixigua Video";
+"Facebook 视频" = "Facebook Video";
+"Instagram 视频" = "Instagram Video";
+"在浏览器打开" = "Open in Browser";
+"在默认浏览器打开原视频页，登录后可通过扩展自动同步并下载。" = "Open the video page in your default browser. After signing in, download once via the extension to sync cookies.";
