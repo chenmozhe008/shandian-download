@@ -1686,19 +1686,70 @@ private struct Thumb: View {
     }
 }
 
+enum FailurePillRole { case primary, tinted, subtle }
+
+struct FailurePillButton: View {
+    let title: String
+    let role: FailurePillRole
+    var helpText: String? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(L(title))
+                .font(.system(size: 12, weight: role == .primary ? .semibold : .medium))
+                .foregroundStyle(role == .primary ? Color.white : (role == .tinted ? Theme.tint : Theme.sub))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(background)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(helpText.map(L) ?? L(title))
+    }
+
+    @ViewBuilder
+    private var background: some View {
+        switch role {
+        case .primary:
+            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.tint)
+        case .tinted:
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Theme.tint.opacity(0.08))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.tint.opacity(0.28), lineWidth: 1))
+        case .subtle:
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(0.04))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
+        }
+    }
+}
+
 /// 不让用户到设置里逐项判断缺什么。重试走既有自动补齐流程，网站验证不显示修复。
 struct VideoFailureAction: View {
     let message: String
+    var browserURL: URL? = nil
     let retry: () -> Void
     let export: () -> Void
 
+    private var needsBrowserLogin: Bool {
+        let lower = message.lowercased()
+        return message.contains("登录") || message.contains("浏览器")
+            || lower.contains("sign in") || lower.contains("login") || lower.contains("browser")
+    }
+
     var body: some View {
         let repair = Diagnostics.canRepair(message)
-        Button(repair ? L("补齐组件并重试") : L("导出脱敏诊断…"), action: repair ? retry : export)
-            .buttonStyle(.plain)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Theme.tint)
-            .fixedSize()
+        HStack(spacing: 8) {
+            if let browserURL, needsBrowserLogin {
+                FailurePillButton(title: "在浏览器打开", role: .primary, helpText: "在默认浏览器打开原视频页，登录后可通过扩展自动同步并下载。") {
+                    NSWorkspace.shared.open(browserURL)
+                }
+            } else if repair {
+                FailurePillButton(title: "补齐组件并重试", role: .primary, action: retry)
+            }
+            FailurePillButton(title: "导出脱敏诊断…", role: .subtle, action: export)
+        }
     }
 }
 
@@ -1709,7 +1760,7 @@ struct YouTubeFailureHelp: View {
     let export: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(restriction.message)
                 .font(.system(size: 12.5))
                 .foregroundStyle(Color(red: 0.72, green: 0.34, blue: 0.22))
@@ -1721,48 +1772,16 @@ struct YouTubeFailureHelp: View {
             }
             HStack(spacing: 8) {
                 if (restriction == .bot || restriction == .verification) && !Prefs.youtubeLoginAssist {
-                    Button {
+                    FailurePillButton(title: "开启登录态重试", role: .primary, helpText: "在设置里开启「遇到人机验证时，借用浏览器登录态重试」") {
                         SettingsNavigation.shared.open(.download)
-                    } label: {
-                        Text("开启登录态重试")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.tint))
                     }
-                    .help("在设置里开启「遇到人机验证时，借用浏览器登录态重试」")
                 }
-                Button {
+                FailurePillButton(title: "在 YouTube 打开", role: .tinted, helpText: "用默认浏览器查看原视频，不会读取登录信息或自动重试。") {
                     NSWorkspace.shared.open(video.officialURL)
-                } label: {
-                    Text("在 YouTube 打开")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.tint)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Theme.tint.opacity(0.08))
-                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.tint.opacity(0.28), lineWidth: 1))
-                        )
                 }
-                .help("用默认浏览器查看原视频，不会读取登录信息或自动重试。")
-                Button(action: export) {
-                    Text("导出脱敏诊断…")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.sub)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.primary.opacity(0.04))
-                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
-                        )
-                }
+                FailurePillButton(title: "导出脱敏诊断…", role: .subtle, action: export)
             }
-            .buttonStyle(.plain)
-            .padding(.top, 3)
+            .padding(.top, 2)
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -1804,7 +1823,13 @@ struct TaskRow: View {
                     YouTubeFailureHelp(restriction: restriction, video: video, export: { store.exportDiagnostics(for: item) })
                         .padding(.top, 2)
                 } else if case .failed(let m) = item.status {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    let browserURL: URL? = {
+                        guard let u = URL(string: item.link),
+                              let scheme = u.scheme?.lowercased(),
+                              scheme == "http" || scheme == "https" else { return nil }
+                        return u
+                    }()
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(m)
                             .font(.system(size: 12.5))
                             .foregroundStyle(Color(red: 0.72, green: 0.34, blue: 0.22))
@@ -1819,44 +1844,28 @@ struct TaskRow: View {
                                 || m.contains("完成 bdpan")
                                 || m.contains("未登录")
                             if needsBaiduSetup {
-                                Button("安装与授权说明") { NSWorkspace.shared.open(BaiduDownloads.setupURL) }
-                                    .buttonStyle(.plain)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(Theme.tint)
-                                    .fixedSize()
-                            } else {
-                                SettingsLink {
-                                    Text("打开设置")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(Theme.tint)
+                                FailurePillButton(title: "安装与授权说明", role: .primary) {
+                                    NSWorkspace.shared.open(BaiduDownloads.setupURL)
                                 }
-                                .simultaneousGesture(TapGesture().onEnded {
-                                    SettingsNavigation.shared.requestedTab = .acceleration
-                                    NSApp.activate(ignoringOtherApps: true)
-                                })
-                                .buttonStyle(.plain)
-                                .fixedSize()
+                            } else {
+                                FailurePillButton(title: "打开设置", role: .tinted) {
+                                    SettingsNavigation.shared.open(.acceleration)
+                                }
                             }
                         } else if case .video = item.source, Diagnostics.failureMessage(for: item) != nil,
                                   LinkKind.douyinBrowserURL(item.link) == nil, !m.contains("字幕") {
-                            VideoFailureAction(message: m, retry: { store.retry(item) },
+                            VideoFailureAction(message: m, browserURL: browserURL, retry: { store.retry(item) },
                                                export: { store.exportDiagnostics(for: item) })
                         } else if m.contains("设置") || m.contains("组件") || m.contains("FFmpeg") || m.contains("科学上网") || m.contains("字幕") {
-                            SettingsLink {
-                                Text("打开设置")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(Theme.tint)
-                            }
-                            .simultaneousGesture(TapGesture().onEnded {
+                            FailurePillButton(title: "打开设置", role: .tinted) {
                                 if m.contains("字幕") {
-                                    SettingsNavigation.shared.requestedTab = .subtitles
+                                    SettingsNavigation.shared.open(.subtitles)
                                 } else if m.contains("组件") || m.contains("FFmpeg") {
-                                    SettingsNavigation.shared.requestedTab = .download
+                                    SettingsNavigation.shared.open(.download)
+                                } else {
+                                    SettingsNavigation.shared.open(.general)
                                 }
-                                NSApp.activate(ignoringOtherApps: true)
-                            })
-                            .buttonStyle(.plain)
-                            .fixedSize()
+                            }
                         }
                     }
                     .padding(.top, 2)

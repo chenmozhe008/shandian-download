@@ -1,5 +1,11 @@
 # What's New
 
+## 1.1.0-dev.15 · 2026-12-19（开发版）
+
+- Unified friendly fallback titles for all supported video sites (including Vimeo, Xinpianchang, Bilibili, Xiaohongshu, Kuaishou, Weibo, Ixigua, Facebook, and Instagram) instead of raw numeric or hash IDs.
+- Standardized action button layout and pill styling across all failed task rows to match YouTube failure cards, with an "Open in Browser" button when sign-in is required.
+- Added Vimeo support to the right-click context menu for downloading the current page video.
+
 ## 1.1.0-dev.14 · 2026-12-19（开发版）
 
 - Added browser extension login cookie sync for Vimeo (stored locally only) to fix Vimeo videos requiring sign-in; unauthenticated failures now show a clear localized message and diagnostic code.

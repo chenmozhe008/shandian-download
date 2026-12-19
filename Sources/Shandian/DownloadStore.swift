@@ -4422,6 +4422,21 @@ final class DownloadStore: ObservableObject {
             if let handle = LinkKind.xHandle(link) { return "X 视频 · @\(handle)" }
             return "X 视频"
         }
+        if LinkKind.of(link) == .videoSite {
+            switch VideoSiteRunner.siteName(link) {
+            case "Vimeo": return L("Vimeo 视频")
+            case "新片场": return L("新片场视频")
+            case "B 站": return L("B 站视频")
+            case "抖音": return L("抖音视频")
+            case "小红书": return L("小红书视频")
+            case "快手": return L("快手视频")
+            case "微博": return L("微博视频")
+            case "西瓜视频": return L("西瓜视频")
+            case "Facebook": return L("Facebook 视频")
+            case "Instagram": return L("Instagram 视频")
+            default: break
+            }
+        }
         if let url = URL(string: link) {
             let last = (url.lastPathComponent.removingPercentEncoding ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !last.isEmpty && last != "/" { return last }

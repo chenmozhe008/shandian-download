@@ -981,7 +981,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   // 在视频画面上右键：抖音、小红书的视频是 blob: 地址，抖音的 <video> 即使有地址也不是最高画质。
   // 这几家和所有 blob 视频都走「取页面里的视频」，不能交页面地址（yt-dlp 下不了抖音；10-29 用户右键视频没下成）
   const url = info.linkUrl || info.srcUrl;
-  const pageSite = /(^|\.)(douyin|xiaohongshu|xinpianchang)\.com$/.test(new URL(info.pageUrl || tab.url).hostname);
+  const pageSite = /(^|\.)(douyin|xiaohongshu|xinpianchang|vimeo)\.com$/.test(new URL(info.pageUrl || tab.url).hostname);
   if (!url || url.startsWith("blob:") || (info.mediaType === "video" && pageSite)) {
     await downloadVideoInTab(tab);
     return;
@@ -1352,7 +1352,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   // 抖音、小红书页面上任何地方右键都有，不用找视频元素
   chrome.contextMenus.create({
     id: "shandian-page", title: T("用闪电全能下载这个视频"), contexts: ["page", "frame", "image"],
-    documentUrlPatterns: ["*://*.douyin.com/*", "*://*.xiaohongshu.com/*", "*://*.xinpianchang.com/*"],
+    documentUrlPatterns: ["*://*.douyin.com/*", "*://*.xiaohongshu.com/*", "*://*.xinpianchang.com/*", "*://*.vimeo.com/*"],
   });
   refreshBadge();
   ping();
