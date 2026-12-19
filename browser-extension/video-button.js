@@ -10,8 +10,35 @@
     idle: zh ? "下载" : "Download",
     busy: zh ? "正在交给闪电…" : "Sending…",
     done: zh ? "已交给闪电全能下载" : "Sent to Shandian",
-    fail: zh ? "未能添加，可点工具栏图标重试" : "Couldn't add. Retry from the toolbar icon",
+    fail: zh ? "未能添加，请刷新网页或点右上角图标重试" : "Couldn't add. Refresh page or use toolbar icon",
+    stale: zh ? "扩展已更新，请刷新网页后重试" : "Extension updated. Refresh this page",
+    offline: zh ? "未连上闪电全能下载，请确认软件已打开" : "Can't reach Shandian. Make sure the app is open",
+    timeout: zh ? "连接超时，请确认软件已打开或再试一次" : "Connection timed out. Check Shandian and retry",
+    worker: zh ? "扩展刚唤醒未响应，请再点一次或用右上角图标" : "Extension is waking up. Retry or use toolbar icon",
+    noVideo: zh ? "未找到可下载视频，请刷新网页或先播放" : "No video found. Refresh or play first",
   };
+  let dead = false;
+  const isContextDead = (err) => !chrome.runtime?.id || /Extension context invalidated/i.test(String(err?.message || err));
+  const isTransientMsgError = (err) => /Receiving end does not exist|message port closed|Could not establish connection/i.test(String(err?.message || err));
+  const retire = () => {
+    if (dead) return;
+    dead = true;
+    clearTimeout(hideTimer);
+    clearTimeout(fallbackTimer);
+    if (document.documentElement?.dataset?.shandianVideoBtn === ver) delete document.documentElement.dataset.shandianVideoBtn;
+    host.remove();
+  };
+  async function sendWithRetry(payload) {
+    if (!chrome.runtime?.id) throw new Error("Extension context invalidated");
+    try {
+      return await chrome.runtime.sendMessage(payload);
+    } catch (err) {
+      if (isContextDead(err) || !isTransientMsgError(err)) throw err;
+      await new Promise((r) => setTimeout(r, 180));
+      if (!chrome.runtime?.id) throw new Error("Extension context invalidated");
+      return await chrome.runtime.sendMessage(payload);
+    }
+  }
   const hostName = location.hostname.toLowerCase();
   const isBilibiliLiveHome = /(^|\.)live\.bilibili\.com$/.test(hostName) && !/^\/(?:blanc\/)?\d+(?:\/|$)/.test(location.pathname);
   if (isBilibiliLiveHome) return;
@@ -236,6 +263,8 @@
   }
 
   document.addEventListener("mousemove", (e) => {
+    if (dead) return;
+    if (!chrome.runtime?.id) { retire(); return; }
     if (!buttonEnabled) return;
     if (e.composedPath().includes(host)) { clearTimeout(hideTimer); return; }
     const now = Date.now();
@@ -248,9 +277,9 @@
       video = found; place();
     } else if (video) hide(false);
   }, { capture: true, passive: true });
-  addEventListener("scroll", () => { if (video) place(); }, { capture: true, passive: true });
-  addEventListener("resize", () => { if (video) place(); }, { passive: true });
-  if (isEmbedPlayer) document.addEventListener("mouseleave", () => hide(false), { passive: true });
+  addEventListener("scroll", () => { if (dead) return; if (!chrome.runtime?.id) { retire(); return; } if (video) place(); }, { capture: true, passive: true });
+  addEventListener("resize", () => { if (dead) return; if (!chrome.runtime?.id) { retire(); return; } if (video) place(); }, { passive: true });
+  if (isEmbedPlayer) document.addEventListener("mouseleave", () => { if (!dead) hide(false); }, { passive: true });
 
   button.addEventListener("click", async (e) => {
     e.preventDefault(); e.stopPropagation();
@@ -263,7 +292,7 @@
       return;
     }
     busy = true; button.disabled = true; button.textContent = words.busy;
-    let ok = false, needsDetails = false, knownPost = null;
+    let ok = false, needsDetails = false, knownPost = null, failText = words.fail;
     try {
       const card = isStockSite && video ? stockCardInfo(video) : null;
       if (isFacebook) {
@@ -271,25 +300,37 @@
         if (!match.url) needsDetails = true;
         else {
           knownPost = { video, url: match.url };
-          const response = await chrome.runtime.sendMessage({ type: "downloadFacebookVideo", url: match.url, title: match.title, author: match.author });
+          const response = await sendWithRetry({ type: "downloadFacebookVideo", url: match.url, title: match.title, author: match.author });
           ok = response?.ok === true;
           needsDetails = response?.noVideo === true;
         }
       } else if (card) {
-        ok = (await chrome.runtime.sendMessage({
+        const response = await sendWithRetry({
           type: "downloadMedia",
           item: { url: card.src, kind: "视频", ext: "mp4", title: card.title, referrer: location.href }
-        }))?.ok === true;
+        });
+        ok = response?.ok === true;
+        if (!ok) failText = response?.reason === "offline" ? words.offline : response?.reason === "timeout" ? words.timeout : words.fail;
       } else {
         const isDouyin = /(^|\.)douyin\.com$/.test(location.hostname);
         const douyinID = isDouyin ? video?.closest("[data-e2e-vid]")?.getAttribute("data-e2e-vid") || "" : null;
         const xPostURL = xPostURLFor(video);
         const targetURL = embeddedVimeoURL() || youtubeVideoURLFor(video);
-        const response = await chrome.runtime.sendMessage({ type: "downloadPage", requireVideo: false, douyinID, xPostURL, targetURL });
+        const response = await sendWithRetry({ type: "downloadPage", requireVideo: false, douyinID, xPostURL, targetURL });
         ok = response?.ok === true;
-        needsDetails = isDouyin && response?.noVideo === true;
+        needsDetails = response?.noVideo === true || response?.reason === "no_video";
+        if (!ok && !needsDetails) {
+          failText = response?.reason === "offline" ? words.offline : response?.reason === "timeout" ? words.timeout : words.fail;
+        }
       }
-    } catch (_) {}
+    } catch (err) {
+      if (isContextDead(err)) {
+        failText = words.stale;
+        setTimeout(retire, 5200);
+      } else if (isTransientMsgError(err)) {
+        failText = words.worker;
+      }
+    }
     if (!ok && knownPost && video === knownPost.video) {
       facebookFallback = knownPost;
       busy = false;
@@ -298,7 +339,11 @@
       fallbackTimer = setTimeout(idle, 8000);
       return;
     }
-    button.textContent = ok ? "✓ " + words.done : needsDetails ? (isFacebook ? facebookDetailHelp : zh ? "请先播放，或打开这条视频的详情后重试" : "Play the video or open its details and retry") : words.fail;
-    setTimeout(() => { busy = false; idle(); if (!video) hide(true); }, ok ? 2500 : 4000);
+    button.textContent = ok
+      ? "✓ " + words.done
+      : needsDetails
+        ? (isFacebook ? facebookDetailHelp : words.noVideo)
+        : failText;
+    setTimeout(() => { busy = false; if (dead) return; idle(); if (!video) hide(true); }, ok ? 2500 : 5000);
   });
 })();

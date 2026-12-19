@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.2 · 2026-12-19（开发版）
+
+- Improved hover download button recovery and error guidance on long-idle pages: automatically retries once on extension wake-up or transient app connection hiccups, refreshes open supported tabs after extension updates while retiring stale buttons, and displays specific next steps (refresh page, open Shandian, timeout, or no video found) instead of a generic failure message.
+
 ## 1.1.1-dev.1 · 2026-12-19（开发版）
 
 - Fixed macOS repeatedly prompting for Downloads folder access on launch: legacy handoff folder cleanup now runs once with a persisted flag and only inspects directories that actually held handoff tasks.
