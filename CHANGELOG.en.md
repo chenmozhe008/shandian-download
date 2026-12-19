@@ -1,5 +1,10 @@
 # What's New
 
+## 1.1.0-dev.9 · 2026-12-19（开发版）
+
+- Audio-only downloads and audio files now always display a dedicated waveform audio card instead of a video cover thumbnail.
+- Menu bar now shows clear stage labels (Resolving, Waiting, Merging, Converting) during preparation and post-processing instead of displaying 0 KB/s while fetching links.
+
 ## 1.1.0-dev.8 · 2026-12-19（开发版）
 
 - Improved resilience against TLS/SSL EOF and proxy connection drops during video downloads: automatically retries once over IPv4, shows a clear localized message, and classifies diagnostics under network connection issues.

@@ -364,7 +364,7 @@ enum MenuBarSpeed {
     }
 
     static func labelText(for items: [Item], totalSpeed: Int64) -> String? {
-        let hasLiveDownload = items.contains { item in
+        let liveItems = items.filter { item in
             if case .thunder = item.source { return false }
             switch item.status {
             case .running, .resolving, .waiting:
@@ -373,8 +373,23 @@ enum MenuBarSpeed {
                 return false
             }
         }
-        if hasLiveDownload || totalSpeed > 0 {
-            return format(max(0, totalSpeed))
+        if totalSpeed > 0 {
+            return format(totalSpeed)
+        }
+        if !liveItems.isEmpty {
+            if liveItems.contains(where: { $0.videoStage == .merging }) {
+                return L("合并中")
+            }
+            if liveItems.contains(where: { $0.videoStage == .converting }) {
+                return L("转换中")
+            }
+            if liveItems.contains(where: { $0.downloaded > 0 }) {
+                return format(0)
+            }
+            if liveItems.allSatisfy({ $0.status == .waiting }) {
+                return L("等待中")
+            }
+            return L("解析中")
         }
         if let proc = items.compactMap(\.localProcessing).first {
             let pct = max(1, min(99, Int((proc.progress * 100).rounded(.down))))

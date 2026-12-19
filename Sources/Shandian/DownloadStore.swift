@@ -46,6 +46,7 @@ struct Item: Identifiable, Equatable {
     var mediaItemIndex: Int? = nil
     var mediaItemCount: Int? = nil
     var isLive = false           // 直播流录制任务（无总大小与自动完成终点）
+    var isAudioOnly = false      // 仅下载音频的任务（缩略图强制显示音频卡片）
     var waitingLastPiece = false // 离完成只差一点、速度归零在干等（末块常和没选中的小文件共用，或源很慢）
     var thunderHasOriginal = false
     var thunderDiskEstimate = false // 迅雷记录滞后时显示的是磁盘占用，不作为完成依据
@@ -4369,6 +4370,7 @@ final class DownloadStore: ObservableObject {
                     mediaItemIndex: j.mediaItemIndex, mediaItemCount: j.mediaItemCount,
                     isLive: j.isLive == true, progressOverride: j.progress)
         if j.state == .failed { it.failureContext = j.failureContext }
+        it.isAudioOnly = j.options?.audioOnly == true
         if j.state == .done, j.subtitleProcessing == true {
             let label = j.stage == .transcribing ? L("正在转写语音") : L("正在翻译字幕")
             it.localProcessing = Item.LocalProcessing(label: label, detail: j.subtitleNotice, progress: max(0.05, min(0.99, j.progress ?? 0.05)), isTranscribing: j.stage == .transcribing)
