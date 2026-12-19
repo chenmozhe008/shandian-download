@@ -113,6 +113,11 @@ enum VideoSmartNamer {
             if let fallback = offlineXSummary(body), let stem = localizedFileStem(summary: fallback, uploader: author) {
                 return stem
             }
+            // 有完整正文时优先清洗保留真实标题，避免动不动退化成「X 视频 数字编号」。
+            let withAuthor = author.map { "\($0) - \(body)" } ?? body
+            if let clean = cleanFileStem(rawTitle: withAuthor, url: url), !clean.isEmpty {
+                return clean
+            }
             return xPostFallback(source: nil, rawTitle: rawTitle, url: url)
         }
         if translatedVideo && VideoSiteRunner.isYouTube(url) {

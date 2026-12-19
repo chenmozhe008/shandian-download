@@ -11,6 +11,8 @@ struct VideoLocalizedNameTests {
         #expect(VideoSmartNamer.smartFileStem(rawTitle: title, url: x, config: config, postDescription: post,
                                             uploader: "Secretary Marco Rubio") == "符合条件的美国人可在线首次申领护照 - Secretary Marco Rubio")
         #expect(VideoSmartNamer.smartFileStem(rawTitle: title, url: x, config: config)?.hasPrefix("X 视频 ") == true)
+        #expect(VideoSmartNamer.smartFileStem(rawTitle: "TUPACABRA - Nuremberg 1561 trailer", url: x, config: config,
+                                            postDescription: "纽伦堡1561 - 官方预告片", uploader: "TUPACABRA") == "纽伦堡1561 - 官方预告片 - TUPACABRA")
         let youtube = "https://www.youtube.com/watch?v=abcdefghijk"
         #expect(VideoSmartNamer.smartFileStem(rawTitle: "Introducing GPT-6.3 Astra", url: youtube, config: config,
                                             uploader: "OpenAI", translatedVideo: true) == "介绍 GPT-6.3 Astra - OpenAI")

@@ -2414,9 +2414,14 @@ final class DownloadStore: ObservableObject {
                 guard alert.runModal() == .alertSecondButtonReturn else { return }
             }
             let site = VideoSiteRunner.siteName(link)
+            let xHint = site == "X" ? name.flatMap {
+                let s = VideoSmartNamer.sanitizeFilename($0)
+                return s.isEmpty ? nil : s
+            } : nil
             let title = site == "Facebook" && LinkKind.facebookVideoID(link) != nil
-                ? VideoSmartNamer.facebookTitle(raw: name ?? "", url: link) : link
+                ? VideoSmartNamer.facebookTitle(raw: name ?? "", url: link) : (xHint ?? link)
             var job = VideoJob(url: link, title: title, site: site, options: videoOptions ?? VideoOptions.current, outputDirectory: dir.path)
+            if let xHint { job.suggestedTitle = xHint }
             if isLive { job.isLive = true }
             if let mcpVideoID { job.id = mcpVideoID }
             videoJobs.append(job)

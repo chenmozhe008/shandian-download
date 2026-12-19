@@ -163,6 +163,7 @@ struct VideoJob: Codable, Identifiable {
     var subtitleProcessing: Bool?
     var isLive: Bool?              // 直播流录制标记（没有总大小和自动完成终点）
     var stage: Stage?              // 下载中处在哪一步，界面据此显示（旧记录没有）
+    var suggestedTitle: String?    // 浏览器扩展从引用推文等场景直接识别出的标题与作者
 
     /// 只附在失败记录上，旧版 videos.json 无此字段，可继续读取。
     var failureContext: Diagnostics.Context?
@@ -1188,7 +1189,11 @@ final class VideoSiteRunner: @unchecked Sendable {
         if finished.state == .done && (VideoSmartNamer.isXPost(finished.url) || finished.site == "Instagram"),
            state.allCompletedFilePaths.count > 1 {
             guard lock.withLock({ transfers[id]?.cancelled == false }) else { throw CancellationError() }
-            let smartStem = VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig,
+            let hinted = finished.site == "X" ? finished.suggestedTitle.flatMap {
+                let s = VideoSmartNamer.sanitizeFilename($0)
+                return s.isEmpty ? nil : s
+            } : nil
+            let smartStem = hinted ?? VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig,
                                                           postDescription: state.xPostDescription,
                                                           uploader: state.mediaUploader,
                                                           translatedVideo: finished.options?.subtitleMode == .translate)
@@ -1235,7 +1240,10 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
         guard lock.withLock({ transfers[id]?.cancelled == false }) else { throw CancellationError() }
         if canRename, finished.state == .done, finished.site != "Facebook", let path = finished.filePath,
-           let smartStem = VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig,
+           let smartStem = (finished.site == "X" ? finished.suggestedTitle.flatMap {
+               let s = VideoSmartNamer.sanitizeFilename($0)
+               return s.isEmpty ? nil : s
+           } : nil) ?? VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig,
                                                         postDescription: state.xPostDescription,
                                                         uploader: state.mediaUploader,
                                                         translatedVideo: finished.options?.subtitleMode == .translate) {
@@ -1887,6 +1895,8 @@ final class JobState: @unchecked Sendable {
                 if job.site == "Facebook" {
                     facebookRawTitle = raw
                     job.title = resolvedFacebookTitle(raw: raw)
+                } else if job.site == "X", let hinted = job.suggestedTitle, !hinted.isEmpty {
+                    job.title = hinted
                 } else {
                     job.title = raw
                 }
