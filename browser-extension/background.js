@@ -658,21 +658,48 @@ async function launchApp(tabId) {
 
 // tabId：传了就表示是用户主动点的，App 没开时自动打开它；浏览器自动接管的下载不传，App 没开就让浏览器自己下
 async function sendToApp(url, referrer, name, tabId, mediaType, size) {
+  globalThis.__shandianLastSendError = null;
   const headers = url.startsWith("http") ? await headersFor(url, referrer) : {};
   const cookies = url.startsWith("http") ? await loginCookies(url, referrer) : undefined;
   const body = { url, headers, cookies, name, mediaType };
   if (Number.isSafeInteger(size) && size > 0) body.size = size;
-  const post = () => fetch(APP, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  }).then((r) => r.ok);
+  const postOnce = async () => {
+    const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(5000)
+      : undefined;
+    const r = await fetch(APP, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
+    });
+    if (r.ok) { globalThis.__shandianLastSendError = null; return true; }
+    globalThis.__shandianLastSendError = "rejected";
+    return false;
+  };
+  const postWithRetry = async () => {
+    try {
+      return await postOnce();
+    } catch (err) {
+      const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+      globalThis.__shandianLastSendError = isTimeout ? "timeout" : "offline";
+      // 本机网关偶发休眠唤醒抖动时静默重试一次
+      await new Promise((r) => setTimeout(r, 250));
+      try {
+        return await postOnce();
+      } catch (err2) {
+        const retryTimeout = err2?.name === "TimeoutError" || err2?.name === "AbortError";
+        globalThis.__shandianLastSendError = retryTimeout ? "timeout" : "offline";
+        throw err2;
+      }
+    }
+  };
   try {
-    return await post();
+    return await postWithRetry();
   } catch (_) {
-    // App 没开
+    // App 没开或本机服务暂不可达
     if (tabId === undefined || !(await launchApp(tabId))) return false;
-    return post().catch(() => false);
+    return postOnce().catch(() => false);
   }
 }
 
@@ -1153,7 +1180,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   }
   if (msg.type === "downloadPage") {
     // 工具栏面板会带 tabId；视频上的「下载」按钮从页面里发来，用发送它的标签页
-    chrome.tabs.get(msg.tabId ?? _sender.tab?.id).then((tab) => downloadVideoInTab(tab, msg.requireVideo, msg.douyinID, msg.xPostURL, msg.targetURL)).then((ok) => reply({ ok: ok === true, noVideo: ok === null })).catch(() => reply({ ok: false }));
+    globalThis.__shandianLastSendError = null;
+    chrome.tabs.get(msg.tabId ?? _sender.tab?.id)
+      .then((tab) => downloadVideoInTab(tab, msg.requireVideo, msg.douyinID, msg.xPostURL, msg.targetURL))
+      .then((ok) => reply({
+        ok: ok === true,
+        noVideo: ok === null,
+        reason: ok === true ? undefined : (ok === null ? "no_video" : (globalThis.__shandianLastSendError || "app_error")),
+      }))
+      .catch(() => reply({ ok: false, reason: "tab_error" }));
     return true; // 异步回复
   }
   if (msg.type === "startCapture") {
@@ -1308,14 +1343,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   }
   if (msg.type === "downloadMedia") {
     const item = msg.item;
-    if (!item || !/^https?:/i.test(item.url) || !["视频", "音频", "字幕"].includes(item.kind) || !/^[a-z0-9]{2,5}$/.test(item.ext)) { reply({ ok: false }); return; }
+    if (!item || !/^https?:/i.test(item.url) || !["视频", "音频", "字幕"].includes(item.kind) || !/^[a-z0-9]{2,5}$/.test(item.ext)) { reply({ ok: false, reason: "rejected" }); return; }
+    globalThis.__shandianLastSendError = null;
     if (item.ext === "vimeo" || item.ext === "yt") {
-      sendToApp(item.url, item.url, undefined, msg.tabId).then(ok => reply({ ok })).catch(() => reply({ ok: false }));
+      sendToApp(item.url, item.url, undefined, msg.tabId)
+        .then(ok => reply({ ok, reason: ok ? undefined : (globalThis.__shandianLastSendError || "app_error") }))
+        .catch(() => reply({ ok: false, reason: "app_error" }));
       return true;
     }
     const stream = item.stream === true || ["m3u8", "mpd"].includes(item.ext);
     const name = stream ? undefined : mediaDownloadName(item);
-    sendToApp(item.url, item.referrer, name, msg.tabId, stream ? "stream" : undefined).then(ok => reply({ ok })).catch(() => reply({ ok: false }));
+    sendToApp(item.url, item.referrer, name, msg.tabId, stream ? "stream" : undefined)
+      .then(ok => reply({ ok, reason: ok ? undefined : (globalThis.__shandianLastSendError || "app_error") }))
+      .catch(() => reply({ ok: false, reason: "app_error" }));
     return true;
   }
   if (msg.type === "scanHuggingFace") {
@@ -1450,8 +1490,24 @@ chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
   if (await linkPikPak(tabId)) linkTabs.delete(tabId);
 });
 
-chrome.tabs.query?.({ url: ["*://x.com/*", "*://*.x.com/*", "*://twitter.com/*", "*://*.twitter.com/*"] })
-  ?.then?.((tabs) => { for (const t of tabs) if (t.id) ensureXVideoButton(t.id, t.url); })
+const VIDEO_BUTTON_URLS = [
+  "*://*.douyin.com/*", "*://*.xiaohongshu.com/*", "*://*.bilibili.com/*",
+  "*://*.youtube.com/*", "*://*.youtube-nocookie.com/*",
+  "*://x.com/*", "*://*.x.com/*", "*://twitter.com/*", "*://*.twitter.com/*",
+  "*://*.weibo.com/*", "*://*.ixigua.com/*", "*://*.kuaishou.com/*",
+  "*://*.vimeo.com/*", "*://*.xinpianchang.com/*", "*://*.facebook.com/*",
+  "*://*.instagram.com/*", "*://*.vjshi.com/*", "*://*.pixabay.com/*",
+  "*://movie.douban.com/trailer/*",
+];
+
+async function refreshVideoButton(tabId) {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["facebook-media.js", "video-button.js"] });
+  } catch (_) {}
+}
+
+chrome.tabs.query?.({ url: VIDEO_BUTTON_URLS })
+  ?.then?.((tabs) => { for (const t of tabs) if (t.id) refreshVideoButton(t.id); })
   ?.catch?.(() => {});
 
 async function linkPikPak(tabId) {
