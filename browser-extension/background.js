@@ -537,6 +537,10 @@ async function downloadVideoInTab(tab, requireVideo = false, clickedDouyinID = n
   if (/^https?:\/\/movie\.douban\.com\/trailer\/\d+\/?(?:[?#]|$)/i.test(tab.url)) {
     return requireVideo ? null : sendToApp(tab.url, tab.url, undefined, tab.id);
   }
+  if (/^https?:\/\/(?:[\w-]+\.)*xinpianchang\.com\/a\d+(?:\/|$|\?|#)/i.test(tab.url) ||
+      /^https?:\/\/(?:[\w-]+\.)*vimeo\.com\/\d+(?:\/|$|\?|#)/i.test(tab.url)) {
+    return requireVideo ? null : sendToApp(tab.url, tab.url, undefined, tab.id);
+  }
   const picked = await pickInTab(tab.id, clickedDouyinID);
   if (/(^|\.)douyin\.com$/.test(new URL(tab.url).hostname)) {
     // 只交所选作品；不拿整页、推荐视频或网络检测里最后一条充数。
