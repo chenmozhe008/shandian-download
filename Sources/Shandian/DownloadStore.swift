@@ -4376,6 +4376,7 @@ final class DownloadStore: ObservableObject {
                     mediaItemIndex: j.mediaItemIndex, mediaItemCount: j.mediaItemCount,
                     isLive: j.isLive == true, progressOverride: j.progress)
         if j.state == .failed { it.failureContext = j.failureContext }
+        it.link = j.url
         it.isAudioOnly = j.options?.audioOnly == true
         if j.state == .done, j.subtitleProcessing == true {
             let label = j.stage == .transcribing ? L("正在转写语音") : L("正在翻译字幕")

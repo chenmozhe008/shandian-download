@@ -1693,34 +1693,50 @@ struct FailurePillButton: View {
     let role: FailurePillRole
     var helpText: String? = nil
     let action: () -> Void
+    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
             Text(L(title))
                 .font(.system(size: 12, weight: role == .primary ? .semibold : .medium))
-                .foregroundStyle(role == .primary ? Color.white : (role == .tinted ? Theme.tint : Theme.sub))
-                .padding(.horizontal, 10)
+                .foregroundStyle(foreground)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 5)
                 .background(background)
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
         .fixedSize()
+        .onHover { inside in
+            hovered = inside
+            if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+        }
+        .onDisappear { if hovered { hovered = false; NSCursor.pop() } }
         .help(helpText.map(L) ?? L(title))
+    }
+
+    private var foreground: Color {
+        switch role {
+        case .primary: Color.white
+        case .tinted: Theme.tint
+        case .subtle: Theme.text.opacity(hovered ? 0.96 : 0.82)
+        }
     }
 
     @ViewBuilder
     private var background: some View {
         switch role {
         case .primary:
-            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.tint)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Theme.tint.opacity(hovered ? 0.88 : 1.0))
         case .tinted:
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Theme.tint.opacity(0.08))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.tint.opacity(0.28), lineWidth: 1))
+                .fill(Theme.tint.opacity(hovered ? 0.14 : 0.08))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.tint.opacity(hovered ? 0.45 : 0.30), lineWidth: 1))
         case .subtle:
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
+                .fill(hovered ? Color.primary.opacity(0.06) : Theme.raised)
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(hovered ? 0.28 : 0.18), lineWidth: 1))
         }
     }
 }
@@ -1729,6 +1745,7 @@ struct FailurePillButton: View {
 struct VideoFailureAction: View {
     let message: String
     var browserURL: URL? = nil
+    var siteName: String? = nil
     let retry: () -> Void
     let export: () -> Void
 
@@ -1738,11 +1755,18 @@ struct VideoFailureAction: View {
             || lower.contains("sign in") || lower.contains("login") || lower.contains("browser")
     }
 
+    private var openTitle: String {
+        if let siteName, !siteName.isEmpty, !siteName.contains(".") {
+            return String(format: L("在 %@ 打开"), siteName)
+        }
+        return L("在浏览器打开")
+    }
+
     var body: some View {
         let repair = Diagnostics.canRepair(message)
         HStack(spacing: 8) {
             if let browserURL, needsBrowserLogin {
-                FailurePillButton(title: "在浏览器打开", role: .primary, helpText: "在默认浏览器打开原视频页，登录后可通过扩展自动同步并下载。") {
+                FailurePillButton(title: openTitle, role: .primary, helpText: "在默认浏览器打开原视频页，登录后可通过扩展自动同步并下载。") {
                     NSWorkspace.shared.open(browserURL)
                 }
             } else if repair {
@@ -1854,7 +1878,7 @@ struct TaskRow: View {
                             }
                         } else if case .video = item.source, Diagnostics.failureMessage(for: item) != nil,
                                   LinkKind.douyinBrowserURL(item.link) == nil, !m.contains("字幕") {
-                            VideoFailureAction(message: m, browserURL: browserURL, retry: { store.retry(item) },
+                            VideoFailureAction(message: m, browserURL: browserURL, siteName: item.origin, retry: { store.retry(item) },
                                                export: { store.exportDiagnostics(for: item) })
                         } else if m.contains("设置") || m.contains("组件") || m.contains("FFmpeg") || m.contains("科学上网") || m.contains("字幕") {
                             FailurePillButton(title: "打开设置", role: .tinted) {
