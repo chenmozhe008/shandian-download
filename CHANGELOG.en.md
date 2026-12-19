@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.0-dev.21 · 2026-12-19（开发版）
+
+- Extension page scanning now detects embedded Vimeo and YouTube players on third-party websites and lists them ahead of subtitle tracks for direct HD download.
+
 ## 1.1.0-dev.20 · 2026-12-19（开发版）
 
 - Added a clear note on Xinpianchang task confirmations and hover download button tooltips stating downloads follow the player's currently selected quality.
