@@ -1224,7 +1224,7 @@ struct EmptyState: View {
 
     private let capabilities = [
         Capability(id: "video", icon: "play.rectangle", title: "视频网站",
-                   lines: ["B 站 · 抖音 · 小红书", "微信视频号 · 新片场", "微博 · YouTube · X", "Instagram · Facebook"]),
+                   lines: ["B 站 · 抖音 · 小红书", "微信视频号 · 新片场 · 微博", "YouTube · X · Vimeo", "Instagram · Facebook"]),
         Capability(id: "cloud", icon: "cloud", title: "网盘直接下载",
                    lines: ["百度网盘 · 阿里云盘", "夸克网盘 · PikPak 云盘"]),
         Capability(id: "links", icon: "link", title: "种子与直链",

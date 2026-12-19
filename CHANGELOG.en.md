@@ -1,5 +1,10 @@
 # What's New
 
+## 1.1.0-dev.18 · 2026-12-19（开发版）
+
+- Added Vimeo to the homepage Video Sites card and grouped domestic and international platforms cleanly into two rows each.
+- Routed Xinpianchang and Vimeo work pages directly by page URL from the browser extension so the New Task window shows quality selection and friendly titles.
+
 ## 1.1.0-dev.17 · 2026-12-19（开发版）
 
 - Fixed Vimeo still returning 403 Forbidden after signing in and syncing cookies by using Chrome TLS impersonation during extraction.
