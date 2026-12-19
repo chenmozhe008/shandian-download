@@ -312,4 +312,11 @@ struct MacInterfaceRegressionTests {
         #expect(formatted.count <= MenuBarMenu.maxTitleLength + 6)
         #expect(MenuBarMenu.taskRow(title: "line1\n  line2", progress: 1.5) == "line1 line2  100%")
     }
+
+    @Test func quitPolicyKeepsMenuBarAliveOnCommandQWhenIdle() {
+        #expect(QuitPolicy.action(for: .commandQ, activeCount: 0) == .hideToMenuBar)
+        #expect(QuitPolicy.action(for: .commandQ, activeCount: 2) == .confirmActive)
+        #expect(QuitPolicy.action(for: .menuBar, activeCount: 0) == .terminate)
+        #expect(QuitPolicy.action(for: .menuBar, activeCount: 1) == .confirmActive)
+    }
 }
