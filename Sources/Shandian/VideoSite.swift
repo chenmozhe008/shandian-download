@@ -63,9 +63,16 @@ struct VideoOptions: Codable, Equatable {
     static var current: VideoOptions {
         get {
             let saved = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(VideoOptions.self, from: $0) }
-            return (saved ?? VideoOptions()).withoutSubtitles
+            return (saved ?? VideoOptions()).persisted
         }
-        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue.withoutSubtitles), forKey: key) }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue.persisted), forKey: key) }
+    }
+
+    /// 持久化只保留画质偏好；字幕与「仅音频」属于低频单次选项，下次新建任务默认回到视频，避免误下成纯音频。
+    var persisted: VideoOptions {
+        var options = withoutSubtitles
+        options.audioOnly = false
+        return options
     }
 
     var withoutSubtitles: VideoOptions {

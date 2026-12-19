@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.0-dev.10 · 2026-12-19（开发版）
+
+- Stopped persisting the Audio Only toggle as the default for new video tasks; only the quality preference is remembered so subsequent video downloads stay video by default.
+
 ## 1.1.0-dev.9 · 2026-12-19（开发版）
 
 - Audio-only downloads and audio files now always display a dedicated waveform audio card instead of a video cover thumbnail.
