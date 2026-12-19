@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.3 · 2026-12-19（开发版）
+
+- Hardened error handling across all extension content scripts and the background worker: stale listeners detach cleanly after updates, context menu recreation and storage reads swallow transient runtime errors, reducing spurious "Errors" badges on the browser Extensions page.
+
 ## 1.1.1-dev.2 · 2026-12-19（开发版）
 
 - Improved hover download button recovery and error guidance on long-idle pages: automatically retries once on extension wake-up or transient app connection hiccups, refreshes open supported tabs after extension updates while retiring stale buttons, and displays specific next steps (refresh page, open Shandian, timeout, or no video found) instead of a generic failure message.
