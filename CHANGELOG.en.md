@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.0-dev.17 · 2026-12-19（开发版）
+
+- Fixed Vimeo still returning 403 Forbidden after signing in and syncing cookies by using Chrome TLS impersonation during extraction.
+
 ## 1.1.0-dev.16 · 2026-12-19（开发版）
 
 - Fixed video tasks missing their original URL so login-required failures now show a clear site-specific button (such as "Open on Vimeo").
@@ -15,7 +19,7 @@
 
 - Added browser extension login cookie sync for Vimeo (stored locally only) to fix Vimeo videos requiring sign-in; unauthenticated failures now show a clear localized message and diagnostic code.
 
-## 1.1.0 · 2026-12-19
+## 1.1.0-dev.13 · 2026-12-19（开发版）
 
 - Added a "Show Icon in Dock" toggle in Settings (on by default). When off, the Dock icon appears only while a window is open and stays hidden in the menu bar otherwise; browser-triggered downloads reliably bring the main window to the front.
 - Improved the menu bar status item: fits text tightly to remove trailing gaps while keeping digits steady; shows transcription and translation progress when idle from downloads, stage labels (Resolving, Waiting, Merging, Converting) during preparation and post-processing, and a system notification when translation completes; dropdown items jump straight to the active task.
