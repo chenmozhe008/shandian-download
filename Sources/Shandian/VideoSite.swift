@@ -1189,13 +1189,12 @@ final class VideoSiteRunner: @unchecked Sendable {
         if finished.state == .done && (VideoSmartNamer.isXPost(finished.url) || finished.site == "Instagram"),
            state.allCompletedFilePaths.count > 1 {
             guard lock.withLock({ transfers[id]?.cancelled == false }) else { throw CancellationError() }
-            let hinted = finished.site == "X" ? finished.suggestedTitle.flatMap {
-                let s = VideoSmartNamer.sanitizeFilename($0)
-                return s.isEmpty ? nil : s
-            } : nil
-            let smartStem = hinted ?? VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig,
-                                                          postDescription: state.xPostDescription,
-                                                          uploader: state.mediaUploader,
+            let quotedHint = finished.site == "X" ? finished.suggestedTitle.map(VideoSmartNamer.splitQuotedHint) : nil
+            let smartRaw = quotedHint.map { hint in hint.author.map { "\($0) - \(hint.body)" } ?? hint.body } ?? finished.title
+            let smartStem = VideoSmartNamer.smartFileStem(rawTitle: smartRaw,
+                                                          url: finished.url, config: subtitleConfig,
+                                                          postDescription: quotedHint?.body ?? state.xPostDescription,
+                                                          uploader: quotedHint?.author ?? state.mediaUploader,
                                                           translatedVideo: finished.options?.subtitleMode == .translate)
             let bundleTitle = smartStem ?? finished.title
             if let grouped = Self.bundlePostFiles(state.allCompletedFilePaths, title: bundleTitle, root: rootDir, renameItems: smartStem != nil) {
@@ -1240,13 +1239,14 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
         guard lock.withLock({ transfers[id]?.cancelled == false }) else { throw CancellationError() }
         if canRename, finished.state == .done, finished.site != "Facebook", let path = finished.filePath,
-           let smartStem = (finished.site == "X" ? finished.suggestedTitle.flatMap {
-               let s = VideoSmartNamer.sanitizeFilename($0)
-               return s.isEmpty ? nil : s
-           } : nil) ?? VideoSmartNamer.smartFileStem(rawTitle: finished.title, url: finished.url, config: subtitleConfig,
-                                                        postDescription: state.xPostDescription,
-                                                        uploader: state.mediaUploader,
-                                                        translatedVideo: finished.options?.subtitleMode == .translate) {
+           let smartStem = { () -> String? in
+               let quotedHint = finished.site == "X" ? finished.suggestedTitle.map(VideoSmartNamer.splitQuotedHint) : nil
+               let raw = quotedHint.map { hint in hint.author.map { "\($0) - \(hint.body)" } ?? hint.body } ?? finished.title
+               return VideoSmartNamer.smartFileStem(rawTitle: raw, url: finished.url, config: subtitleConfig,
+                                                    postDescription: quotedHint?.body ?? state.xPostDescription,
+                                                    uploader: quotedHint?.author ?? state.mediaUploader,
+                                                    translatedVideo: finished.options?.subtitleMode == .translate)
+           }() {
             guard lock.withLock({ transfers[id]?.cancelled == false }) else { throw CancellationError() }
             let renamed = VideoSmartNamer.renameIfNeeded(video: URL(fileURLWithPath: path), newStem: smartStem, rootDir: rootDir)
             finished.filePath = renamed.path
@@ -1896,7 +1896,9 @@ final class JobState: @unchecked Sendable {
                     facebookRawTitle = raw
                     job.title = resolvedFacebookTitle(raw: raw)
                 } else if job.site == "X", let hinted = job.suggestedTitle, !hinted.isEmpty {
-                    job.title = hinted
+                    let parsed = VideoSmartNamer.splitQuotedHint(hinted)
+                    let normalized = parsed.author.map { "\($0) - \(parsed.body)" } ?? parsed.body
+                    job.title = VideoSmartNamer.cleanFileStem(rawTitle: normalized, url: job.url) ?? hinted
                 } else {
                     job.title = raw
                 }
