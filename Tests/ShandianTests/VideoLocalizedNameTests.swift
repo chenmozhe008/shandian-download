@@ -37,6 +37,12 @@ struct VideoLocalizedNameTests {
         let state = JobState(job)
         _ = state.apply(#"SDUPLOADER "OpenAI & 频道""#)
         #expect(state.mediaUploader == "OpenAI & 频道")
+
+        let xJob = VideoJob(url: "https://x.com/0xmts/status/2134001691330761126/video/1", title: "X 视频 · @0xmts", site: "X")
+        let xState = JobState(xJob)
+        let updated = xState.apply("SDTITLE matias - Last year I took my mom to Alcatraz, it was her first time in San Francisco and yesterday I gave Astra 6.3 fifty photos")
+        #expect(updated?.title == "Last year I took my mom to Alcatraz - matias")
+        #expect(xState.extractedTitle?.contains("Astra 6.3 fifty photos") == true)
         _ = state.apply(#"SDUPLOADER "NA""#)
         #expect(state.mediaUploader == "OpenAI & 频道")
     }
