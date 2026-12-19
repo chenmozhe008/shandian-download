@@ -166,16 +166,19 @@
       if(reply?.ok){page.searchParams.delete("shandian-refresh");history.replaceState(null,"",page.href);}
     }).catch(()=>{});
   } catch {}
-  chrome.storage.local.get(setting).then((saved) => {
-    enabled = saved[setting] !== false;
-    mount();
-  });
-  chrome.storage.onChanged.addListener((c) => {
-    if (c[setting]) {
-      enabled = c[setting].newValue !== false;
+  try {
+    chrome.storage?.local?.get?.(setting)?.then?.((saved) => {
+      enabled = saved?.[setting] !== false;
       mount();
-    }
-  });
+    })?.catch?.(() => {});
+    chrome.storage?.onChanged?.addListener?.((c) => {
+      if (!chrome.runtime?.id) return;
+      if (c[setting]) {
+        enabled = c[setting].newValue !== false;
+        mount();
+      }
+    });
+  } catch (_) {}
   // 网盘是单页应用，工具栏随选择反复重建
   new MutationObserver(mount).observe(document.documentElement, { childList: true, subtree: true });
 })();

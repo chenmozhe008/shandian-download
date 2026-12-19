@@ -1037,7 +1037,7 @@ async function main() {
   box.checked = takeover;
   box.onchange = async () => {
     await chrome.storage.local.set({ takeover: box.checked });
-    chrome.runtime.sendMessage({ type: "refreshBadge" });
+    chrome.runtime.sendMessage({ type: "refreshBadge" })?.catch?.(() => {});
   };
   const videoButtonBox = document.getElementById("video-button");
   if (videoButtonBox) {

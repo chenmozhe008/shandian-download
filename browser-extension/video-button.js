@@ -57,14 +57,17 @@
   // 信息流里的小预览不出按钮（素材站卡片尺寸较小，允许 ≥ 180×100；X 多视频并排卡片允许 ≥ 240×160）
   const MIN_WIDTH = isStockSite ? 180 : isX ? 240 : 400, MIN_HEIGHT = isStockSite ? 100 : isX ? 160 : 225;
   let buttonEnabled = true;
-  chrome.storage?.local?.get?.("showVideoButton").then?.((res) => {
-    if (res?.showVideoButton === false) { buttonEnabled = false; hide(true); }
-  }).catch?.(() => {});
-  chrome.storage?.onChanged?.addListener?.((changes, area) => {
-    if (area !== "local" || !changes.showVideoButton) return;
-    buttonEnabled = changes.showVideoButton.newValue !== false;
-    if (!buttonEnabled) hide(true);
-  });
+  try {
+    chrome.storage?.local?.get?.("showVideoButton")?.then?.((res) => {
+      if (res?.showVideoButton === false) { buttonEnabled = false; hide(true); }
+    })?.catch?.(() => {});
+    chrome.storage?.onChanged?.addListener?.((changes, area) => {
+      if (!chrome.runtime?.id) { retire(); return; }
+      if (area !== "local" || !changes.showVideoButton) return;
+      buttonEnabled = changes.showVideoButton.newValue !== false;
+      if (!buttonEnabled) hide(true);
+    });
+  } catch (_) {}
   const host = document.createElement("div");
   host.style.cssText = "all: initial; position: fixed; z-index: 2147483647; top: 0; left: 0; display: none; transform: translateX(-100%);";
   const root = host.attachShadow({ mode: "closed" });

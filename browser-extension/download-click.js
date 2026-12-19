@@ -33,10 +33,22 @@
     setTimeout(() => note.remove(), 6000);
   }
 
+  function detach() {
+    document.removeEventListener?.("click", rememberDownloadClick, true);
+    document.removeEventListener?.("auxclick", rememberDownloadClick, true);
+    document.removeEventListener?.("keydown", rememberDownloadKey, true);
+  }
+
+  const isContextDead = (err) => /Extension context invalidated/i.test(String(err?.message || err));
+
   function safeSend(message) {
     try {
-      chrome.runtime.sendMessage(message)?.catch?.(() => {});
-    } catch (_) {}
+      chrome.runtime.sendMessage(message)?.catch?.((err) => {
+        if (isContextDead(err)) detach();
+      });
+    } catch (err) {
+      if (isContextDead(err)) detach();
+    }
   }
 
   function rememberDownloadClick(event) {
@@ -50,8 +62,9 @@
       try {
         void chrome.runtime.sendMessage({ type: "githubReleasePackage", url: link.href, time: now })
           .then(result => { if (!result?.handled) showUncertainHandoff(); })
-          .catch(showUncertainHandoff);
-      } catch (_) {
+          .catch((err) => { if (isContextDead(err)) detach(); showUncertainHandoff(); });
+      } catch (err) {
+        if (isContextDead(err)) detach();
         showUncertainHandoff();
       }
       return;

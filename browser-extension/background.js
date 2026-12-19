@@ -42,17 +42,21 @@ chrome.alarms.create("shandian-ping", { periodInMinutes: 10 });
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === "shandian-ping") ping(); });
 
 async function enabled() {
-  const { takeover = true } = await chrome.storage.local.get("takeover");
-  return takeover;
+  try {
+    const { takeover = true } = await chrome.storage.local.get("takeover");
+    return takeover;
+  } catch (_) { return true; }
 }
 
 async function refreshBadge() {
-  const on = await enabled();
-  const snapshot = await chrome.storage.session?.get(null).catch(() => ({})) || {};
-  const needsReview = Object.entries(snapshot).some(([key, value]) => key.startsWith("browser-handoff:") && value?.needsReview);
-  await chrome.action.setBadgeText({ text: needsReview ? "!" : (on ? "" : T("关")) });
-  await chrome.action.setBadgeBackgroundColor({ color: "#8E8E93" });
-  await chrome.action.setTitle({ title: on ? T("闪电全能下载") : T("闪电全能下载：接管下载已关闭") });
+  try {
+    const on = await enabled();
+    const snapshot = await chrome.storage.session?.get(null).catch(() => ({})) || {};
+    const needsReview = Object.entries(snapshot).some(([key, value]) => key.startsWith("browser-handoff:") && value?.needsReview);
+    await chrome.action.setBadgeText({ text: needsReview ? "!" : (on ? "" : T("关")) });
+    await chrome.action.setBadgeBackgroundColor({ color: "#8E8E93" });
+    await chrome.action.setTitle({ title: on ? T("闪电全能下载") : T("闪电全能下载：接管下载已关闭") });
+  } catch (_) {}
 }
 
 // 网盘、登录后才能下的文件要带上浏览器的 Cookie、来源页和 UA，内核才能以同样身份下载
@@ -1425,9 +1429,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     })().then(reply).catch(() => reply({ ok: false }));
     return true;
   }
-  if (msg.type === "refreshBadge") refreshBadge();
+  if (msg.type === "refreshBadge") { refreshBadge().catch?.(() => {}); }
   if (msg.type === "linkPikPak") {
-    linkPikPak(msg.tabId).then((ok) => reply({ ok }));
+    linkPikPak(msg.tabId).then((ok) => reply({ ok })).catch(() => reply({ ok: false }));
     return true;
   }
 });
@@ -1441,23 +1445,26 @@ async function restoreGitHubDownloadClickListeners() {
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   void restoreGitHubDownloadClickListeners().catch(() => {});
-  await chrome.contextMenus.removeAll();   // 更新扩展时旧菜单还在，先清掉再建
-  chrome.contextMenus.create({ id: "shandian", title: T("用闪电全能下载"), contexts: ["link", "video", "audio"] });
-  // 抖音、小红书页面上任何地方右键都有，不用找视频元素
-  chrome.contextMenus.create({
-    id: "shandian-page", title: T("用闪电全能下载这个视频"), contexts: ["page", "frame", "image"],
-    documentUrlPatterns: ["*://*.douyin.com/*", "*://*.xiaohongshu.com/*", "*://*.xinpianchang.com/*", "*://*.vimeo.com/*"],
-  });
-  refreshBadge();
-  ping();
+  try { await chrome.contextMenus.removeAll(); } catch (_) {}   // 更新扩展时旧菜单还在，先清掉再建
+  const swallowMenuError = () => { void chrome.runtime?.lastError; };
+  try {
+    chrome.contextMenus.create({ id: "shandian", title: T("用闪电全能下载"), contexts: ["link", "video", "audio"] }, swallowMenuError);
+    // 抖音、小红书页面上任何地方右键都有，不用找视频元素
+    chrome.contextMenus.create({
+      id: "shandian-page", title: T("用闪电全能下载这个视频"), contexts: ["page", "frame", "image"],
+      documentUrlPatterns: ["*://*.douyin.com/*", "*://*.xiaohongshu.com/*", "*://*.xinpianchang.com/*", "*://*.vimeo.com/*"],
+    }, swallowMenuError);
+  } catch (_) {}
+  refreshBadge().catch?.(() => {});
+  ping().catch?.(() => {});
   if (details?.reason === "install") {
     try { await chrome.tabs.create({ url: chrome.runtime.getURL("welcome.html") }); } catch (_) {}
   }
 });
 chrome.runtime.onStartup.addListener(() => {
   void restoreGitHubDownloadClickListeners().catch(() => {});
-  refreshBadge();
-  ping();
+  refreshBadge().catch?.(() => {});
+  ping().catch?.(() => {});
 });
 
 // 把浏览器里已经登录着的 PikPak 关联到闪电全能下载（App 用 mypikpak.com/drive/#shandian-link 打开这个页面）。
