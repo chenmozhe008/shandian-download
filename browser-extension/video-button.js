@@ -19,6 +19,7 @@
   const isPixabay = /(^|\.)pixabay\.com$/.test(hostName);
   const isX = /(^|\.)(x|twitter)\.com$/.test(hostName);
   const isYouTube = /(^|\.)youtube\.com$/.test(hostName);
+  const isXinpianchang = /(^|\.)xinpianchang\.com$/.test(hostName);
   const isFacebook = typeof facebookVideoSelection === "function" && facebookVideoSelection(location.href).facebook;
   const facebookDetailHelp = zh ? "未确认这条视频，请打开详情或复制分享链接" : "Video unconfirmed. Open its details or copy its share link";
   const facebookDetailAction = zh ? "打开这条视频的详情" : "Open this video's detail page";
@@ -47,6 +48,11 @@
   `;
   const button = document.createElement("button");
   button.type = "button";
+  if (isXinpianchang) {
+    button.title = zh
+      ? "按网页当前清晰度下载；如需更高画质，请先在播放器切换后再点下载"
+      : "Downloads at the player's current quality. Switch quality first for higher resolution.";
+  }
   root.append(style, button);
   let video = null, busy = false, hideTimer = 0, lastMove = 0, facebookFallback = null, fallbackTimer = 0;
 

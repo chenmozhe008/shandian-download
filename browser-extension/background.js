@@ -146,16 +146,15 @@ function pickPlayingVideo(clickedDouyinID) {
       return { src, title: document.title, ext };
     }
   }
-  // 新片场：页面有防爬挑战，yt-dlp 直接请求会被 444/403 拦截；在已通过校验的浏览器页面里读取最高画质直链与片名
+  // 新片场：页面有防爬校验，yt-dlp 直接请求会被 444/403 拦截；直接取已登录页面里当前播放器所选清晰度的直链与作品标题
   if (/(^|\.)xinpianchang\.com$/.test(location.hostname)) {
-    try {
-      const detail = window.__NEXT_DATA__?.props?.pageProps?.detail;
-      const list = [...(detail?.video?.content?.progressive || [])].filter((x) => x?.url && /^https?:/i.test(x.url));
-      if (list.length) {
-        const best = list.sort((a, b) => ((b.height || b.quality || 0) - (a.height || a.quality || 0)) || ((b.bitrate || 0) - (a.bitrate || 0)))[0];
-        return { src: best.url, title: detail?.title || document.title };
-      }
-    } catch (_) {}
+    const vids = [...document.querySelectorAll("video")].sort((a, b) => (b.paused ? 0 : 1e9) + area(b) - ((a.paused ? 0 : 1e9) + area(a)));
+    for (const v of vids) {
+      if (area(v) === 0) continue;
+      const srcs = [v.currentSrc, v.src, ...[...v.querySelectorAll("source")].map((s) => s.src)];
+      const src = srcs.find((x) => x && /^https?:/.test(x));
+      if (src) return { src, title: document.title.replace(/\s*[-|–]\s*新片场.*$/, "").trim() || document.title };
+    }
   }
   // 小红书：播放器是 blob，但页面数据里有视频直链（不用再等下载工具读 19 秒网页）
   try {
