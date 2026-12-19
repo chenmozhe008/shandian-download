@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.0-dev.13 · 2026-12-19（开发版）
+
+- Added quit protection: pressing Command+Q when idle hides windows to the menu bar without quitting the background app; when downloads, transcription, or translation are active, a dialog lets you keep running in background or quit anyway. Choosing Quit from the menu bar icon exits normally, and system shutdowns or auto-updates are never blocked.
+
 ## 1.1.0-dev.12 · 2026-12-19（开发版）
 
 - Standardized bottom notice bars with slightly taller height, consistent spacing and width, regular-sized action buttons, and a unified close button style.

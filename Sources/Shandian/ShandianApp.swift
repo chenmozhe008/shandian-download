@@ -39,6 +39,16 @@ struct ShandianApp: App {
                 Toggle(L("显示侧栏快捷键提示"), isOn: $showSidebarTabHint)
             }
             CommandGroup(after: .appSettings) { BrowserMenuButton() }
+            CommandGroup(replacing: .appTermination) {
+                Button(L("收起到菜单栏")) {
+                    QuitCoordinator.handle(.commandQ, store: store)
+                }
+                .keyboardShortcut("q", modifiers: .command)
+                Divider()
+                Button(L("退出闪电全能下载")) {
+                    QuitCoordinator.handle(.menuBar, store: store)
+                }
+            }
         }
 
         Settings {
@@ -108,6 +118,67 @@ private struct AboutMenuButton: View {
 enum DockIconPolicy {
     static func activationPolicy(showInDock: Bool, hasVisibleAppWindow: Bool) -> NSApplication.ActivationPolicy {
         (showInDock || hasVisibleAppWindow) ? .regular : .accessory
+    }
+}
+
+enum QuitPolicy: Equatable {
+    enum Trigger { case commandQ, menuBar }
+    enum Action: Equatable { case hideToMenuBar, confirmActive, terminate }
+
+    static func action(for trigger: Trigger, activeCount: Int) -> Action {
+        if activeCount > 0 { return .confirmActive }
+        switch trigger {
+        case .commandQ: return .hideToMenuBar
+        case .menuBar: return .terminate
+        }
+    }
+}
+
+@MainActor
+enum QuitCoordinator {
+    static func activeTaskCount(in store: DownloadStore) -> Int {
+        let downloads = store.items.filter { item in
+            if case .thunder = item.source { return false }
+            return item.isActive
+        }.count
+        let processing = store.items.filter { !$0.isActive && $0.localProcessing != nil }.count
+        return downloads + processing
+    }
+
+    static func hideWindowsToMenuBar() {
+        guard let app = NSApp else { return }
+        for window in app.windows where DockIconVisibility.isManagedAppWindow(window) {
+            if window.isVisible || window.isMiniaturized {
+                window.close()
+            }
+        }
+        DockIconVisibility.sync()
+    }
+
+    static func handle(_ trigger: QuitPolicy.Trigger, store: DownloadStore) {
+        let active = activeTaskCount(in: store)
+        switch QuitPolicy.action(for: trigger, activeCount: active) {
+        case .hideToMenuBar:
+            hideWindowsToMenuBar()
+        case .terminate:
+            NSApp.terminate(nil)
+        case .confirmActive:
+            let alert = NSAlert()
+            alert.messageText = String(format: L("还有 %lld 个任务正在进行中"), Int64(active))
+            alert.informativeText = L("如果只是想收起界面，可以选择「在后台继续运行」。彻底退出会中断当前下载、转写或翻译。")
+            alert.addButton(withTitle: L("在后台继续运行"))
+            alert.addButton(withTitle: L("仍然退出"))
+            alert.addButton(withTitle: L("取消")).keyEquivalent = "\u{1b}"
+            NSApp.activate(ignoringOtherApps: true)
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                hideWindowsToMenuBar()
+            case .alertSecondButtonReturn:
+                NSApp.terminate(nil)
+            default:
+                break
+            }
+        }
     }
 }
 
@@ -536,6 +607,6 @@ struct MenuBarContent: View {
         }
         .keyboardShortcut(",")
         Divider()
-        Button("退出") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        Button("退出") { QuitCoordinator.handle(.menuBar, store: store) }
     }
 }
