@@ -1,5 +1,10 @@
 # What's New
 
+## 1.1.0-dev.16 · 2026-12-19（开发版）
+
+- Fixed video tasks missing their original URL so login-required failures now show a clear site-specific button (such as "Open on Vimeo").
+- Improved surface contrast, borders, text weight, and hover pointer feedback on secondary failure buttons like "Export Redacted Diagnostics…" so they no longer look disabled.
+
 ## 1.1.0-dev.15 · 2026-12-19（开发版）
 
 - Unified friendly fallback titles for all supported video sites (including Vimeo, Xinpianchang, Bilibili, Xiaohongshu, Kuaishou, Weibo, Ixigua, Facebook, and Instagram) instead of raw numeric or hash IDs.
