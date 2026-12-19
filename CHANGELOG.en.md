@@ -1,52 +1,16 @@
 # What's New
 
-## 1.1.0-dev.22 · 2026-12-19（开发版）
-
-- Embedded Vimeo and YouTube players on third-party websites now show the hover download badge even before playback starts.
-
-## 1.1.0-dev.21 · 2026-12-19（开发版）
-
-- Extension page scanning now detects embedded Vimeo and YouTube players on third-party websites and lists them ahead of subtitle tracks for direct HD download.
-
-## 1.1.0-dev.20 · 2026-12-19（开发版）
-
-- Added a clear note on Xinpianchang task confirmations and hover download button tooltips stating downloads follow the player's currently selected quality.
-
-## 1.1.0-dev.19 · 2026-12-19（开发版）
-
-- Fixed Xinpianchang failing with 403/444 due to site anti-bot checks by restoring extraction from the authenticated browser page, preferring the highest quality stream and real work title.
-
-## 1.1.0-dev.18 · 2026-12-19（开发版）
-
-- Added Vimeo to the homepage Video Sites card and grouped domestic and international platforms cleanly into two rows each.
-- Routed Xinpianchang and Vimeo work pages directly by page URL from the browser extension so the New Task window shows quality selection and friendly titles.
-
-## 1.1.0-dev.17 · 2026-12-19（开发版）
-
-- Fixed Vimeo still returning 403 Forbidden after signing in and syncing cookies by using Chrome TLS impersonation during extraction.
-
-## 1.1.0-dev.16 · 2026-12-19（开发版）
-
-- Fixed video tasks missing their original URL so login-required failures now show a clear site-specific button (such as "Open on Vimeo").
-- Improved surface contrast, borders, text weight, and hover pointer feedback on secondary failure buttons like "Export Redacted Diagnostics…" so they no longer look disabled.
-
-## 1.1.0-dev.15 · 2026-12-19（开发版）
-
-- Unified friendly fallback titles for all supported video sites (including Vimeo, Xinpianchang, Bilibili, Xiaohongshu, Kuaishou, Weibo, Ixigua, Facebook, and Instagram) instead of raw numeric or hash IDs.
-- Standardized action button layout and pill styling across all failed task rows to match YouTube failure cards, with an "Open in Browser" button when sign-in is required.
-- Added Vimeo support to the right-click context menu for downloading the current page video.
-
-## 1.1.0-dev.14 · 2026-12-19（开发版）
-
-- Added browser extension login cookie sync for Vimeo (stored locally only) to fix Vimeo videos requiring sign-in; unauthenticated failures now show a clear localized message and diagnostic code.
-
-## 1.1.0-dev.13 · 2026-12-19（开发版）
+## 1.1.0 · 2026-12-19
 
 - Added a "Show Icon in Dock" toggle in Settings (on by default). When off, the Dock icon appears only while a window is open and stays hidden in the menu bar otherwise; browser-triggered downloads reliably bring the main window to the front.
-- Improved the menu bar status item: fits text tightly to remove trailing gaps while keeping digits steady; shows transcription and translation progress when idle from downloads, stage labels (Resolving, Waiting, Merging, Converting) during preparation and post-processing, and a system notification when translation completes; dropdown items jump straight to the active task.
 - Added quit protection: pressing Command+Q while idle hides windows to the menu bar without quitting the background app; when downloads, transcription, or translation are active, a confirmation lets you keep running in the background or quit anyway. Choosing Quit from the menu bar icon exits normally.
-- Added optional YouTube sign-in retry (off by default): when enabled in Settings, bot verification failures retry once using your browser's YouTube sign-in stored only on this Mac. Also improved button sizing and clarity on YouTube failure cards.
-- Improved resilience against TLS and proxy connection drops during video downloads by automatically retrying once over IPv4 with clear localized errors and accurate network diagnostics.
+- Added Vimeo support and updated the homepage Video Sites card layout (YouTube · X · Vimeo): supports local browser sign-in cookie sync, right-click menu downloading, quality selection, and friendly titles, and fixes 403 Forbidden failures after signing in.
+- Extension now detects embedded Vimeo and YouTube players on third-party websites: hovering shows the orange download badge even before playback starts, and page scanning lists them ahead of subtitle tracks for direct HD download.
+- Fixed Xinpianchang downloads and added clearer guidance: restored extraction from the authenticated browser page to avoid site blocking, preferring the current highest quality and real title, with tooltips and confirmation notes stating downloads follow the player's selected quality.
+- Improved the menu bar status item: fits text tightly to remove trailing gaps while keeping digits steady; shows transcription and translation progress when idle from downloads, stage labels (Resolving, Waiting, Merging, Converting) during preparation and post-processing, and a system notification when translation completes; dropdown items jump straight to the active task.
+- Unified friendly fallback titles for all supported video sites (including Vimeo, Xinpianchang, Bilibili, Xiaohongshu, Kuaishou, Weibo, Ixigua, Facebook, and Instagram) instead of raw numeric or hash IDs.
+- Standardized action button layout and contrast across all failed task rows: login-required failures show a site-specific button (such as "Open on Vimeo"), and secondary buttons like "Export Redacted Diagnostics…" now have crisp borders, contrast, and hover pointer feedback.
+- Added optional YouTube sign-in retry (off by default): when enabled in Settings, bot verification failures retry once using your browser's YouTube sign-in stored only on this Mac. Also improved automatic IPv4 retry and network diagnostics when TLS or proxy connections drop.
 - Fixed multi-video posts on X and Instagram colliding on filenames, with smart naming and single-folder grouping; clicking the hover download button on an X clip or quote-tweet now downloads only that video and stays inside carousel bounds; home feed popups no longer auto-list raw streams.
 - Fixed Douban trailer pages missing the hover download button, cover previews, readable filenames via the extension, and duplicate detection across URL anchors or queries. Fixed YouTube homepage preview cards sending the homepage URL instead of the specific video link.
 - Polished the browser extension popup with rounded toggles and a global "Show Download Button on Videos" switch (on by default); prevented stale-tab errors after extension reloads and fixed scrolling in the Browser Extension window.
