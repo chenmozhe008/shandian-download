@@ -300,16 +300,33 @@
   addEventListener("resize", () => { if (dead) return; if (!chrome.runtime?.id) { retire(); return; } if (video) place(); }, { passive: true });
   if (isEmbedPlayer) document.addEventListener("mouseleave", () => { if (!dead) hide(false); }, { passive: true });
   if (isX) {
+    let transitionRAF = 0;
+    const stopTransition = () => { if (transitionRAF) { cancelAnimationFrame(transitionRAF); transitionRAF = 0; } };
     document.addEventListener("click", (e) => {
-      if (dead || busy || !video || e.composedPath().includes(host)) return;
+      if (dead || busy || e.composedPath().includes(host)) return;
+      stopTransition();
       const prevVideo = video;
-      const check = () => {
-        if (dead || busy || video !== prevVideo) return;
+      const prevHref = location.href;
+      const started = performance.now();
+      const step = () => {
+        if (dead || busy) { transitionRAF = 0; return; }
         const modal = activeXModal();
-        if (!prevVideo.isConnected || (modal && !modal.contains(prevVideo))) hide(true);
+        if (prevVideo && video === prevVideo) {
+          if (!prevVideo.isConnected || (modal && !modal.contains(prevVideo)) || (location.href !== prevHref && !modal?.contains(prevVideo))) {
+            hide(true);
+          } else {
+            place();
+          }
+        } else if (video && modal?.contains(video)) {
+          place();
+        }
+        if (performance.now() - started < 650) {
+          transitionRAF = requestAnimationFrame(step);
+        } else {
+          transitionRAF = 0;
+        }
       };
-      setTimeout(check, 60);
-      setTimeout(check, 220);
+      transitionRAF = requestAnimationFrame(step);
     }, { capture: true, passive: true });
   }
 

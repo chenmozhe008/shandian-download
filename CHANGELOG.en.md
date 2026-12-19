@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.5 · 2026-12-19（开发版）
+
+- Smoothed X modal video transitions for the download button by tracking the transition frame-by-frame for 650ms after clicking, hiding the feed button on the first frame and keeping the modal button locked to the top-right corner during layout animation.
+
 ## 1.1.1-dev.4 · 2026-12-19（开发版）
 
 - Fixed the feed download button briefly flashing in the center of the page when clicking an X video to open its standalone modal view by targeting the active dialog player and hiding the background button immediately.
