@@ -64,12 +64,12 @@ final class NewTaskPanels {
         for p in panels { p.level = .normal }
     }
 
-    func present(links: [String], headers: [String: String], name: String?, store: DownloadStore, forceVideo: Bool = false, knownSize: Int64? = nil, restoreID: String? = nil) {
+    func present(links: [String], headers: [String: String], name: String?, store: DownloadStore, forceVideo: Bool = false, knownSize: Int64? = nil, restoreID: String? = nil, forceNew: Bool = false) {
         if let open = panels.first(where: { panelLinks[ObjectIdentifier($0)] == links }) {
             bringForward(open)
             return
         }
-        let model = NewTaskModel(links: links, headers: headers, name: name, store: store, forceVideo: forceVideo, knownSize: knownSize)
+        let model = NewTaskModel(links: links, headers: headers, name: name, store: store, forceVideo: forceVideo, knownSize: knownSize, forceNew: forceNew)
         model.restoreID = restoreID
         let panel = DownloadConfirmationPanel(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         panelLinks[ObjectIdentifier(panel)] = links
@@ -113,6 +113,7 @@ final class NewTaskModel: ObservableObject {
     let headers: [String: String]
     let kind: LinkKind?
     let forceVideo: Bool
+    let forceNew: Bool
     weak var store: DownloadStore?
     var restoreID: String?
     var close: () -> Void = {}
@@ -138,10 +139,11 @@ final class NewTaskModel: ObservableObject {
     private let nameFromBrowser: String?
     private let defaultDir: URL
 
-    init(links: [String], headers: [String: String], name: String?, store: DownloadStore, forceVideo: Bool = false, knownSize: Int64? = nil) {
+    init(links: [String], headers: [String: String], name: String?, store: DownloadStore, forceVideo: Bool = false, knownSize: Int64? = nil, forceNew: Bool = false) {
         self.links = links
         self.headers = headers
         self.forceVideo = forceVideo
+        self.forceNew = forceNew
         self.store = store
         nameFromBrowser = name
         kind = forceVideo ? .videoSite : LinkKind.of(links[0])
@@ -305,7 +307,7 @@ final class NewTaskModel: ObservableObject {
         for l in links {
             store.start(link: l, headers: headers, name: single ? rename : nil, dir: dir, forceVideo: forceVideo,
                         selectFiles: single && isTorrent && !files.isEmpty ? selected.sorted() : nil, videoOptions: videoOptions,
-                        subtitleConfig: subtitleConfig, restoreID: single ? restoreID : nil, batch: batch)
+                        subtitleConfig: subtitleConfig, forceNew: forceNew, restoreID: single ? restoreID : nil, batch: batch)
         }
         close()
     }

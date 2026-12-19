@@ -1968,10 +1968,16 @@ final class DownloadStore: ObservableObject {
             let link = retryLink ?? (existing.link.isEmpty ? nil : existing.link)
             if let link {
                 let text = String(localized: "「\(existing.title)」已下载过，需要重新下载吗？")
+                let isVideo = forceVideo || LinkKind.of(link) == .videoSite
                 noticeAction = NoticeAction(title: L("重新下载"), forText: text, run: { [weak self] in
-                    self?.notice = nil
-                    self?.noticeAction = nil
-                    self?.start(link: link, headers: headers, name: name, forceVideo: forceVideo, forceNew: true)
+                    guard let self else { return }
+                    self.notice = nil
+                    self.noticeAction = nil
+                    if isVideo {
+                        NewTaskPanels.shared.present(links: [link], headers: headers, name: name, store: self, forceVideo: forceVideo, forceNew: true)
+                    } else {
+                        self.start(link: link, headers: headers, name: name, forceVideo: forceVideo, forceNew: true)
+                    }
                 }, keepVisible: true)
                 notice = text
             } else {

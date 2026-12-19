@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.0-dev.11 · 2026-12-19（开发版）
+
+- Clicking Redownload on the duplicate prompt for video-site links now opens the New Task confirmation window so you can switch quality, video or audio, subtitles, and folder. Direct links, magnets, and torrents still redownload immediately.
+
 ## 1.1.0-dev.10 · 2026-12-19（开发版）
 
 - Stopped persisting the Audio Only toggle as the default for new video tasks; only the quality preference is remembered so subsequent video downloads stay video by default.
