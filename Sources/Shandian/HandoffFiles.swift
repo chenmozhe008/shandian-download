@@ -49,9 +49,29 @@ enum HandoffFiles {
         return url
     }
 
+    /// 只收集真正存在过中转任务的根目录，避免启动时盲扫系统「下载」目录触发隐私授权弹窗
+    static func handoffCleanupRoots(cloudDirs: [URL], thunderDirs: [URL], migratedCloudBases: [URL]) -> Set<URL> {
+        var roots = Set(migratedCloudBases.map(\.standardizedFileURL))
+        for dir in cloudDirs {
+            if let base = cloudBase(of: dir) { roots.insert(base.standardizedFileURL) }
+        }
+        for dir in thunderDirs {
+            var base = dir
+            while base.lastPathComponent.hasPrefix("thunder-"),
+                  base.deletingLastPathComponent().lastPathComponent == "迅雷下载" {
+                base = base.deletingLastPathComponent().deletingLastPathComponent()
+            }
+            if base.standardizedFileURL.path != dir.standardizedFileURL.path {
+                roots.insert(base.standardizedFileURL)
+            }
+        }
+        return roots
+    }
+
     /// 只删空目录；访达留下的 .DS_Store 不算内容
     static func removeIfEmpty(_ directory: URL) {
         let fm = FileManager.default
+        guard fm.fileExists(atPath: directory.path) else { return }
         guard let names = try? fm.contentsOfDirectory(atPath: directory.path), names.allSatisfy({ $0 == ".DS_Store" }) else { return }
         try? fm.removeItem(at: directory)
     }

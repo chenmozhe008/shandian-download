@@ -1230,7 +1230,8 @@ final class DownloadStore: ObservableObject {
     /// 从中转目录移回保存目录的已完成任务：内核记的还是旧路径，界面按这里的显示
     struct RelocatedFile: Codable, Equatable { var file: String; var folder: String? }
     private var relocated: [String: RelocatedFile] = DownloadStore.loadRelocated()
-    private var migratedOldCloudFolders = false
+    private static let migratedOldHandoffKey = "handoffFolders.migrated.v1"
+    private var migratedOldCloudFolders = UserDefaults.standard.bool(forKey: DownloadStore.migratedOldHandoffKey)
     private static var relocatedFile: URL { EngineConfig.supportDir.appendingPathComponent("relocated.json") }
     private static func loadRelocated() -> [String: RelocatedFile] {
         (try? Data(contentsOf: relocatedFile)).flatMap { try? JSONDecoder().decode([String: RelocatedFile].self, from: $0) } ?? [:]
@@ -1659,6 +1660,7 @@ final class DownloadStore: ObservableObject {
         if engineSeeded, !migratedOldCloudFolders {
             migratedOldCloudFolders = true
             await migrateOldHandoffFolders()
+            UserDefaults.standard.set(true, forKey: Self.migratedOldHandoffKey)
         }
         if engineSettled, engineSeeded, !waitingForEngine.isEmpty {
             let waiting = waitingForEngine
@@ -3150,17 +3152,24 @@ final class DownloadStore: ObservableObject {
             let directory = file.deletingLastPathComponent().standardizedFileURL
             if HandoffFiles.cloudBase(of: directory) != nil, !inUse.contains(directory.path) { groups[directory, default: []].append(item) }
         }
+        var migratedBases: [URL] = []
         for (directory, items) in groups {
+            if let base = HandoffFiles.cloudBase(of: directory) { migratedBases.append(base) }
             let main = items.first { !Self.isSubtitle($0) } ?? items[0]
             await moveCloudFilesHome(items, directory: directory, title: main.title, partial: nil)
         }
-        // 实际保存位置不一定是默认目录（内核另有设置、任务可单独选目录），连已有任务所在的目录一起看
-        let used = items.compactMap { ($0.location ?? $0.file)?.deletingLastPathComponent() }
-        let roots = Set(([Folders.movies, Folders.downloads, Folders.others] + used).map(\.standardizedFileURL))
+        // 只清理实际出现过中转任务的根目录，不再每次启动盲扫默认「下载」目录触发系统隐私授权弹窗
+        let roots = HandoffFiles.handoffCleanupRoots(
+            cloudDirs: cloudJobs.map { URL(fileURLWithPath: $0.dir) },
+            thunderDirs: thunderJobs.map { URL(fileURLWithPath: $0.dir) },
+            migratedCloudBases: migratedBases
+        )
+        let fm = FileManager.default
         for root in roots {
             for name in ["PikPak 下载", HandoffFiles.hiddenCloudFolder, "迅雷下载"] {
                 let holder = root.appendingPathComponent(name)
-                for child in (try? FileManager.default.contentsOfDirectory(at: holder, includingPropertiesForKeys: nil)) ?? []
+                guard fm.fileExists(atPath: holder.path) else { continue }
+                for child in (try? fm.contentsOfDirectory(at: holder, includingPropertiesForKeys: nil)) ?? []
                 where !inUse.contains(child.standardizedFileURL.path) {
                     HandoffFiles.removeIfEmpty(child)
                 }
