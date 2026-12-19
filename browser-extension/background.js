@@ -564,7 +564,7 @@ function douyinFileStem(title, author) {
   return [meaningful(body) ? body : T("抖音视频"), meaningful(by) ? by : ""].filter(Boolean).join(" · ");
 }
 
-async function downloadVideoInTab(tab, requireVideo = false, clickedDouyinID = null, clickedXPostURL = null, clickedTargetURL = null) {
+async function downloadVideoInTab(tab, requireVideo = false, clickedDouyinID = null, clickedXPostURL = null, clickedTargetURL = null, suggestedName = null) {
   // Facebook posts are handled by their exact permalink; raw feed fetches can
   // be audio-only, init chunks, or ranges from a completely different video.
   if (typeof facebookVideoSelection === "function" && facebookVideoSelection(tab.url).facebook) {
@@ -573,7 +573,7 @@ async function downloadVideoInTab(tab, requireVideo = false, clickedDouyinID = n
   }
   const xStatusPattern = /^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\/(?:\w+\/status|i\/web\/status)\/\d+(?:\/video\/\d+)?\/?(?:[?#]|$)/i;
   if (clickedXPostURL && xStatusPattern.test(clickedXPostURL)) {
-    return requireVideo ? null : sendToApp(clickedXPostURL, clickedXPostURL, undefined, tab.id);
+    return requireVideo ? null : sendToApp(clickedXPostURL, clickedXPostURL, suggestedName || undefined, tab.id);
   }
   if (clickedTargetURL && (
     /^https?:\/\/(?:[\w-]+\.)*youtube\.com\/(?:watch\?.*v=|shorts\/|live\/)/i.test(clickedTargetURL) ||
@@ -1186,7 +1186,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     // 工具栏面板会带 tabId；视频上的「下载」按钮从页面里发来，用发送它的标签页
     globalThis.__shandianLastSendError = null;
     chrome.tabs.get(msg.tabId ?? _sender.tab?.id)
-      .then((tab) => downloadVideoInTab(tab, msg.requireVideo, msg.douyinID, msg.xPostURL, msg.targetURL))
+      .then((tab) => downloadVideoInTab(tab, msg.requireVideo, msg.douyinID, msg.xPostURL, msg.targetURL, msg.suggestedName))
       .then((ok) => reply({
         ok: ok === true,
         noVideo: ok === null,

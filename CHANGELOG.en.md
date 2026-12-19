@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.6 · 2026-12-19（开发版）
+
+- Improved attribution and naming for quoted X videos: hovering a quoted card prefers the original author's post URL, and when the card exposes no permalink it forwards the visible quoted author and text to Shandian instead of using the quoting account. Also relaxed offline X naming so posts with complete text keep readable "Title - Author" filenames rather than numeric IDs.
+
 ## 1.1.1-dev.5 · 2026-12-19（开发版）
 
 - Smoothed X modal video transitions for the download button by tracking the transition frame-by-frame for 650ms after clicking, hiding the feed button on the first frame and keeping the modal button locked to the top-right corner during layout animation.

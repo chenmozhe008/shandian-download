@@ -5,8 +5,9 @@ const test = require('node:test');
 const code = fs.readFileSync('browser-extension/background.js', 'utf8');
 const body = code.slice(code.indexOf('async function downloadVideoInTab('), code.indexOf('function videoPageURL('));
 test('X posts hand off the permalink even with an unrelated captured video', async () => {
+  const sent = [];
   const env = {
-    URL, sendToApp: async url => url,
+    URL, sendToApp: async (url, _ref, name) => { sent.push({ url, name }); return url; },
     pickInTab: async () => ({src:'https://example.org/advert.mp4'}),
     capturedForTab: async () => ({active:true,items:Array.from({length:4}, (_, i)=>({url:'https://example.org/reply-' + i + '.mp4'}))})
   };
@@ -24,4 +25,9 @@ test('X posts hand off the permalink even with an unrelated captured video', asy
     await env.downloadVideoInTab({id:7,url:'https://x.com/home'}, false, null, 'https://x.com/dashiAIxz/status/123456789'),
     'https://x.com/dashiAIxz/status/123456789'
   );
+  assert.equal(
+    await env.downloadVideoInTab({id:7,url:'https://x.com/home'}, false, null, 'https://x.com/MiraLuxoria/status/2133956530202349869/video/1', null, '纽伦堡1561 - 官方预告片 - TUPACABRA'),
+    'https://x.com/MiraLuxoria/status/2133956530202349869/video/1'
+  );
+  assert.equal(sent.at(-1).name, '纽伦堡1561 - 官方预告片 - TUPACABRA');
 });

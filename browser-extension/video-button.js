@@ -114,8 +114,47 @@
     return { src, title: rawTitle };
   }
 
-  function xPostURLFor(el) {
-    if (!isX) return null;
+  function xQuoteCardFor(el, article) {
+    if (!article || !el) return null;
+    const outerUser = article.querySelector('[data-testid="User-Name"]');
+    let cur = el.parentElement;
+    while (cur && cur !== article) {
+      const cardUser = cur.querySelector?.('[data-testid="User-Name"]');
+      if (cardUser && cardUser !== outerUser) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function xQuoteTextAndAuthor(quoteCard) {
+    if (!quoteCard) return null;
+    const clean = (s, max) => (s || "").replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, max);
+    const userEl = quoteCard.querySelector('[data-testid="User-Name"]');
+    let author = "";
+    if (userEl) {
+      const firstLine = (userEl.innerText || userEl.textContent || "").split(/\r?\n/).map((x) => x.trim()).find((x) => x && !x.startsWith("@") && x !== "·");
+      author = clean(firstLine, 32);
+    }
+    const textEl = quoteCard.querySelector('[data-testid="tweetText"]');
+    const text = clean(textEl?.innerText || textEl?.textContent || "", 60);
+    if (!text) return null;
+    return author ? `${text} - ${author}` : text;
+  }
+
+  function xVideoSlotURL(scope, el, base) {
+    if (!scope || !el) return `${base}/video/1`;
+    let slots = [...scope.querySelectorAll('[data-testid="videoComponent"]')];
+    if (slots.length === 0) slots = [...scope.querySelectorAll('[data-testid="videoPlayer"]')];
+    slots = slots.filter((slot) => !slots.some((other) => other !== slot && other.contains(slot)));
+    if (slots.length > 0) {
+      const idx = slots.findIndex((slot) => slot === el || slot.contains(el) || el.contains(slot));
+      if (idx >= 0) return `${base}/video/${idx + 1}`;
+    }
+    return `${base}/video/1`;
+  }
+
+  function xQuoteInfoFor(el) {
+    if (!isX) return { url: null, suggestedName: null };
     const statusPattern = /^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\/((?:[^/]+\/status|i\/web\/status)\/\d+)/i;
     const normalize = (href) => {
       if (!href) return null;
@@ -125,33 +164,34 @@
         return m ? `https://x.com/${m[1]}` : null;
       } catch (_) { return null; }
     };
-    let base = null;
+    const pickStatus = (scope) => {
+      if (!scope) return null;
+      const timeLink = scope.querySelector('a[href*="/status/"] time')?.closest?.("a");
+      let url = normalize(timeLink?.getAttribute("href"));
+      if (url) return url;
+      for (const a of scope.querySelectorAll('a[href*="/status/"]')) {
+        url = normalize(a.getAttribute("href"));
+        if (url) return url;
+      }
+      return null;
+    };
     const article = el?.closest?.("article");
-    if (article) {
-      const timeLink = article.querySelector('a[href*="/status/"] time')?.closest?.("a");
-      base = normalize(timeLink?.getAttribute("href"));
-      if (!base) {
-        for (const a of article.querySelectorAll('a[href*="/status/"]')) {
-          const url = normalize(a.getAttribute("href"));
-          if (url) { base = url; break; }
-        }
+    const quoteCard = xQuoteCardFor(el, article);
+    if (quoteCard) {
+      const quotedBase = pickStatus(quoteCard);
+      const suggestedName = xQuoteTextAndAuthor(quoteCard);
+      if (quotedBase) {
+        return { url: xVideoSlotURL(quoteCard, el, quotedBase), suggestedName };
       }
+      const outerBase = pickStatus(article) || normalize(location.href);
+      return { url: outerBase ? xVideoSlotURL(quoteCard, el, outerBase) : null, suggestedName };
     }
+    let base = pickStatus(article);
     if (!base) base = normalize(location.href);
-    if (!base) return null;
-    if (article && el) {
-      let slots = [...article.querySelectorAll('[data-testid="videoComponent"]')];
-      if (slots.length === 0) slots = [...article.querySelectorAll('[data-testid="videoPlayer"]')];
-      slots = slots.filter((slot) => !slots.some((other) => other !== slot && other.contains(slot)));
-      if (slots.length > 0) {
-        const idx = slots.findIndex((slot) => slot === el || slot.contains(el) || el.contains(slot));
-        if (idx >= 0) return `${base}/video/${idx + 1}`;
-      }
-      return `${base}/video/1`;
-    }
+    if (!base) return { url: null, suggestedName: null };
+    if (article && el) return { url: xVideoSlotURL(article, el, base), suggestedName: null };
     const pageVideo = location.href.match(/^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\/(?:[^/]+\/status|i\/web\/status)\/\d+\/video\/(\d+)/i);
-    if (pageVideo) return `${base}/video/${pageVideo[1]}`;
-    return base;
+    return { url: pageVideo ? `${base}/video/${pageVideo[1]}` : base, suggestedName: null };
   }
 
   function embeddedVimeoURL() {
@@ -363,9 +403,16 @@
       } else {
         const isDouyin = /(^|\.)douyin\.com$/.test(location.hostname);
         const douyinID = isDouyin ? video?.closest("[data-e2e-vid]")?.getAttribute("data-e2e-vid") || "" : null;
-        const xPostURL = xPostURLFor(video);
+        const xInfo = xQuoteInfoFor(video);
         const targetURL = embeddedVimeoURL() || youtubeVideoURLFor(video);
-        const response = await sendWithRetry({ type: "downloadPage", requireVideo: false, douyinID, xPostURL, targetURL });
+        const response = await sendWithRetry({
+          type: "downloadPage",
+          requireVideo: false,
+          douyinID,
+          xPostURL: xInfo.url,
+          targetURL,
+          suggestedName: xInfo.suggestedName,
+        });
         ok = response?.ok === true;
         needsDetails = response?.noVideo === true || response?.reason === "no_video";
         if (!ok && !needsDetails) {
