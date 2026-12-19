@@ -873,6 +873,7 @@ private struct Banners: View {
                     }.buttonStyle(.borderedProminent).tint(Theme.tint).controlSize(.regular)
                     if !douyin.isEmpty && !douyinOnly {
                         Button(L("打开抖音链接")) { DownloadStore.openDouyinLinks(douyin) }
+                            .controlSize(.regular)
                     } else if hasBaiduShare {
                         Button(L("百度网盘打开")) {
                             for link in links {
@@ -882,17 +883,9 @@ private struct Banners: View {
                         }
                         .controlSize(.regular)
                     }
-                    Button {
+                    NoticeCloseButton {
                         store.clipboardLinks = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(Theme.sub)
-                            .frame(width: 24, height: 24)
-                            .background(Circle().fill(Color.primary.opacity(0.08)))
                     }
-                    .buttonStyle(.plain)
-                    .help(L("关闭提示"))
                 }
             }
             if let banner = store.banner {
@@ -904,38 +897,46 @@ private struct Banners: View {
                 }
                 let action = store.noticeAction.flatMap { $0.forText == banner.text ? $0 : nil }
                 noticeCapsule(icon: appearance.0, text: banner.text, tint: appearance.1,
-                    inProgress: banner.kind == .progress, help: action?.help, compact: action?.help != nil) {
+                    inProgress: banner.kind == .progress, help: action?.help) {
                     if banner.transferComplete {
                         ProgressView(value: 1).tint(Theme.success).frame(width: 54).accessibilityHidden(true)
                     }
                     if let action {
                         Button(L(action.title)) { action.run() }
-                            .buttonStyle(.borderedProminent).tint(Theme.tint).controlSize(.small)
+                            .buttonStyle(.borderedProminent).tint(Theme.tint).controlSize(.regular)
                             .help(action.help ?? L(action.title))
                     }
-                    Button {
+                    NoticeCloseButton {
                         store.notice = nil
                         store.noticeAction = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 26, height: 26)
-                            .background(Circle().fill(Theme.faint))
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.text)
-                    .accessibilityLabel(L("关闭提示"))
-                    .help(L("关闭提示"))
                 }
             }
         }
     }
 }
 
+private struct NoticeCloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(Theme.faint))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Theme.text)
+        .accessibilityLabel(L("关闭提示"))
+        .help(L("关闭提示"))
+    }
+}
+
 @MainActor
 func noticeCapsule<A: View>(icon: String, text: String, tint: Color, inProgress: Bool = false, help: String? = nil, compact: Bool = false,
                           @ViewBuilder actions: () -> A) -> some View {
-    HStack(spacing: 8) {
+    HStack(spacing: 10) {
         Group {
             if inProgress {
                 ProgressView().controlSize(.small)
@@ -950,9 +951,9 @@ func noticeCapsule<A: View>(icon: String, text: String, tint: Color, inProgress:
         Text(L(text).replacingOccurrences(of: "\n", with: " ")).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text)
             .lineLimit(1).truncationMode(.middle).help(help ?? L(text))
         if !compact { Spacer(minLength: 0) }
-        HStack(spacing: 6) { actions() }.fixedSize()
+        HStack(spacing: 8) { actions() }.fixedSize()
     }
-    .padding(.horizontal, 11).padding(.vertical, 6).frame(maxWidth: compact ? nil : 616, minHeight: 40)
+    .padding(.horizontal, 14).padding(.vertical, 7).frame(maxWidth: compact ? nil : 616, minHeight: 44)
     .background(Theme.raised, in: Capsule())
     .overlay(Capsule().strokeBorder(tint.opacity(0.35), lineWidth: 1))
     .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
