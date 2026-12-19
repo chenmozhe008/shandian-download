@@ -161,6 +161,39 @@
     return `${base}/video/1`;
   }
 
+  function xVideoAttributionFor(el, article, outerBase) {
+    const slot = el?.closest?.('[data-testid="videoComponent"], [data-testid="videoPlayer"]');
+    if (!slot) return null;
+    const statusPattern = /^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\/((?:[^/]+\/status|i\/web\/status)\/\d+)/i;
+    const reserved = new Set(["home", "explore", "notifications", "messages", "i", "search", "settings", "compose", "hashtag", "tos", "privacy"]);
+    const clean = (s, max) => (s || "").replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, max);
+    const scopes = [slot, slot.parentElement].filter((s) => s && s !== article && (!article || article.contains(s)));
+    for (const scope of scopes) {
+      for (const a of scope.querySelectorAll("a[href]")) {
+        const href = a.getAttribute("href") || "";
+        try {
+          const u = new URL(href, location.origin);
+          if (!/(^|\.)(x|twitter)\.com$/i.test(u.hostname)) continue;
+          const m = u.href.match(statusPattern);
+          if (m) {
+            const candidate = `https://x.com/${m[1]}`;
+            if (candidate !== outerBase) {
+              const label = clean((a.innerText || a.textContent || "").split(/\r?\n/).find((x) => x.trim()), 36);
+              return { statusURL: candidate, author: label && !/^\d+:\d+/.test(label) ? label : "" };
+            }
+            continue;
+          }
+          const profile = u.pathname.match(/^\/([A-Za-z0-9_]{1,30})\/?$/);
+          if (profile && !reserved.has(profile[1].toLowerCase())) {
+            const label = clean((a.innerText || a.textContent || "").split(/\r?\n/).map((x) => x.trim()).find((x) => x && !x.startsWith("@") && x !== "·" && !/^\d+:\d+/.test(x)), 36);
+            if (label) return { statusURL: null, author: label };
+          }
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
   function xQuoteInfoFor(el) {
     if (!isX) return { url: null, suggestedName: null };
     const statusPattern = /^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\/((?:[^/]+\/status|i\/web\/status)\/\d+)/i;
@@ -197,6 +230,18 @@
     let base = pickStatus(article);
     if (!base) base = normalize(location.href);
     if (!base) return { url: null, suggestedName: null };
+    const attribution = xVideoAttributionFor(el, article, base);
+    if (attribution) {
+      if (attribution.statusURL) {
+        return { url: `${attribution.statusURL}/video/1`, suggestedName: null };
+      }
+      if (attribution.author) {
+        const textEl = article?.querySelector?.('[data-testid="tweetText"]');
+        const text = (textEl?.innerText || textEl?.textContent || "").replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 300);
+        const suggestedName = text ? `${text} - ${attribution.author}` : null;
+        return { url: article && el ? xVideoSlotURL(article, el, base) : base, suggestedName };
+      }
+    }
     if (article && el) return { url: xVideoSlotURL(article, el, base), suggestedName: null };
     const pageVideo = location.href.match(/^https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com\/(?:[^/]+\/status|i\/web\/status)\/\d+\/video\/(\d+)/i);
     return { url: pageVideo ? `${base}/video/${pageVideo[1]}` : base, suggestedName: null };

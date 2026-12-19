@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.10 · 2026-12-19（开发版）
+
+- Detected X video player bottom-left creator attribution badges on embedded videos from other accounts, preferring the original video's post link or substituting the real creator name instead of the reposter's name.
+
 ## 1.1.1-dev.9 · 2026-12-19（开发版）
 
 - Cleaned social post video titles (X, Douyin, Xiaohongshu, Weibo, Instagram) immediately while downloading instead of showing the entire raw post paragraph until completion, while preserving the full original text for post-download AI summarization.
