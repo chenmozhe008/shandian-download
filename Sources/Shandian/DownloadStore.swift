@@ -2418,8 +2418,13 @@ final class DownloadStore: ObservableObject {
                 let s = VideoSmartNamer.sanitizeFilename($0)
                 return s.isEmpty ? nil : s
             } : nil
+            let xPreviewTitle = xHint.flatMap {
+                let parsed = VideoSmartNamer.splitQuotedHint($0)
+                let normalized = parsed.author.map { "\($0) - \(parsed.body)" } ?? parsed.body
+                return VideoSmartNamer.cleanFileStem(rawTitle: normalized, url: link) ?? $0
+            }
             let title = site == "Facebook" && LinkKind.facebookVideoID(link) != nil
-                ? VideoSmartNamer.facebookTitle(raw: name ?? "", url: link) : (xHint ?? link)
+                ? VideoSmartNamer.facebookTitle(raw: name ?? "", url: link) : (xPreviewTitle ?? link)
             var job = VideoJob(url: link, title: title, site: site, options: videoOptions ?? VideoOptions.current, outputDirectory: dir.path)
             if let xHint { job.suggestedTitle = xHint }
             if isLive { job.isLive = true }

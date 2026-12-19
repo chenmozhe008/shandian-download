@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.7 · 2026-12-19（开发版）
+
+- Fixed quoted X video filenames becoming too long or cutting mid-sentence: the extension now passes the quoted author and text into Shandian's smart naming pipeline (AI summary when configured, otherwise emoji-stripped sentence/clause truncation by visual width) while keeping short titles intact.
+
 ## 1.1.1-dev.6 · 2026-12-19（开发版）
 
 - Improved attribution and naming for quoted X videos: hovering a quoted card prefers the original author's post URL, and when the card exposes no permalink it forwards the visible quoted author and text to Shandian instead of using the quoting account. Also relaxed offline X naming so posts with complete text keep readable "Title - Author" filenames rather than numeric IDs.

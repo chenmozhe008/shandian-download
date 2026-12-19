@@ -61,6 +61,35 @@ enum VideoSmartNamer {
         return (nil, trimmed)
     }
 
+    /// 解析扩展从引用卡片传来的「正文 - 作者」，按最后一个 ` - ` 切分，保留正文内部自带的横杠。
+    static func splitQuotedHint(_ raw: String) -> (author: String?, body: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = trimmed.range(of: " - ", options: .backwards) {
+            let body = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let author = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !author.isEmpty, author.count <= 32, !body.isEmpty {
+                return (author, body)
+            }
+        }
+        return (nil, trimmed)
+    }
+
+    static func stripEmoji(_ text: String) -> String {
+        let filtered = text.unicodeScalars.map { scalar -> String in
+            if scalar.properties.isEmojiPresentation || scalar.value == 0xFE0F || scalar.value == 0x200D {
+                return " "
+            }
+            return String(scalar)
+        }.joined()
+        return filtered.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 视觉宽度估算（汉字算 1，英文数字空格算 0.55），避免中英文混排时标题过长或过短。
+    private static func visualWidth(_ text: String) -> Double {
+        text.reduce(0.0) { $0 + ($1.isASCII ? 0.55 : 1.0) }
+    }
+
     /// 第一层：离线规则清洗，输出可直接作文件名的干净标题（不含扩展名），格式为「核心内容 - 作者」。
     static func cleanFileStem(rawTitle: String, url: String) -> String? {
         guard isPostPlatform(url) else { return nil }
@@ -75,18 +104,36 @@ enum VideoSmartNamer {
             .replacingOccurrences(of: "”", with: "")
             .replacingOccurrences(of: "：", with: " ")
             .replacingOccurrences(of: ":", with: " ")
+        // 把独立 emoji 当成天然断句边界，避免前后两句话粘连
+        let withBreaks = body.unicodeScalars.map { scalar -> String in
+            if scalar.properties.isEmojiPresentation || scalar.value == 0xFE0F || scalar.value == 0x200D {
+                return "。"
+            }
+            return String(scalar)
+        }.joined()
+        body = withBreaks
+            .replacingOccurrences(of: #"[。]{2,}"#, with: "。", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*。\s*"#, with: "。", options: .regularExpression)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: " 。"))
 
-        // 优先取第一句完整语义（遇到明显句末标点且前段已有足够内容时收口）
-        if let end = firstSentenceEnd(in: body, minChars: 14, maxChars: 48) {
-            body = String(body[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasHan = containsHan(body)
+        let maxWidth: Double = hasHan ? 26 : 36
+        if visualWidth(body) > maxWidth {
+            if let end = firstSentenceEnd(in: body, minChars: hasHan ? 8 : 14, maxWidth: maxWidth) {
+                body = String(body[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if let clause = lastClauseBreak(in: body, minWidth: hasHan ? 8 : 12, maxWidth: maxWidth) {
+                body = String(body[..<clause]).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                body = smartTruncate(body, maxWidth: maxWidth)
+            }
         } else {
-            body = smartTruncate(body, limit: 48)
+            body = body.replacingOccurrences(of: "。", with: " ")
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         }
 
-        // 去掉末尾残余的未闭合左括号或孤立标点
-        body = body.replacingOccurrences(of: #"[(\[（【《\-—·,:;、，。]+$"#, with: "", options: .regularExpression)
+        // 去掉末尾残余的未闭合左括号、省略号或孤立标点
+        body = body.replacingOccurrences(of: #"[(\[（【《\-—·,:;、，。！？!?.…]+$"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !body.isEmpty else { return nil }
@@ -473,6 +520,37 @@ enum VideoSmartNamer {
         return nil
     }
 
+    private static func firstSentenceEnd(in text: String, minChars: Int, maxWidth: Double) -> String.Index? {
+        let terminators: Set<Character> = ["。", "！", "？", "!", "?"]
+        var count = 0
+        var width = 0.0
+        for idx in text.indices {
+            let ch = text[idx]
+            count += 1
+            width += ch.isASCII ? 0.55 : 1.0
+            if width > maxWidth { return nil }
+            if count >= minChars && (terminators.contains(ch) || (ch == "." && (text.index(after: idx) == text.endIndex || text[text.index(after: idx)] == " "))) {
+                return text.index(after: idx)
+            }
+        }
+        return nil
+    }
+
+    private static func lastClauseBreak(in text: String, minWidth: Double, maxWidth: Double) -> String.Index? {
+        let breaks: Set<Character> = ["，", "；", "、", ",", ";"]
+        var width = 0.0
+        var best: String.Index?
+        for idx in text.indices {
+            let ch = text[idx]
+            width += ch.isASCII ? 0.55 : 1.0
+            if width > maxWidth { break }
+            if width >= minWidth && breaks.contains(ch) {
+                best = idx
+            }
+        }
+        return best
+    }
+
     private static func smartTruncate(_ text: String, limit: Int) -> String {
         guard text.count > limit else { return text }
         let cutoff = text.index(text.startIndex, offsetBy: limit)
@@ -484,6 +562,28 @@ enum VideoSmartNamer {
             && (nextChar.isASCII && (nextChar.isLetter || nextChar.isNumber))
         if splitsLatinWord, let lastSpace = prefix.lastIndex(of: " "),
            prefix.distance(from: prefix.startIndex, to: lastSpace) >= max(8, limit / 3) {
+            return String(prefix[..<lastSpace]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func smartTruncate(_ text: String, maxWidth: Double) -> String {
+        guard visualWidth(text) > maxWidth else { return text }
+        var width = 0.0
+        var cutoff = text.endIndex
+        for idx in text.indices {
+            let ch = text[idx]
+            let nextW = width + (ch.isASCII ? 0.55 : 1.0)
+            if nextW > maxWidth { cutoff = idx; break }
+            width = nextW
+        }
+        guard cutoff < text.endIndex else { return text }
+        let prefix = String(text[..<cutoff])
+        let lastChar = prefix.last
+        let nextChar = text[cutoff]
+        let splitsLatinWord = (lastChar?.isASCII == true && (lastChar?.isLetter == true || lastChar?.isNumber == true))
+            && (nextChar.isASCII && (nextChar.isLetter || nextChar.isNumber))
+        if splitsLatinWord, let lastSpace = prefix.lastIndex(of: " ") {
             return String(prefix[..<lastSpace]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return prefix.trimmingCharacters(in: .whitespacesAndNewlines)

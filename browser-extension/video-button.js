@@ -136,7 +136,8 @@
       author = clean(firstLine, 32);
     }
     const textEl = quoteCard.querySelector('[data-testid="tweetText"]');
-    const text = clean(textEl?.innerText || textEl?.textContent || "", 60);
+    // 保留足够正文交给 App 的智能命名（AI 提炼或规则收口），不在扩展里粗暴截成半句话
+    const text = clean(textEl?.innerText || textEl?.textContent || "", 300);
     if (!text) return null;
     return author ? `${text} - ${author}` : text;
   }
