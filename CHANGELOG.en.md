@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.0-dev.19 · 2026-12-19（开发版）
+
+- Fixed Xinpianchang failing with 403/444 due to site anti-bot checks by restoring extraction from the authenticated browser page, preferring the highest quality stream and real work title.
+
 ## 1.1.0-dev.18 · 2026-12-19（开发版）
 
 - Added Vimeo to the homepage Video Sites card and grouped domestic and international platforms cleanly into two rows each.

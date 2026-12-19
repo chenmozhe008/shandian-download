@@ -146,6 +146,17 @@ function pickPlayingVideo(clickedDouyinID) {
       return { src, title: document.title, ext };
     }
   }
+  // 新片场：页面有防爬挑战，yt-dlp 直接请求会被 444/403 拦截；在已通过校验的浏览器页面里读取最高画质直链与片名
+  if (/(^|\.)xinpianchang\.com$/.test(location.hostname)) {
+    try {
+      const detail = window.__NEXT_DATA__?.props?.pageProps?.detail;
+      const list = [...(detail?.video?.content?.progressive || [])].filter((x) => x?.url && /^https?:/i.test(x.url));
+      if (list.length) {
+        const best = list.sort((a, b) => ((b.height || b.quality || 0) - (a.height || a.quality || 0)) || ((b.bitrate || 0) - (a.bitrate || 0)))[0];
+        return { src: best.url, title: detail?.title || document.title };
+      }
+    } catch (_) {}
+  }
   // 小红书：播放器是 blob，但页面数据里有视频直链（不用再等下载工具读 19 秒网页）
   try {
     const st = window.__INITIAL_STATE__;
@@ -537,8 +548,7 @@ async function downloadVideoInTab(tab, requireVideo = false, clickedDouyinID = n
   if (/^https?:\/\/movie\.douban\.com\/trailer\/\d+\/?(?:[?#]|$)/i.test(tab.url)) {
     return requireVideo ? null : sendToApp(tab.url, tab.url, undefined, tab.id);
   }
-  if (/^https?:\/\/(?:[\w-]+\.)*xinpianchang\.com\/a\d+(?:\/|$|\?|#)/i.test(tab.url) ||
-      /^https?:\/\/(?:[\w-]+\.)*vimeo\.com\/\d+(?:\/|$|\?|#)/i.test(tab.url)) {
+  if (/^https?:\/\/(?:[\w-]+\.)*vimeo\.com\/\d+(?:\/|$|\?|#)/i.test(tab.url)) {
     return requireVideo ? null : sendToApp(tab.url, tab.url, undefined, tab.id);
   }
   const picked = await pickInTab(tab.id, clickedDouyinID);
