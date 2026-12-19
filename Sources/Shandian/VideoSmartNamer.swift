@@ -61,6 +61,18 @@ enum VideoSmartNamer {
         return (nil, trimmed)
     }
 
+    /// 过滤新建任务框回传的占位标题（如 `X 视频 · @0xmts`），避免误当成真实引用标题覆盖 yt-dlp 正文。
+    static func isPlaceholderXTitle(_ raw: String, url: String, displayName: String? = nil) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return true }
+        if lower == "x" || lower == "twitter" || lower == "x 视频" || lower == "x video" { return true }
+        if lower.hasPrefix("x 视频 ·") || lower.hasPrefix("x video ·") || lower.hasPrefix("x 视频 ") { return true }
+        if let displayName, trimmed == displayName { return true }
+        return false
+    }
+
     /// 解析扩展从引用卡片传来的「正文 - 作者」，按最后一个 ` - ` 切分，保留正文内部自带的横杠。
     static func splitQuotedHint(_ raw: String) -> (author: String?, body: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -219,7 +231,8 @@ enum VideoSmartNamer {
     }
 
     static func shouldUseAI(rawTitle: String, config: SubtitlePolishConfig) -> Bool {
-        rawTitle.count >= 24 && withNamedAI(config)
+        let minChars = containsHan(rawTitle) ? 24 : 12
+        return rawTitle.count >= minChars && withNamedAI(config)
     }
 
     private static func withNamedAI(_ config: SubtitlePolishConfig) -> Bool {
