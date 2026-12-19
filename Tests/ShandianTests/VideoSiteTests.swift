@@ -48,6 +48,16 @@ struct VideoSiteTests {
         #expect(!VideoSiteRunner.isYouTube("https://notyoutube.com/test"))
     }
 
+    @Test func vimeoUsesLoginCookiesAndClassifiesLoggedInError() {
+        #expect(SiteCookies.site(of: "https://vimeo.com/160158690") == "vimeo")
+        #expect(SiteCookies.site(of: "https://player.vimeo.com/video/160158690") == "vimeo")
+        #expect(SiteCookies.site(of: "https://evilvimeo.com/160158690") == nil)
+        let raw = "[vimeo] 160158690: The web client only works when logged-in. Use --cookies to provide account credentials."
+        #expect(VideoRestriction.match(raw) == .login)
+        #expect(Diagnostics.Cause.classify(raw).code == "VR-03")
+        #expect(JobState.readableError(raw, youtube: false) == L("此视频需要登录或相应的观看权限"))
+    }
+
     @Test func completionRequiresNonemptyMediaFile() throws {
         let state = JobState(VideoJob(url: "https://youtu.be/test", title: "Test", site: "YouTube"))
         #expect(state.finish(ok: true).state == .failed)

@@ -1777,6 +1777,7 @@ enum VideoRestriction: Int {
         if any("http error 429", "http 429", "too many requests", "rate limit", "is limiting downloads", "限流", "限制了下载请求") { return .limited }
         if any("not a bot", "not a robot", "拒绝了这次下载验证", "rejected this download verification") { return .bot }
         if any("sign in to view", "sign in to watch", "log in to view", "log in to watch", "login required", "sign-in required", "must be logged in",
+               "only works when logged-in", "when logged-in", "only works when logged in",
                "sign in if you have been granted access", "请在 youtube 确认登录状态", "check your sign-in status on youtube") { return .login }
         // 不能仅凭“sign in to confirm”或旧版保存的笼统提示，倒推出人机验证或年龄限制。
         if any("sign in to confirm", "验证身份", "requires verification", "验证原因未记录", "verification reason not recorded") { return .verification }

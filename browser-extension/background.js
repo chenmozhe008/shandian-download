@@ -79,8 +79,8 @@ async function headersFor(url, referrer) {
   return headers;
 }
 
-// 抖音、小红书要登录才能拿到视频：把浏览器里这两家的登录信息一起交给 App（只在用户右键这两家的页面时）
-const LOGIN_SITES = ["douyin.com", "xiaohongshu.com", "xinpianchang.com"];
+// 抖音、小红书、新片厂、Vimeo 要登录才能拿到视频：把浏览器里这些站点的登录信息一起交给 App
+const LOGIN_SITES = ["douyin.com", "xiaohongshu.com", "xinpianchang.com", "vimeo.com"];
 
 async function youtubeLoginAssistEnabled() {
   try {
