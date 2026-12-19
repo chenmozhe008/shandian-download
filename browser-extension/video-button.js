@@ -207,13 +207,27 @@
     return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
   }
 
+  function activeXModal() {
+    if (!isX) return null;
+    const dialogs = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')];
+    for (let i = dialogs.length - 1; i >= 0; i--) {
+      const d = dialogs[i];
+      if (!d.querySelector('video, [data-testid="videoComponent"], [data-testid="videoPlayer"]')) continue;
+      const r = d.getBoundingClientRect();
+      if (r.width >= MIN_WIDTH && r.height >= MIN_HEIGHT) return d;
+    }
+    return null;
+  }
+
   function largeVideoAt(x, y) {
+    const modal = activeXModal();
+    const scope = modal || document;
     const selector = isX
       ? 'video, [data-testid="videoComponent"], [data-testid="videoPlayer"]'
       : isEmbedPlayer
         ? "video, #player, .player, .html5-video-player"
         : "video";
-    for (const v of document.querySelectorAll(selector)) {
+    for (const v of scope.querySelectorAll(selector)) {
       const r = visibleRect(v);
       if (isHeroBackgroundVideo(v, r)) continue;
       if (isYouTube && !youtubeVideoURLFor(v)) continue;
@@ -229,7 +243,7 @@
     const el = document.elementFromPoint(x, y);
     host.style.display = prevDisplay;
     if (!el || el === video || video.contains(el)) return false;
-    if (isX && video.closest?.("article")?.contains(el)) return false;
+    if (isX && video.closest?.("article, [role='dialog'], [aria-modal='true']")?.contains(el)) return false;
     if (el.closest && el.closest("ytd-masthead, #masthead-container, header, nav")) return true;
     let cur = el;
     for (let i = 0; cur && i < 6; i++, cur = cur.parentElement) {
@@ -242,6 +256,8 @@
 
   function place() {
     if (!video?.isConnected) return hide(true);
+    const modal = activeXModal();
+    if (modal && !modal.contains(video)) return hide(true);
     const r = visibleRect(video);
     const minTop = isX ? 64 : 12;
     const top = Math.max(r.top + 12, minTop);
@@ -283,6 +299,19 @@
   addEventListener("scroll", () => { if (dead) return; if (!chrome.runtime?.id) { retire(); return; } if (video) place(); }, { capture: true, passive: true });
   addEventListener("resize", () => { if (dead) return; if (!chrome.runtime?.id) { retire(); return; } if (video) place(); }, { passive: true });
   if (isEmbedPlayer) document.addEventListener("mouseleave", () => { if (!dead) hide(false); }, { passive: true });
+  if (isX) {
+    document.addEventListener("click", (e) => {
+      if (dead || busy || !video || e.composedPath().includes(host)) return;
+      const prevVideo = video;
+      const check = () => {
+        if (dead || busy || video !== prevVideo) return;
+        const modal = activeXModal();
+        if (!prevVideo.isConnected || (modal && !modal.contains(prevVideo))) hide(true);
+      };
+      setTimeout(check, 60);
+      setTimeout(check, 220);
+    }, { capture: true, passive: true });
+  }
 
   button.addEventListener("click", async (e) => {
     e.preventDefault(); e.stopPropagation();

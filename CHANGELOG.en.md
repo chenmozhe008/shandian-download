@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.4 · 2026-12-19（开发版）
+
+- Fixed the feed download button briefly flashing in the center of the page when clicking an X video to open its standalone modal view by targeting the active dialog player and hiding the background button immediately.
+
 ## 1.1.1-dev.3 · 2026-12-19（开发版）
 
 - Hardened error handling across all extension content scripts and the background worker: stale listeners detach cleanly after updates, context menu recreation and storage reads swallow transient runtime errors, reducing spurious "Errors" badges on the browser Extensions page.
