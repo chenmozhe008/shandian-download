@@ -18,7 +18,10 @@
   const isStockSite = /(^|\.)(vjshi|pixabay)\.com$/.test(hostName);
   const isPixabay = /(^|\.)pixabay\.com$/.test(hostName);
   const isX = /(^|\.)(x|twitter)\.com$/.test(hostName);
-  const isYouTube = /(^|\.)youtube\.com$/.test(hostName);
+  const isYouTube = /(^|\.)(youtube|youtube-nocookie)\.com$/.test(hostName);
+  const isVimeoEmbed = hostName === "player.vimeo.com" && /^\/video\/\d+/.test(location.pathname);
+  const isYouTubeEmbed = isYouTube && /^\/embed\/[A-Za-z0-9_-]{6,}/.test(location.pathname);
+  const isEmbedPlayer = isVimeoEmbed || isYouTubeEmbed;
   const isXinpianchang = /(^|\.)xinpianchang\.com$/.test(hostName);
   const isFacebook = typeof facebookVideoSelection === "function" && facebookVideoSelection(location.href).facebook;
   const facebookDetailHelp = zh ? "未确认这条视频，请打开详情或复制分享链接" : "Video unconfirmed. Open its details or copy its share link";
@@ -121,14 +124,22 @@
     return base;
   }
 
+  function embeddedVimeoURL() {
+    if (!isVimeoEmbed) return null;
+    const m = location.pathname.match(/^\/video\/(\d+)/);
+    return m ? `https://vimeo.com/${m[1]}` : null;
+  }
+
   function youtubeVideoURLFor(el) {
     if (!isYouTube) return null;
     const isVideoRoute = (href) => {
       try {
         const u = new URL(href, location.origin);
-        if (!/(^|\.)youtube\.com$/i.test(u.hostname)) return null;
+        if (!/(^|\.)(youtube|youtube-nocookie)\.com$/i.test(u.hostname)) return null;
         if (u.pathname === "/watch" && u.searchParams.get("v")) return u.href;
         if (/^\/(?:shorts|live)\/[^/?#]+/i.test(u.pathname)) return u.href;
+        const embed = u.pathname.match(/^\/embed\/([A-Za-z0-9_-]{6,})/);
+        if (embed) return `https://www.youtube.com/watch?v=${embed[1]}`;
       } catch (_) {}
       return null;
     };
@@ -167,7 +178,11 @@
   }
 
   function largeVideoAt(x, y) {
-    const selector = isX ? 'video, [data-testid="videoComponent"], [data-testid="videoPlayer"]' : "video";
+    const selector = isX
+      ? 'video, [data-testid="videoComponent"], [data-testid="videoPlayer"]'
+      : isEmbedPlayer
+        ? "video, #player, .player, .html5-video-player"
+        : "video";
     for (const v of document.querySelectorAll(selector)) {
       const r = visibleRect(v);
       if (isHeroBackgroundVideo(v, r)) continue;
@@ -178,6 +193,7 @@
   }
 
   function isCoveredByHeader(x, y) {
+    if (isEmbedPlayer) return false;
     const prevDisplay = host.style.display;
     host.style.display = "none";
     const el = document.elementFromPoint(x, y);
@@ -234,6 +250,7 @@
   }, { capture: true, passive: true });
   addEventListener("scroll", () => { if (video) place(); }, { capture: true, passive: true });
   addEventListener("resize", () => { if (video) place(); }, { passive: true });
+  if (isEmbedPlayer) document.addEventListener("mouseleave", () => hide(false), { passive: true });
 
   button.addEventListener("click", async (e) => {
     e.preventDefault(); e.stopPropagation();
@@ -267,8 +284,8 @@
         const isDouyin = /(^|\.)douyin\.com$/.test(location.hostname);
         const douyinID = isDouyin ? video?.closest("[data-e2e-vid]")?.getAttribute("data-e2e-vid") || "" : null;
         const xPostURL = xPostURLFor(video);
-        const ytURL = youtubeVideoURLFor(video);
-        const response = await chrome.runtime.sendMessage({ type: "downloadPage", requireVideo: false, douyinID, xPostURL, targetURL: ytURL });
+        const targetURL = embeddedVimeoURL() || youtubeVideoURLFor(video);
+        const response = await chrome.runtime.sendMessage({ type: "downloadPage", requireVideo: false, douyinID, xPostURL, targetURL });
         ok = response?.ok === true;
         needsDetails = isDouyin && response?.noVideo === true;
       }

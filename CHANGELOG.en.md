@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.0-dev.22 · 2026-12-19（开发版）
+
+- Embedded Vimeo and YouTube players on third-party websites now show the hover download badge even before playback starts.
+
 ## 1.1.0-dev.21 · 2026-12-19（开发版）
 
 - Extension page scanning now detects embedded Vimeo and YouTube players on third-party websites and lists them ahead of subtitle tracks for direct HD download.

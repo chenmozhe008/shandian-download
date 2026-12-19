@@ -571,7 +571,10 @@ async function downloadVideoInTab(tab, requireVideo = false, clickedDouyinID = n
   if (clickedXPostURL && xStatusPattern.test(clickedXPostURL)) {
     return requireVideo ? null : sendToApp(clickedXPostURL, clickedXPostURL, undefined, tab.id);
   }
-  if (clickedTargetURL && /^https?:\/\/(?:[\w-]+\.)*youtube\.com\/(?:watch\?.*v=|shorts\/|live\/)/i.test(clickedTargetURL)) {
+  if (clickedTargetURL && (
+    /^https?:\/\/(?:[\w-]+\.)*youtube\.com\/(?:watch\?.*v=|shorts\/|live\/)/i.test(clickedTargetURL) ||
+    /^https?:\/\/(?:[\w-]+\.)*vimeo\.com\/\d+(?:\/|$|\?|#)/i.test(clickedTargetURL)
+  )) {
     return requireVideo ? null : sendToApp(clickedTargetURL, clickedTargetURL, undefined, tab.id);
   }
   // Send the post permalink, never a stream from a reply or an advertisement.
