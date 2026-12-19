@@ -412,11 +412,14 @@ enum MediaRuntime {
 /// 用官方「目录版」yt-dlp_macos.zip：单文件版 yt-dlp_macos 每次启动都要解包到临时目录、系统再扫一遍，
 /// 10-29 实测每条视频白等 16 秒；目录版只有装好后第一次 16 秒，之后 0.3 秒。目录版不支持 -U，更新靠重新下载。
 enum YtDlp {
-    /// yt-dlp 报的是没连上（超时、解析不了域名、握手失败等）
+    /// yt-dlp 报的是没连上（超时、解析不了域名、握手/TLS 断连、代理断流等）
     static func isConnectionError(_ error: String?) -> Bool {
         let lower = (error ?? "").lowercased()
         return ["timed out", "connection refused", "connection reset", "connection aborted", "network is unreachable", "nodename nor servname",
-                "name or service not known", "failed to resolve", "unable to connect", "handshake", "remote end closed"].contains { lower.contains($0) }
+                "name or service not known", "failed to resolve", "unable to connect", "handshake", "remote end closed",
+                "unexpected_eof_while_reading", "eof occurred in violation of protocol", "[ssl:", "sslerror",
+                "bad record mac", "tlsv1 alert", "decryption failed", "broken pipe", "incomplete read",
+                "proxyerror", "tunnel connection failed", "cannot connect to proxy"].contains { lower.contains($0) }
     }
 
     static let dir = EngineConfig.supportDir.appendingPathComponent("bin/yt-dlp_macos")
@@ -951,19 +954,28 @@ final class VideoSiteRunner: @unchecked Sendable {
 
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            // YouTube：第一次匿名；网络或签名地址失效时再取一次；遇到人机验证且用户开启登录态辅助时带本机登录态再试一次。
-            let maxAttempts = youtube ? 3 : 1
+            // YouTube：最多 1 次网络/签名重试（TLS/连接断流时自动切 IPv4）+ 最多 1 次登录态兜底重试；
+            // 其他视频站：遇到瞬时 TLS/连接断流也自动切 IPv4 重试 1 次。
+            let maxAttempts = youtube ? 3 : 2
             var useLogin = false
+            var forceIPv4 = false
+            var networkRetryLeft = true
             for attempt in 0..<maxAttempts {
                 let loginArgs = useLogin ? SiteCookies.youtubeFallbackArguments() : []
+                let ipv4Args = forceIPv4 ? ["--force-ipv4"] : []
                 let assistLeft = youtube && !useLogin && !SiteCookies.youtubeFallbackArguments().isEmpty
-                state.setLoginAssistAvailable(assistLeft)
-                let canRetry = youtube && attempt < maxAttempts - 1 && (attempt == 0 || assistLeft)
+                state.setRetryCapabilities(network: networkRetryLeft, loginAssist: assistLeft)
+                let canRetry = attempt < maxAttempts - 1 && (networkRetryLeft || assistLeft)
                 let proxy = youtube ? LocalProxy.youtubeYtdlpArguments() : LocalProxy.ytdlpArguments(for: job.url)
-                let completed = try downloadAttempt(bin, job: job, into: dir, options: options, common: common + loginArgs + proxy, hasFFmpeg: ffmpeg != nil,
+                let completed = try downloadAttempt(bin, job: job, into: dir, options: options, common: common + loginArgs + ipv4Args + proxy, hasFFmpeg: ffmpeg != nil,
                                                     state: state, subtitleConfig: subtitleConfig, canRetry: canRetry, update: update)
                 if completed { return }
-                if assistLeft && state.blockedByBotCheck { useLogin = true }
+                if assistLeft && state.blockedByBotCheck {
+                    useLogin = true
+                } else {
+                    if state.blockedByConnectionError { forceIPv4 = true }
+                    networkRetryLeft = false
+                }
                 state.beginRetry()
             }
         } catch is CancellationError {
@@ -1802,10 +1814,19 @@ final class JobState: @unchecked Sendable {
     private var lastError: String?
     private var restriction: VideoRestriction?
     private var challengeFailed = false
+    private var networkRetryAvailable = true
     private var loginAssistAvailable = false
-    func setLoginAssistAvailable(_ value: Bool) { lock.withLock { loginAssistAvailable = value } }
+    func setRetryCapabilities(network: Bool, loginAssist: Bool) {
+        lock.withLock {
+            networkRetryAvailable = network
+            loginAssistAvailable = loginAssist
+        }
+    }
     var blockedByBotCheck: Bool {
         lock.withLock { job.filePath == nil && (restriction == .bot || restriction == .verification) }
+    }
+    var blockedByConnectionError: Bool {
+        lock.withLock { job.filePath == nil && restriction == nil && YtDlp.isConnectionError(lastError) }
     }
     private var plannedFilePath: String?
     private var completedFilePaths: [String] = []
@@ -2021,6 +2042,7 @@ final class JobState: @unchecked Sendable {
             guard job.filePath == nil, let lastError else { return false }
             // 用户开启了登录态辅助时，人机验证失败可以带本机登录态再试一次。
             if loginAssistAvailable, restriction == .bot || restriction == .verification { return true }
+            guard networkRetryAvailable else { return false }
             let lower = lastError.lowercased()
             guard restriction == nil, !lower.contains("http error 401") else { return false }
             if lower.contains("http error 403") {
