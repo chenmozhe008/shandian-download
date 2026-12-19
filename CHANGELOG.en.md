@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.0-dev.12 · 2026-12-19（开发版）
+
+- Standardized bottom notice bars with slightly taller height, consistent spacing and width, regular-sized action buttons, and a unified close button style.
+
 ## 1.1.0-dev.11 · 2026-12-19（开发版）
 
 - Clicking Redownload on the duplicate prompt for video-site links now opens the New Task confirmation window so you can switch quality, video or audio, subtitles, and folder. Direct links, magnets, and torrents still redownload immediately.
