@@ -1,126 +1,19 @@
 # What's New
 
-## 1.1.0-dev.13 · 2026-12-19（开发版）
+## 1.1.0 · 2026-12-19
 
-- Added quit protection: pressing Command+Q when idle hides windows to the menu bar without quitting the background app; when downloads, transcription, or translation are active, a dialog lets you keep running in background or quit anyway. Choosing Quit from the menu bar icon exits normally, and system shutdowns or auto-updates are never blocked.
-
-## 1.1.0-dev.12 · 2026-12-19（开发版）
-
-- Standardized bottom notice bars with slightly taller height, consistent spacing and width, regular-sized action buttons, and a unified close button style.
-
-## 1.1.0-dev.11 · 2026-12-19（开发版）
-
-- Clicking Redownload on the duplicate prompt for video-site links now opens the New Task confirmation window so you can switch quality, video or audio, subtitles, and folder. Direct links, magnets, and torrents still redownload immediately.
-
-## 1.1.0-dev.10 · 2026-12-19（开发版）
-
-- Stopped persisting the Audio Only toggle as the default for new video tasks; only the quality preference is remembered so subsequent video downloads stay video by default.
-
-## 1.1.0-dev.9 · 2026-12-19（开发版）
-
-- Audio-only downloads and audio files now always display a dedicated waveform audio card instead of a video cover thumbnail.
-- Menu bar now shows clear stage labels (Resolving, Waiting, Merging, Converting) during preparation and post-processing instead of displaying 0 KB/s while fetching links.
-
-## 1.1.0-dev.8 · 2026-12-19（开发版）
-
-- Improved resilience against TLS/SSL EOF and proxy connection drops during video downloads: automatically retries once over IPv4, shows a clear localized message, and classifies diagnostics under network connection issues.
-
-## 1.1.0-dev.7 · 2026-12-18（开发版）
-
-- Tightened menu bar speed and subtitle progress width to fit the displayed text cleanly without trailing gaps, while keeping monospaced digits stable.
-- Filtered common Whisper non-speech hallucinations on silent or music-only videos so they report no speech detected and skip unnecessary translation.
-
-## 1.1.0-dev.6 · 2026-12-18（开发版）
-
-- Added compact transcription and translation progress to the menu bar with tighter fixed-width spacing, listed active subtitle tasks in the menu bar dropdown, and added a system notification when translation finishes.
-- Fixed clicking the hover download button on an X quote-tweet video downloading the quoted video as well and skipping subtitle translation.
-
-## 1.1.0-dev.5 · 2026-12-18（开发版）
-
-- Fixed the main window failing to come to the front when starting a download from the browser while the Dock icon is hidden.
+- Added a "Show Icon in Dock" toggle in Settings (on by default). When off, the Dock icon appears only while a window is open and stays hidden in the menu bar otherwise; browser-triggered downloads reliably bring the main window to the front.
+- Improved the menu bar status item: fits text tightly to remove trailing gaps while keeping digits steady; shows transcription and translation progress when idle from downloads, stage labels (Resolving, Waiting, Merging, Converting) during preparation and post-processing, and a system notification when translation completes; dropdown items jump straight to the active task.
+- Added quit protection: pressing Command+Q while idle hides windows to the menu bar without quitting the background app; when downloads, transcription, or translation are active, a confirmation lets you keep running in the background or quit anyway. Choosing Quit from the menu bar icon exits normally.
+- Added optional YouTube sign-in retry (off by default): when enabled in Settings, bot verification failures retry once using your browser's YouTube sign-in stored only on this Mac. Also improved button sizing and clarity on YouTube failure cards.
+- Improved resilience against TLS and proxy connection drops during video downloads by automatically retrying once over IPv4 with clear localized errors and accurate network diagnostics.
+- Fixed multi-video posts on X and Instagram colliding on filenames, with smart naming and single-folder grouping; clicking the hover download button on an X clip or quote-tweet now downloads only that video and stays inside carousel bounds; home feed popups no longer auto-list raw streams.
+- Fixed Douban trailer pages missing the hover download button, cover previews, readable filenames via the extension, and duplicate detection across URL anchors or queries. Fixed YouTube homepage preview cards sending the homepage URL instead of the specific video link.
+- Polished the browser extension popup with rounded toggles and a global "Show Download Button on Videos" switch (on by default); prevented stale-tab errors after extension reloads and fixed scrolling in the Browser Extension window.
 - Stored subtitle translation API keys in a local encrypted private file (with automatic migration from legacy Keychain) so updates no longer repeatedly prompt for the macOS Keychain password.
-- Improved button sizing, borders, and visual hierarchy on YouTube download failure cards.
-- Fixed the hover download button on X horizontal carousel videos drifting outside the video card into the right sidebar.
-
-## 1.1.0-dev.4 · 2026-12-18（开发版）
-
-- Added optional YouTube sign-in retry: when turned on in Settings, a bot verification failure retries once with your browser's YouTube sign-in. Off by default; sign-in info stays on this Mac.
-- Fixed the same Douban trailer not showing the already-downloaded prompt when its link differed only by an anchor or query.
-
-## 1.1.0-dev.3 · 2026-12-18（开发版）
-
-- Fixed Douban trailer pages missing the hover download button, showing no cover preview while downloading, and producing random filenames via the extension.
-- Fixed clicking the hover download button on YouTube homepage preview videos sending the homepage URL instead of the specific video link.
-
-## 1.1.0-dev.2 · 2026-12-18（开发版）
-
-- Restored video fragment concurrency to 4 to prevent CDN throttling stalls near the end of downloads on sites like Bilibili.
-- Fixed estimated remaining time showing "0 seconds left" when under 1 second remained; it now displays at least 1 second.
-- Prevented stale browser tabs from logging an extension context error after the browser extension is reloaded.
-
-## 1.1.0-dev.1 · 2026-12-18（开发版）
-
-- Clicking the hover download button on a single video in an X multi-video post now downloads only that clip, while the toolbar extension popup still downloads all clips in the post.
-- Opening the extension popup on the X home feed no longer auto-lists raw M3U8 streams and instead shows a concise hint.
-- Increased HLS/DASH fragment concurrency for non-YouTube sites (such as X, Bilibili, and Instagram) for faster startup without changing video quality.
-- Clarified the initial resolving status when starting a video download so the first few seconds clearly show progress.
-- Added support for comparing pre-release development versions against release versions in the update checker.
-
-## 1.0.24 · 2026-12-18（开发版）
-
-- Stopped reading Keychain automatically when opening Subtitle Settings so no unexpected system password prompt appears, and split the Keychain explanation into two clear lines.
-- Added duplicate-injection guards and dynamic injection fallback for the X hover download button.
-
-## 1.0.23 · 2026-12-18（开发版）
-
-- Fixed opening Subtitle Settings unexpectedly triggering a macOS Keychain password prompt: automatic unlock now runs silently only when already allowed, and stays quiet otherwise.
-
-## 1.0.22 · 2026-12-18（开发版）
-
-- Fixed the hover download button not appearing on X due to the site's Trusted Types policy.
-- Styled the browser extension popup switches as smooth rounded toggles.
-- Saved subtitle translation API keys now unlock automatically from Keychain when viewing Settings or translating, removing the need to re-enable them after each restart.
-
-## 1.0.21 · 2026-12-18（开发版）
-
-- Fixed multi-video posts on X and Instagram skipping smart naming; both the outer folder and the clips inside now use the cleaned title with sequential numbers.
-- Prevented X's in-tweet video overlay controls from hiding the hover download button.
-
-## 1.0.20 · 2026-12-18（开发版）
-
-- Fixed duplicate-download prompts not reopening the main window when Shandian was closed to the menu bar.
-- Improved floating video download button placement so it stays visible even when the top of a video scrolls slightly above the viewport.
-
-## 1.0.19 · 2026-12-18（开发版）
-
-- Fixed multi-video posts on X and Instagram only downloading the first clip due to identical filenames; clips are now numbered and grouped into a single folder.
-- Improved the browser extension hover download button on X to support unplayed videos, side-by-side multi-video cards, and direct downloads from the home feed.
-- Added a "Show Download Button on Videos" toggle in the browser extension popup (on by default) to disable or re-enable floating video buttons globally.
-
-## 1.0.18 · 2026-12-18（开发版）
-
-- Left-aligned the menu bar download speed closer to the icon with slightly tighter sizing so it stays jitter-free without leaving a gap between the icon and digits.
-
-## 1.0.17 · 2026-12-18（开发版）
-
-- Hovering over the menu bar icon now displays a "Shandian" tooltip.
-
-## 1.0.16 · 2026-12-18（开发版）
-
-- Kept "Open Shandian" in the menu bar menu for clear identification, hid Pause/Resume All when no downloads are active, and added the Command-Comma shortcut hint to Settings.
-
-## 1.0.15 · 2026-12-18（开发版）
-
-- Fixed the Browser Extension window opened from the menu bar not scrolling vertically on smaller screens.
-- Refined the menu bar menu with Paste and Download and Settings entries, cleaner labels, and truncated task titles for a tidier layout.
-
-## 1.0.14 · 2026-12-18（开发版）
-
-- Menu bar download speed now uses a fixed right-aligned width and stays steady during brief speed drops, preventing nearby menu bar icons from jittering.
-
-## 1.0.13 · 2026-12-18（开发版）
-
-- Added a "Show Icon in Dock" toggle under Settings > Startup & System (on by default). When turned off, the Dock icon appears only while a window is open and hides after all windows close, keeping the menu bar icon.
+- Filtered common non-speech hallucinations on silent or music-only videos during transcription so Shandian reports no speech detected and skips unnecessary translation.
+- Audio-only tasks and audio files now always show a dedicated waveform audio card, and new video tasks no longer persist "Audio Only" as the default.
+- Clicking Redownload on the duplicate prompt for video-site links now opens the New Task confirmation window to adjust quality, media type, or subtitles. Standardized bottom notice bar heights, buttons, and close button styling, and fixed remaining time displaying "0 seconds left" near completion.
 
 ## 1.0.12 · 2026-12-15
 
