@@ -182,6 +182,12 @@ final class NewTaskModel: ObservableObject {
         }
     }
     var isTorrent: Bool { kind == .magnet || kind == .torrentFile }
+    var isXinpianchangDirect: Bool {
+        guard single, kind == .http else { return false }
+        let linkHost = URL(string: links[0])?.host?.lowercased() ?? ""
+        let refHost = headers.first(where: { $0.key.lowercased() == "referer" }).flatMap { URL(string: $0.value)?.host?.lowercased() } ?? ""
+        return linkHost.hasSuffix("xpccdn.com") || linkHost.hasSuffix("xinpianchang.com") || refHost.hasSuffix("xinpianchang.com")
+    }
     var selectedSize: Int64 {
         files.isEmpty ? size : selected.reduce(Int64(0)) { $0 + ($1 < files.count ? files[$1].size : 0) }
     }
@@ -335,6 +341,7 @@ struct NewTaskView: View {
             header
             if model.single, model.isTorrent, !model.files.isEmpty { fileTable }
             if model.kind == .videoSite { videoOptions }
+            else if model.isXinpianchangDirect { xinpianchangQualityHint }
             if !model.single { linkList }
             if model.offersSubtitleChoices { subtitleOptions }
             location
@@ -451,6 +458,21 @@ struct NewTaskView: View {
         let members = Set(model.files.indices.filter { g == nil || FileGroup.of(model.files[$0].name) == g })
         return Binding(get: { !members.isEmpty && members.isSubset(of: model.selected) },
                        set: { if $0 { model.selected.formUnion(members) } else { model.selected.subtract(members) } })
+    }
+
+    private var xinpianchangQualityHint: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.sub)
+            Text(L("按网页当前清晰度下载；如需更高画质，请先在播放器切换后再点下载。"))
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.sub)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var videoOptions: some View {
