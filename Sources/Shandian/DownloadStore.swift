@@ -2414,8 +2414,9 @@ final class DownloadStore: ObservableObject {
                 guard alert.runModal() == .alertSecondButtonReturn else { return }
             }
             let site = VideoSiteRunner.siteName(link)
-            let xHint = site == "X" ? name.flatMap {
-                let s = VideoSmartNamer.sanitizeFilename($0)
+            let xHint = site == "X" ? name.flatMap { raw -> String? in
+                guard !VideoSmartNamer.isPlaceholderXTitle(raw, url: link, displayName: Self.displayName(link)) else { return nil }
+                let s = VideoSmartNamer.sanitizeFilename(raw)
                 return s.isEmpty ? nil : s
             } : nil
             let xPreviewTitle = xHint.flatMap {

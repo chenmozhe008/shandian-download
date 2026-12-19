@@ -18,6 +18,8 @@ struct VideoLocalizedNameTests {
         let geminiStem = VideoSmartNamer.smartFileStem(rawTitle: "Google - \(geminiHint.body)", url: x, config: config,
                                                        postDescription: geminiHint.body, uploader: geminiHint.author)
         #expect(geminiStem == "认识一下 Gemini Helium - Google")
+        #expect(VideoSmartNamer.isPlaceholderXTitle("X 视频 · @0xmts", url: "https://x.com/0xmts/status/2134001691330761126/video/1"))
+        #expect(!VideoSmartNamer.isPlaceholderXTitle("纽伦堡1561 - 官方预告片 - TUPACABRA", url: x))
         let youtube = "https://www.youtube.com/watch?v=abcdefghijk"
         #expect(VideoSmartNamer.smartFileStem(rawTitle: "Introducing GPT-6.3 Astra", url: youtube, config: config,
                                             uploader: "OpenAI", translatedVideo: true) == "介绍 GPT-6.3 Astra - OpenAI")

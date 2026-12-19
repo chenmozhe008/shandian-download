@@ -1,5 +1,10 @@
 # What's New
 
+## 1.1.1-dev.8 · 2026-12-19（开发版）
+
+- Fixed regular X downloads being overwritten by the New Task dialog placeholder name (such as "X 视频 · @author"), which bypassed configured AI title summarization and real post text; shorter English X posts now also use AI summarization when configured.
+- Fixed an uncaught context-invalidated error at the top of the video button content script during extension reloads or tab transitions.
+
 ## 1.1.1-dev.7 · 2026-12-19（开发版）
 
 - Fixed quoted X video filenames becoming too long or cutting mid-sentence: the extension now passes the quoted author and text into Shandian's smart naming pipeline (AI summary when configured, otherwise emoji-stripped sentence/clause truncation by visual width) while keeping short titles intact.
