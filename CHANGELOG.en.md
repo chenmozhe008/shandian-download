@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.0-dev.14 · 2026-12-19（开发版）
+
+- Added browser extension login cookie sync for Vimeo (stored locally only) to fix Vimeo videos requiring sign-in; unauthenticated failures now show a clear localized message and diagnostic code.
+
 ## 1.1.0 · 2026-12-19
 
 - Added a "Show Icon in Dock" toggle in Settings (on by default). When off, the Dock icon appears only while a window is open and stays hidden in the menu bar otherwise; browser-triggered downloads reliably bring the main window to the front.

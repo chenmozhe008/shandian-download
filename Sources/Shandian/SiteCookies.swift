@@ -1,15 +1,16 @@
 import Foundation
 
-/// 抖音、小红书不登录拿不到视频地址。用户在浏览器里登录着，浏览器扩展下载时把这两家的 Cookie 一起带来，
-/// 存成 yt-dlp 认的 cookies.txt（每家一个，600 权限，只给本机 yt-dlp 用），下载这两家时带上。
+/// 抖音、小红书、新片厂、Vimeo 等站点不登录拿不到视频地址。用户在浏览器里登录着，浏览器扩展下载时把这些站点的 Cookie 一起带来，
+/// 存成 yt-dlp 认的 cookies.txt（每家一个，600 权限，只给本机 yt-dlp 用），下载时带上。
 enum SiteCookies {
-    static let domains = ["douyin.com", "iesdouyin.com", "xiaohongshu.com", "xhslink.com"]
+    static let domains = ["douyin.com", "iesdouyin.com", "xiaohongshu.com", "xhslink.com", "xinpianchang.com", "vimeo.com"]
 
     static func site(of link: String) -> String? {
         guard let host = URL(string: link)?.host?.lowercased() else { return nil }
-        if host.hasSuffix("douyin.com") { return "douyin" }
-        if host.hasSuffix("xiaohongshu.com") || host.hasSuffix("xhslink.com") { return "xhs" }
-        if host.hasSuffix("xinpianchang.com") { return "xpc" }   // 新片厂有防爬检查，带上浏览器里过了检查的 Cookie
+        if host == "douyin.com" || host.hasSuffix(".douyin.com") { return "douyin" }
+        if host == "xiaohongshu.com" || host.hasSuffix(".xiaohongshu.com") || host == "xhslink.com" || host.hasSuffix(".xhslink.com") { return "xhs" }
+        if host == "xinpianchang.com" || host.hasSuffix(".xinpianchang.com") { return "xpc" }   // 新片厂有防爬检查，带上浏览器里过了检查的 Cookie
+        if host == "vimeo.com" || host.hasSuffix(".vimeo.com") { return "vimeo" }   // Vimeo 网页接口现要求登录态 Cookie
         return nil
     }
 
