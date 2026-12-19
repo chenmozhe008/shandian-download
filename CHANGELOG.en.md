@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.0-dev.8 · 2026-12-19（开发版）
+
+- Improved resilience against TLS/SSL EOF and proxy connection drops during video downloads: automatically retries once over IPv4, shows a clear localized message, and classifies diagnostics under network connection issues.
+
 ## 1.1.0-dev.7 · 2026-12-18（开发版）
 
 - Tightened menu bar speed and subtitle progress width to fit the displayed text cleanly without trailing gaps, while keeping monospaced digits stable.

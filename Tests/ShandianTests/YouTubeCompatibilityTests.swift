@@ -297,4 +297,33 @@ struct YouTubeCompatibilityTests {
         #expect(result.title.contains("Big Buck Bunny"))
         print("Deno 安装后复检通过；无 FFmpeg 下载格式 \(format)，实存 \(bytes ?? 0) 字节")
     }
+
+    @Test func sslUnexpectedEOFRetriesWithIPv4AndClassifiesAsConnection() async throws {
+        let raw = "[youtube] E8gmARGvPlI: Unable to download API page: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol"
+        #expect(YtDlp.isConnectionError(raw))
+        #expect(JobState.readableError(raw) == L("连接 YouTube 失败，请稍后重试"))
+        #expect(Diagnostics.Cause.classify(raw) == .connection)
+        #expect(Diagnostics.Cause.classify(raw).code == "NET-04")
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ssl-retry-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let binary = dir.appendingPathComponent("模拟 yt-dlp")
+        let stub = """
+        #!/bin/sh
+        printf '%s\\n' "$*" >> "$0.args"
+        echo "ERROR: \(raw)" >&2
+        exit 1
+        """
+        try Data(stub.utf8).write(to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        let result = try await run(binary, into: dir, subtitles: false)
+        #expect(result.state == .failed)
+        #expect(result.error == L("连接 YouTube 失败，请稍后重试"))
+        let lines = try String(contentsOfFile: binary.path + ".args", encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        #expect(lines.count == 2)
+        #expect(!lines[0].contains("--force-ipv4"))
+        #expect(lines[1].contains("--force-ipv4"))
+    }
 }
