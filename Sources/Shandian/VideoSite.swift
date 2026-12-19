@@ -999,6 +999,8 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
         if isYouTube(url) { args += ["--ignore-config", "--abort-on-unavailable-fragments"] }
         else if ffmpeg == nil { args += ["--ignore-config"] }
+        // Vimeo 的 JSON 元数据接口会校验浏览器 TLS 指纹，否则即使带上登录 Cookie 也会返回 403。
+        if SiteCookies.site(of: url) == "vimeo" { args += ["--impersonate", "chrome"] }
         args += SiteCookies.ytdlpArguments(for: url)
         args += safeRequestArguments(headers)
         if let cookies { args += ["--cookies", cookies.path] }
