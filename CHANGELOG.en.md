@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.14 · 2026-12-20（开发版）
+
+- Fixed the extension background worker re-injecting the hover button script into all open video tabs on every wake-up: moved it strictly to install/update events and wrapped all runtime liveness checks safely.
+
 ## 1.1.1-dev.13 · 2026-12-20（开发版）
 
 - Fixed feed video download buttons bleeding through non-video modal dialogs (such as Community Notes, ratings, or reply sheets) on X.

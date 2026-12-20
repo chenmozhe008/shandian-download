@@ -25,7 +25,10 @@
     noVideo: zh ? "未找到可下载视频，请刷新网页或先播放" : "No video found. Refresh or play first",
   };
   let dead = false;
-  const isContextDead = (err) => !chrome.runtime?.id || /Extension context invalidated/i.test(String(err?.message || err));
+  const isAlive = () => {
+    try { return Boolean(chrome.runtime?.id); } catch (_) { return false; }
+  };
+  const isContextDead = (err) => !isAlive() || /Extension context invalidated/i.test(String(err?.message || err));
   const isTransientMsgError = (err) => /Receiving end does not exist|message port closed|Could not establish connection/i.test(String(err?.message || err));
   const retire = () => {
     if (dead) return;
@@ -36,13 +39,13 @@
     host.remove();
   };
   async function sendWithRetry(payload) {
-    if (!chrome.runtime?.id) throw new Error("Extension context invalidated");
+    if (!isAlive()) throw new Error("Extension context invalidated");
     try {
       return await chrome.runtime.sendMessage(payload);
     } catch (err) {
       if (isContextDead(err) || !isTransientMsgError(err)) throw err;
       await new Promise((r) => setTimeout(r, 180));
-      if (!chrome.runtime?.id) throw new Error("Extension context invalidated");
+      if (!isAlive()) throw new Error("Extension context invalidated");
       return await chrome.runtime.sendMessage(payload);
     }
   }
@@ -69,7 +72,7 @@
       if (res?.showVideoButton === false) { buttonEnabled = false; hide(true); }
     })?.catch?.(() => {});
     chrome.storage?.onChanged?.addListener?.((changes, area) => {
-      if (!chrome.runtime?.id) { retire(); return; }
+      if (!isAlive()) { retire(); return; }
       if (area !== "local" || !changes.showVideoButton) return;
       buttonEnabled = changes.showVideoButton.newValue !== false;
       if (!buttonEnabled) hide(true);
@@ -391,7 +394,7 @@
 
   document.addEventListener("mousemove", (e) => {
     if (dead) return;
-    if (!chrome.runtime?.id) { retire(); return; }
+    if (!isAlive()) { retire(); return; }
     if (!buttonEnabled) return;
     if (e.composedPath().includes(host)) { clearTimeout(hideTimer); return; }
     const now = Date.now();
@@ -404,8 +407,8 @@
       video = found; place();
     } else if (video) hide(false);
   }, { capture: true, passive: true });
-  addEventListener("scroll", () => { if (dead) return; if (!chrome.runtime?.id) { retire(); return; } if (video) place(); }, { capture: true, passive: true });
-  addEventListener("resize", () => { if (dead) return; if (!chrome.runtime?.id) { retire(); return; } if (video) place(); }, { passive: true });
+  addEventListener("scroll", () => { if (dead) return; if (!isAlive()) { retire(); return; } if (video) place(); }, { capture: true, passive: true });
+  addEventListener("resize", () => { if (dead) return; if (!isAlive()) { retire(); return; } if (video) place(); }, { passive: true });
   if (isEmbedPlayer) document.addEventListener("mouseleave", () => { if (!dead) hide(false); }, { passive: true });
   if (isX) {
     let transitionRAF = 0;
