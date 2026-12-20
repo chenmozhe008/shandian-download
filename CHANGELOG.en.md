@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.11 · 2026-12-20（开发版）
+
+- Prevented spurious clipboard popups at launch/login by adding an 8-second startup grace window and ignoring automated, transient, or concealed pasteboard writes from clipboard utilities, while keeping Universal Clipboard handoffs from iPhone/iPad active during normal use.
+
 ## 1.1.1-dev.10 · 2026-12-19（开发版）
 
 - Detected X video player bottom-left creator attribution badges on embedded videos from other accounts, preferring the original video's post link or substituting the real creator name instead of the reposter's name.
