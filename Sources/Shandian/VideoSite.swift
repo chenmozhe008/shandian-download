@@ -439,6 +439,11 @@ enum YtDlp {
         .flatMap { try? String(contentsOf: $0.appendingPathComponent("yt-dlp-version.txt"), encoding: .utf8) }?
         .trimmingCharacters(in: .whitespacesAndNewlines)
 
+    static var displayVersion: String? {
+        if let v = packagedVersion, !v.isEmpty { return v }
+        return nil
+    }
+
     static var isAvailable: Bool {
         if VerifiedYtDlp.selected.path != nil { return true }
         let fm = FileManager.default

@@ -33,13 +33,18 @@ enum Diagnostics {
     struct Components: Sendable {
         enum JS: String { case deno = "Deno 可用", node = "Node 可用", missing = "未检测到兼容版本" }
         let downloader: Bool
+        var downloaderVersion: String? = nil
         let ffmpeg: Bool
         let js: JS
+        var systemProxyEnabled: Bool? = nil
 
         static func current() -> Self {
             let runtime = MediaRuntime.jsRuntimeArgument
-            return Self(downloader: YtDlp.isAvailable, ffmpeg: MediaRuntime.ffmpegPath != nil,
-                        js: runtime?.hasPrefix("deno:") == true ? .deno : runtime?.hasPrefix("node:") == true ? .node : .missing)
+            return Self(downloader: YtDlp.isAvailable,
+                        downloaderVersion: YtDlp.displayVersion,
+                        ffmpeg: MediaRuntime.ffmpegPath != nil,
+                        js: runtime?.hasPrefix("deno:") == true ? .deno : runtime?.hasPrefix("node:") == true ? .node : .missing,
+                        systemProxyEnabled: LocalProxy.isSystemProxyEnabled)
         }
     }
 
@@ -126,7 +131,7 @@ enum Diagnostics {
             if any("播放器校验失败", "未能解析 youtube 播放器", "youtube player parsing failed", "youtube player verification failed",
                    "javascript runtime", "challenge solving failed") { return .js }
             if any("视频下载组件不可用", "video download component", "video downloader is unavailable") { return .extractor }
-            if any("没有可下载", "未生成可用", "format is not available", "no video formats", "no downloadable video", "no video could be found", "there is no video", "no video for", "did not produce a usable video file") { return .noMedia }
+            if any("没有可下载", "未生成可用", "format is not available", "no video formats", "no downloadable video", "no video could be found", "there is no video", "no video for", "did not produce a usable video file", "is not a video", "unsupported url") { return .noMedia }
             if any("空间不足", "no space left", "not enough disk space") { return .disk }
             if any("上次未完成", "previous download was interrupted", "not finished last time") { return .interrupted }
             if YtDlp.isConnectionError(text) || any("连不上", "网络连接", "连接 youtube 失败", "couldn’t connect to youtube", "超时", "timed out", "network connection") { return .connection }
@@ -185,17 +190,58 @@ enum Diagnostics {
         }
     }
 
+    /// 仅从固定白名单提取安全技术特征标签（绝不回填原始错误文本、链接、文件名或账号）。
+    static func technicalHint(from message: String) -> String? {
+        let lower = message.lowercased()
+        if lower.contains("is not a video") { return "所选媒体不是视频（可能是图片或文字帖）" }
+        if lower.contains("unsupported url") { return "暂不支持该链接格式" }
+        if lower.contains("format is not available") || lower.contains("requested format") { return "无匹配画质格式" }
+        if lower.contains("unexpected_eof_while_reading") || lower.contains("eof occurred in violation of protocol") { return "TLS 连接意外中断" }
+        if lower.contains("connection reset") { return "连接被对方重置" }
+        if lower.contains("proxyerror") || lower.contains("tunnel connection failed") || lower.contains("cannot connect to proxy") { return "代理连接异常" }
+        if lower.contains("timed out") || lower.contains("超时") { return "请求超时" }
+        if lower.contains("only works when logged-in") || lower.contains("use --cookies") { return "站点要求登录状态" }
+        if lower.contains("confirm you're not a bot") || lower.contains("confirm you’re not a bot") { return "触发站点人机验证" }
+        if lower.contains("unable to extract") { return "页面结构解析失败" }
+        if lower.contains("impersonat") { return "TLS 指纹校验异常" }
+        if lower.contains("no space left") || lower.contains("空间不足") { return "磁盘空间不足" }
+        if lower.contains("permission denied") || lower.contains("operation not permitted") { return "本地文件权限不足" }
+        for code in ["401", "403", "404", "429", "444", "500", "502", "503", "504"] {
+            if lower.contains("http error \(code)") || lower.contains("http \(code)") {
+                return "HTTP \(code)"
+            }
+        }
+        return nil
+    }
+
+    static func cookieSyncStatus(for origin: String) -> String? {
+        let siteKey: String? = switch origin {
+        case "YouTube": "youtube"
+        case "Vimeo": "vimeo"
+        case "抖音": "douyin"
+        case "小红书": "xhs"
+        case "新片场": "xpc"
+        default: nil
+        }
+        guard let siteKey else { return nil }
+        return FileManager.default.fileExists(atPath: SiteCookies.file(for: siteKey).path) ? "已同步" : "未同步"
+    }
+
     struct Failure: Sendable {
         let at: Date
         let observed: Bool
         let site: String
         let stage: String
         let cause: Cause
+        let hint: String?
+        let cookieStatus: String?
 
         fileprivate init(item: Item, message: String, at: Date, observed: Bool, prior: Item?) {
             self.at = at
             self.observed = observed
             cause = Cause.knownCode(observed ? item.failureContext?.code : nil) ?? Cause.classify(message)
+            hint = Diagnostics.technicalHint(from: message)
+            cookieStatus = Diagnostics.cookieSyncStatus(for: item.origin)
             // origin 可能是用户自己的域名、IP 或任意文本，不能直接写出。
             switch item.origin {
             case "YouTube", "Facebook", "Instagram", "X", "B 站", "百度网盘", "抖音", "小红书",
@@ -280,18 +326,27 @@ enum Diagnostics {
             lines.append(selected ? "所选任务已移除或不再处于失败状态。" : "没有近期失败任务。仍可在 GitHub 反馈。若再次遇到问题，可右键失败任务，选择「导出脱敏诊断…」。")
         }
         for (i, failure) in failures.prefix(selected ? 1 : Recent.limit).enumerated() {
-            lines += ["\(i + 1). \(failure.site) · \(failure.cause.rawValue)",
-                      "诊断代码：\(failure.cause.code)",
-                      (failure.observed ? "失败时间：" : "添加时间（未记录失败时刻）：") + fmt.string(from: failure.at),
+            var entry = ["\(i + 1). \(failure.site) · \(failure.cause.rawValue)",
+                         "诊断代码：\(failure.cause.code)"]
+            if let hint = failure.hint { entry.append("技术特征：\(hint)") }
+            if let cookie = failure.cookieStatus { entry.append("本机登录态：\(cookie)") }
+            entry += [(failure.observed ? "失败时间：" : "添加时间（未记录失败时刻）：") + fmt.string(from: failure.at),
                       "失败前阶段：\(failure.stage)", ""]
+            lines += entry
         }
+        let downloaderStatus = components.downloader
+            ? (components.downloaderVersion.map { "已找到（\($0)）" } ?? "已找到")
+            : "未找到"
         lines += [
             "视频下载组件（导出时检查）",
-            "yt-dlp：\(components.downloader ? "已找到" : "未找到")",
+            "yt-dlp：\(downloaderStatus)",
             "FFmpeg：\(components.ffmpeg ? "已找到" : "未找到")",
-            "Deno / Node：\(components.js.rawValue)", "",
-            "不包含视频链接、文件名、账户或原始日志。此文件未自动上传。"
+            "Deno / Node：\(components.js.rawValue)",
         ]
+        if let proxy = components.systemProxyEnabled {
+            lines.append("系统代理：\(proxy ? "已开启" : "未开启")")
+        }
+        lines += ["", "不包含视频链接、文件名、账户、代理地址或原始日志。此文件未自动上传。"]
         return lines.joined(separator: "\n") + "\n"
     }
 
