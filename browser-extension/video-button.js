@@ -282,16 +282,29 @@
     const base = el.getBoundingClientRect();
     let left = base.left, top = base.top, right = base.right, bottom = base.bottom;
     let cur = el.parentElement;
-    for (let i = 0; cur && i < 12; i++, cur = cur.parentElement) {
+    for (let i = 0; cur && i < 32; i++, cur = cur.parentElement) {
       if (cur === document.body || cur === document.documentElement) break;
       const st = getComputedStyle(cur);
       const clipX = /^(hidden|clip|scroll|auto)$/.test(st.overflowX);
       const clipY = /^(hidden|clip|scroll|auto)$/.test(st.overflowY);
-      const isArticle = isX && cur.tagName === "ARTICLE";
-      if (!clipX && !clipY && !isArticle) continue;
+      const isXBound = isX && (cur.tagName === "ARTICLE" || cur.getAttribute?.("data-testid") === "primaryColumn");
+      if (!clipX && !clipY && !isXBound) continue;
       const cr = cur.getBoundingClientRect();
-      if (clipX || isArticle) { left = Math.max(left, cr.left); right = Math.min(right, cr.right); }
-      if (clipY || isArticle) { top = Math.max(top, cr.top); bottom = Math.min(bottom, cr.bottom); }
+      if (clipX || isXBound) { left = Math.max(left, cr.left); right = Math.min(right, cr.right); }
+      if (clipY || isXBound) { top = Math.max(top, cr.top); bottom = Math.min(bottom, cr.bottom); }
+    }
+    if (isX) {
+      for (const sel of ['article', '[data-testid="primaryColumn"]', '[role="dialog"]', '[aria-modal="true"]']) {
+        const bound = el.closest?.(sel);
+        if (!bound) continue;
+        const br = bound.getBoundingClientRect();
+        if (br.width > 0 && br.height > 0) {
+          left = Math.max(left, br.left);
+          right = Math.min(right, br.right);
+          top = Math.max(top, br.top);
+          bottom = Math.min(bottom, br.bottom);
+        }
+      }
     }
     left = Math.max(left, 0);
     top = Math.max(top, 0);
@@ -337,6 +350,7 @@
     host.style.display = prevDisplay;
     if (!el || el === video || video.contains(el)) return false;
     if (isX && video.closest?.("article, [role='dialog'], [aria-modal='true']")?.contains(el)) return false;
+    if (isX && el.closest?.('[data-testid="sidebarColumn"]')) return true;
     if (el.closest && el.closest("ytd-masthead, #masthead-container, header, nav")) return true;
     let cur = el;
     for (let i = 0; cur && i < 6; i++, cur = cur.parentElement) {

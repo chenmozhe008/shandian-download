@@ -25,14 +25,35 @@ struct ShandianApp: App {
             }
             CommandGroup(replacing: .newItem) {
                 Button("新建下载…") { store.showNewSheet = true }.keyboardShortcut("n", modifiers: .command)
+                Divider()
+                Button(L("在访达中显示")) {
+                    if let id = store.selectedID, let item = store.items.first(where: { $0.id == id }) {
+                        store.reveal(item)
+                    }
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(store.selectedID == nil)
             }
             CommandGroup(after: .pasteboard) {
                 Button("粘贴并下载") {
                     if let s = NSPasteboard.general.string(forType: .string) { store.add(text: s) }
                 }
                 .keyboardShortcut("v", modifiers: [.command, .shift])
+                Divider()
+                Button(L("搜索任务")) {
+                    if let window = NSApp.keyWindow ?? NSApp.mainWindow,
+                       let searchItem = window.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first {
+                        searchItem.beginSearchInteraction()
+                        window.makeFirstResponder(searchItem.searchField)
+                    }
+                }
+                .keyboardShortcut("f", modifiers: .command)
             }
             CommandGroup(replacing: .sidebar) {
+                Button(L("正在下载")) { store.section = .active }.keyboardShortcut("1", modifiers: .command)
+                Button(L("已完成")) { store.section = .done }.keyboardShortcut("2", modifiers: .command)
+                Button(L("回收站")) { store.section = .trash }.keyboardShortcut("3", modifiers: .command)
+                Divider()
                 Button(L("切换侧栏（Tab）")) {
                     NotificationCenter.default.post(name: .shandianToggleSidebar, object: nil)
                 }
@@ -530,6 +551,14 @@ struct MenuBarLabel: View {
                         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                             DockIconVisibility.bringMainWindowToFront()
                         }
+                    }
+                }
+                GlobalHotKeyManager.shared.onTrigger = {
+                    let hasVisibleMain = DockIconVisibility.hasVisibleAppWindow(in: NSApp.windows)
+                    if NSApp.isActive && hasVisibleMain {
+                        QuitCoordinator.hideWindowsToMenuBar()
+                    } else {
+                        store.openMainWindow?()
                     }
                 }
             }
