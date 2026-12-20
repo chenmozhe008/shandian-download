@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.15 · 2026-12-20（开发版）
+
+- Fixed the hover download button drifting across the page when closing video modal dialogs on Xiaohongshu and other supported sites: extended transition monitoring globally so closing clicks, Escape, or route changes immediately hide the button if the video disappears, fades, shrinks, or jumps.
+
 ## 1.1.1-dev.14 · 2026-12-20（开发版）
 
 - Fixed the extension background worker re-injecting the hover button script into all open video tabs on every wake-up: moved it strictly to install/update events and wrapped all runtime liveness checks safely.
