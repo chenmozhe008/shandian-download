@@ -31,3 +31,46 @@ test('X posts hand off the permalink even with an unrelated captured video', asy
   );
   assert.equal(sent.at(-1).name, '纽伦堡1561 - 官方预告片 - TUPACABRA');
 });
+
+test('xQuoteCardFor distinguishes sibling quoted photo cards from wrapping quote cards', () => {
+  const btnCode = fs.readFileSync('browser-extension/video-button.js', 'utf8');
+  const fnCode = btnCode.slice(btnCode.indexOf('function xQuoteCardFor('), btnCode.indexOf('function xQuoteTextAndAuthor('));
+  const env = { Node: { DOCUMENT_POSITION_FOLLOWING: 4 } };
+  vm.runInNewContext(fnCode, env);
+
+  const outerUser = { id: 'outer-user' };
+  const quotedUserAfter = {
+    id: 'quoted-user-after',
+    compareDocumentPosition: () => 2, // PRECEDING: video is before quoted card
+    closest: () => siblingQuoteLink,
+  };
+  const siblingQuoteLink = { contains: () => false };
+  const mediaAndQuoteWrapper = {
+    parentElement: null,
+    contains: (node) => node === siblingQuoteLink || node === outerVideo,
+    querySelector: (sel) => (sel === '[data-testid="User-Name"]' ? quotedUserAfter : null),
+  };
+  const article1 = {
+    querySelector: (sel) => (sel === '[data-testid="User-Name"]' ? outerUser : null),
+  };
+  mediaAndQuoteWrapper.parentElement = article1;
+  const outerVideo = { parentElement: mediaAndQuoteWrapper };
+  assert.equal(env.xQuoteCardFor(outerVideo, article1), null);
+
+  const quotedUserBefore = {
+    id: 'quoted-user-before',
+    compareDocumentPosition: () => 4, // FOLLOWING: video is after quoted author
+    closest: () => realQuoteCard,
+  };
+  const realQuoteCard = {
+    parentElement: null,
+    contains: (node) => node === realQuoteCard || node === innerVideo,
+    querySelector: (sel) => (sel === '[data-testid="User-Name"]' ? quotedUserBefore : null),
+  };
+  const article2 = {
+    querySelector: (sel) => (sel === '[data-testid="User-Name"]' ? outerUser : null),
+  };
+  realQuoteCard.parentElement = article2;
+  const innerVideo = { parentElement: realQuoteCard };
+  assert.equal(env.xQuoteCardFor(innerVideo, article2), realQuoteCard);
+});

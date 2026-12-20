@@ -130,8 +130,18 @@
     const outerUser = article.querySelector('[data-testid="User-Name"]');
     let cur = el.parentElement;
     while (cur && cur !== article) {
+      if (outerUser && cur.contains(outerUser)) break;
       const cardUser = cur.querySelector?.('[data-testid="User-Name"]');
-      if (cardUser && cardUser !== outerUser) return cur;
+      if (cardUser && cardUser !== outerUser) {
+        // 引用卡片的作者必须排在当前视频前面，且不能落在不包含该视频的兄弟卡片里
+        // （否则外层发视频、下面引用一组图片时，会把外层视频误认成引用图片帖）
+        const userBeforeVideo = typeof cardUser.compareDocumentPosition === "function"
+          ? Boolean(cardUser.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
+          : true;
+        const nestedLink = cardUser.closest?.('[role="link"]');
+        const siblingCard = nestedLink && cur.contains(nestedLink) && !nestedLink.contains(el);
+        if (userBeforeVideo && !siblingCard) return cur;
+      }
       cur = cur.parentElement;
     }
     return null;
