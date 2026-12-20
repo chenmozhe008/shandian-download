@@ -50,6 +50,9 @@ enum LocalProxy {
         Route(CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] ?? [:])
     }
 
+    /// 仅返回布尔状态供脱敏诊断使用，绝不暴露代理地址或端口。
+    static var isSystemProxyEnabled: Bool { systemRoute().endpoint != nil }
+
     /// YouTube 进程每次启动时都重新读取系统配置，不使用过期的端口。
     static func youtubeYtdlpArguments() -> [String] { systemRoute().arguments }
 

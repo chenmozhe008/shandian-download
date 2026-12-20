@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.19 · 2026-12-21（开发版）
+
+- Enhanced redacted diagnostics while preserving strict privacy: classified "is not a video" and unsupported URLs under MEDIA-01, added allowlisted technical hints (HTTP status, TLS drop, bot check, missing format, etc.), cookie sync status (yes/no only), yt-dlp version, and system proxy enabled state without exposing URLs, paths, accounts, or raw logs.
+
 ## 1.1.1-dev.18 · 2026-12-21（开发版）
 
 - Fixed clicking the download button on an X video whose post also quotes an image or text tweet underneath mistakenly picking the quoted tweet and failing with "Media #1 is not a video".

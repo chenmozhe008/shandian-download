@@ -78,4 +78,12 @@ struct StableDiagnosticCodesTests {
         #expect(Diagnostics.Context.recording(start, after: decoded, now: now).failureContext == nil)
         #expect(recent.snapshot(success, now: now).isEmpty)
     }
+
+    @Test func classifiesNotAVideoAndExtractsOnlyAllowlistedTechnicalHints() {
+        #expect(Diagnostics.Cause.classify("[twitter] 2134669276695220408: Media #1 is not a video") == .noMedia)
+        #expect(Diagnostics.technicalHint(from: "[twitter] 2134669276695220408: Media #1 is not a video") == "所选媒体不是视频（可能是图片或文字帖）")
+        #expect(Diagnostics.technicalHint(from: "ERROR: HTTP Error 403: Forbidden https://secret.example/video") == "HTTP 403")
+        #expect(Diagnostics.technicalHint(from: "[SSL: UNEXPECTED_EOF_WHILE_READING]") == "TLS 连接意外中断")
+        #expect(Diagnostics.technicalHint(from: "custom private error with /Users/alice/secret") == nil)
+    }
 }
