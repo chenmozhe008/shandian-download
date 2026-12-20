@@ -369,6 +369,8 @@
     if (!video?.isConnected) return hide(true);
     const modal = activeXModal();
     if (modal && !modal.contains(video)) return hide(true);
+    const st = getComputedStyle(video);
+    if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) return hide(true);
     const r = visibleRect(video);
     const minTop = isX ? 64 : 12;
     const top = Math.max(r.top + 12, minTop);
@@ -410,27 +412,39 @@
   addEventListener("scroll", () => { if (dead) return; if (!isAlive()) { retire(); return; } if (video) place(); }, { capture: true, passive: true });
   addEventListener("resize", () => { if (dead) return; if (!isAlive()) { retire(); return; } if (video) place(); }, { passive: true });
   if (isEmbedPlayer) document.addEventListener("mouseleave", () => { if (!dead) hide(false); }, { passive: true });
-  if (isX) {
+  // 全站通用：点击关闭按钮 / 遮罩 / 导航切换 / 按 Esc 时逐帧检测弹窗关闭与缩放动画，
+  // 一旦视频节点被移除、地址变化或出现大幅缩放位移，首帧立即收起下载按钮，不再满屏乱跑。
+  {
     let transitionRAF = 0;
     const stopTransition = () => { if (transitionRAF) { cancelAnimationFrame(transitionRAF); transitionRAF = 0; } };
-    document.addEventListener("click", (e) => {
-      if (dead || busy || e.composedPath().includes(host)) return;
+    const startTransitionWatch = () => {
+      if (dead || busy || !video) return;
       stopTransition();
       const prevVideo = video;
       const prevHref = location.href;
+      const base = prevVideo.getBoundingClientRect();
+      const baseCX = base.left + base.width / 2;
+      const baseCY = base.top + base.height / 2;
       const started = performance.now();
       const step = () => {
-        if (dead || busy) { transitionRAF = 0; return; }
+        if (dead || busy || video !== prevVideo) { transitionRAF = 0; return; }
         const modal = activeXModal();
-        if (prevVideo && video === prevVideo) {
-          if (!prevVideo.isConnected || (modal && !modal.contains(prevVideo)) || (location.href !== prevHref && !modal?.contains(prevVideo))) {
-            hide(true);
-          } else {
-            place();
-          }
-        } else if (video && modal?.contains(video)) {
-          place();
+        if (!prevVideo.isConnected || location.href !== prevHref || (modal && !modal.contains(prevVideo))) {
+          hide(true); transitionRAF = 0; return;
         }
+        const st = getComputedStyle(prevVideo);
+        if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) < 0.9) {
+          hide(true); transitionRAF = 0; return;
+        }
+        const cur = prevVideo.getBoundingClientRect();
+        const curCX = cur.left + cur.width / 2;
+        const curCY = cur.top + cur.height / 2;
+        const shrank = base.width > 0 && base.height > 0 && (cur.width < base.width * 0.85 || cur.height < base.height * 0.85);
+        const jumped = Math.abs(curCX - baseCX) > 60 || Math.abs(curCY - baseCY) > 60;
+        if (shrank || jumped) {
+          hide(true); transitionRAF = 0; return;
+        }
+        place();
         if (performance.now() - started < 650) {
           transitionRAF = requestAnimationFrame(step);
         } else {
@@ -438,7 +452,16 @@
         }
       };
       transitionRAF = requestAnimationFrame(step);
+    };
+    document.addEventListener("click", (e) => {
+      if (dead || busy || e.composedPath().includes(host)) return;
+      startTransitionWatch();
     }, { capture: true, passive: true });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") startTransitionWatch();
+    }, { capture: true, passive: true });
+    addEventListener("popstate", () => { if (!dead && !busy && video) hide(true); }, { passive: true });
+    addEventListener("hashchange", () => { if (!dead && !busy && video) hide(true); }, { passive: true });
   }
 
   button.addEventListener("click", async (e) => {
