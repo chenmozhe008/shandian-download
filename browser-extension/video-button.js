@@ -318,7 +318,6 @@
     const dialogs = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')];
     for (let i = dialogs.length - 1; i >= 0; i--) {
       const d = dialogs[i];
-      if (!d.querySelector('video, [data-testid="videoComponent"], [data-testid="videoPlayer"]')) continue;
       const r = d.getBoundingClientRect();
       if (r.width >= MIN_WIDTH && r.height >= MIN_HEIGHT) return d;
     }
@@ -350,6 +349,8 @@
     host.style.display = prevDisplay;
     if (!el || el === video || video.contains(el)) return false;
     if (isX && video.closest?.("article, [role='dialog'], [aria-modal='true']")?.contains(el)) return false;
+    const coveringDialog = el.closest?.('[role="dialog"], [aria-modal="true"]');
+    if (coveringDialog && !coveringDialog.contains(video)) return true;
     if (isX && el.closest?.('[data-testid="sidebarColumn"]')) return true;
     if (el.closest && el.closest("ytd-masthead, #masthead-container, header, nav")) return true;
     let cur = el;

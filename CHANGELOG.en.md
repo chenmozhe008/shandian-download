@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.13 · 2026-12-20（开发版）
+
+- Fixed feed video download buttons bleeding through non-video modal dialogs (such as Community Notes, ratings, or reply sheets) on X.
+
 ## 1.1.1-dev.12 · 2026-12-20（开发版）
 
 - Added a Shortcuts section in Settings › General with a customizable Global Show/Hide Window hotkey recorder (uses native Carbon hotkeys, no Accessibility permission needed, toggles hide when already frontmost, and detects conflicts) plus a quick reference of in-app shortcuts.
