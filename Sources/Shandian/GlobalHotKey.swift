@@ -68,6 +68,34 @@ struct HotKeyCombo: Codable, Equatable, Sendable {
     static func keyLabel(for keyCode: UInt32) -> String? {
         keyNames[keyCode]
     }
+
+    /// 将已保存的组合键转为 SwiftUI KeyEquivalent，供菜单栏右侧原生键帽显示。
+    var keyEquivalent: KeyEquivalent? {
+        if keyCode == UInt32(kVK_Space) { return .space }
+        guard let label = Self.keyLabel(for: keyCode), label.count == 1,
+              let ch = label.lowercased().first else { return nil }
+        return KeyEquivalent(ch)
+    }
+
+    var eventModifiers: SwiftUI.EventModifiers {
+        var mods: SwiftUI.EventModifiers = []
+        if (carbonModifiers & UInt32(controlKey)) != 0 { mods.insert(.control) }
+        if (carbonModifiers & UInt32(optionKey)) != 0 { mods.insert(.option) }
+        if (carbonModifiers & UInt32(shiftKey)) != 0 { mods.insert(.shift) }
+        if (carbonModifiers & UInt32(cmdKey)) != 0 { mods.insert(.command) }
+        return mods
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func optionalHotKeyShortcut(_ combo: HotKeyCombo?) -> some View {
+        if let combo, let key = combo.keyEquivalent {
+            self.keyboardShortcut(key, modifiers: combo.eventModifiers)
+        } else {
+            self
+        }
+    }
 }
 
 @MainActor

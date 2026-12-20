@@ -491,9 +491,34 @@ enum MenuBarSpeed {
         return nil
     }
 
+    private static var cachedText: String? = "__init__"
+    private static var cachedImage: NSImage?
+
+    /// 分档固定文字宽度：紧贴实际内容不留大空白，同时避免数字/单位微变时推着整排菜单栏图标抖动。
+    static func quantizedTextWidth(for speedText: String, attributes: [NSAttributedString.Key: Any]) -> CGFloat {
+        let actual = ceil((speedText as NSString).size(withAttributes: attributes).width) + 1
+        let sample: String
+        if speedText.hasSuffix("%") {
+            sample = "\(speedText.hasPrefix(L("转写")) ? L("转写") : L("翻译")) 99%"
+        } else if speedText.hasSuffix("/s") {
+            sample = "999 KB/s"
+        } else {
+            sample = L("解析中")
+        }
+        let bucket = ceil((sample as NSString).size(withAttributes: attributes).width) + 1
+        return max(actual, bucket)
+    }
+
     static func statusImage(speedText: String?) -> NSImage {
+        if cachedText == speedText, let cachedImage {
+            return cachedImage
+        }
         let icon = BrandGlyph.image(height: iconHeight)
-        guard let speedText else { return icon }
+        guard let speedText else {
+            cachedText = nil
+            cachedImage = icon
+            return icon
+        }
         let iconWidth = ceil(icon.size.width)
         let style = NSMutableParagraphStyle()
         style.alignment = .left
@@ -504,7 +529,7 @@ enum MenuBarSpeed {
             .paragraphStyle: style,
         ]
         let textSize = (speedText as NSString).size(withAttributes: attrs)
-        let textWidth = ceil(textSize.width) + 1
+        let textWidth = quantizedTextWidth(for: speedText, attributes: attrs)
         let totalWidth = iconWidth + spacing + textWidth
         let image = NSImage(size: NSSize(width: totalWidth, height: canvasHeight), flipped: false) { _ in
             icon.draw(in: NSRect(x: 0, y: (canvasHeight - icon.size.height) / 2,
@@ -519,6 +544,8 @@ enum MenuBarSpeed {
             return true
         }
         image.isTemplate = true
+        cachedText = speedText
+        cachedImage = image
         return image
     }
     static func applyStatusBarToolTip(_ text: String) {
@@ -588,6 +615,7 @@ enum MenuBarMenu {
 
 struct MenuBarContent: View {
     @ObservedObject var store: DownloadStore
+    @ObservedObject private var hotKey = GlobalHotKeyManager.shared
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         let active = store.items.filter(\.isActive)
@@ -615,6 +643,7 @@ struct MenuBarContent: View {
             openWindow(id: "main")
             NSApp.activate(ignoringOtherApps: true)
         }
+        .optionalHotKeyShortcut(hotKey.combo)
         Button("粘贴并下载") {
             if let s = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
                 store.add(text: s)
@@ -625,6 +654,7 @@ struct MenuBarContent: View {
                 store.showNewSheet = true
             }
         }
+        .keyboardShortcut("v", modifiers: [.command, .shift])
         if !active.isEmpty {
             Button(store.allPaused ? L("全部继续") : L("全部暂停")) { store.toggleAll() }
         }

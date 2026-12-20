@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Foundation
+import SwiftUI
 import Testing
 @testable import Shandian
 
@@ -21,5 +22,9 @@ struct GlobalHotKeyTests {
         let encoded = try JSONEncoder().encode(combo)
         let decoded = try JSONDecoder().decode(HotKeyCombo.self, from: encoded)
         #expect(decoded == combo)
+        #expect(combo.keyEquivalent == KeyEquivalent("d"))
+        #expect(combo.eventModifiers == [.option, .command])
+        #expect(spaceCombo.keyEquivalent == .space)
+        #expect(spaceCombo.eventModifiers == [.control, .option])
     }
 }

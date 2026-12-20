@@ -1,5 +1,10 @@
 # What's New
 
+## 1.1.1-dev.17 · 2026-12-20（开发版）
+
+- The menu bar dropdown now dynamically displays your configured global show/hide hotkey beside Open Shandian and shows Shift+Command+V beside Paste & Download.
+- Fixed menu bar flickering and horizontal shifting during active downloads or translation by caching the status icon image per text value and bucketing label widths by category.
+
 ## 1.1.1-dev.16 · 2026-12-20（开发版）
 
 - Delayed the hover download button's initial reveal until the video container settles for two consecutive frames, preventing it from flashing in the middle and jumping to the top-right corner during modal open animations.
