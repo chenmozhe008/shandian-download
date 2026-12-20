@@ -35,6 +35,7 @@
     dead = true;
     clearTimeout(hideTimer);
     clearTimeout(fallbackTimer);
+    cancelSettle();
     if (document.documentElement?.dataset?.shandianVideoBtn === ver) delete document.documentElement.dataset.shandianVideoBtn;
     host.remove();
   };
@@ -365,6 +366,36 @@
     return false;
   }
 
+  let settleRAF = 0;
+  function cancelSettle() {
+    if (settleRAF) { cancelAnimationFrame(settleRAF); settleRAF = 0; }
+  }
+
+  function schedulePlace(target) {
+    cancelSettle();
+    if (!target?.isConnected || dead || !buttonEnabled) return;
+    let last = target.getBoundingClientRect();
+    let stableFrames = 0;
+    const started = performance.now();
+    const check = () => {
+      if (dead || !buttonEnabled || video !== target || !target.isConnected) { settleRAF = 0; return; }
+      const cur = target.getBoundingClientRect();
+      const steady = Math.abs(cur.left - last.left) <= 2
+        && Math.abs(cur.top - last.top) <= 2
+        && Math.abs(cur.width - last.width) <= 2
+        && Math.abs(cur.height - last.height) <= 2;
+      last = cur;
+      stableFrames = steady ? stableFrames + 1 : 0;
+      if (stableFrames >= 2 || performance.now() - started >= 700) {
+        settleRAF = 0;
+        place();
+        return;
+      }
+      settleRAF = requestAnimationFrame(check);
+    };
+    settleRAF = requestAnimationFrame(check);
+  }
+
   function place() {
     if (!video?.isConnected) return hide(true);
     const modal = activeXModal();
@@ -390,6 +421,7 @@
   function hide(now) {
     if (busy) return;
     clearTimeout(hideTimer);
+    cancelSettle();
     const go = () => { host.style.display = "none"; video = null; };
     if (now) go(); else hideTimer = setTimeout(go, 500);
   }
@@ -406,7 +438,10 @@
     if (found) {
       clearTimeout(hideTimer);
       if (facebookFallback && video !== found) idle();
-      video = found; place();
+      const switched = video !== found || host.style.display === "none";
+      video = found;
+      if (switched) schedulePlace(found);
+      else place();
     } else if (video) hide(false);
   }, { capture: true, passive: true });
   addEventListener("scroll", () => { if (dead) return; if (!isAlive()) { retire(); return; } if (video) place(); }, { capture: true, passive: true });
