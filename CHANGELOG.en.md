@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.18 · 2026-12-21（开发版）
+
+- Fixed clicking the download button on an X video whose post also quotes an image or text tweet underneath mistakenly picking the quoted tweet and failing with "Media #1 is not a video".
+
 ## 1.1.1-dev.17 · 2026-12-20（开发版）
 
 - The menu bar dropdown now dynamically displays your configured global show/hide hotkey beside Open Shandian and shows Shift+Command+V beside Paste & Download.
