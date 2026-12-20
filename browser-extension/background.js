@@ -1445,6 +1445,9 @@ async function restoreGitHubDownloadClickListeners() {
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   void restoreGitHubDownloadClickListeners().catch(() => {});
+  if (details?.reason === "install" || details?.reason === "update") {
+    void refreshOpenVideoButtonTabs().catch(() => {});
+  }
   try { await chrome.contextMenus.removeAll(); } catch (_) {}   // 更新扩展时旧菜单还在，先清掉再建
   const swallowMenuError = () => { void chrome.runtime?.lastError; };
   try {
@@ -1513,9 +1516,10 @@ async function refreshVideoButton(tabId) {
   } catch (_) {}
 }
 
-chrome.tabs.query?.({ url: VIDEO_BUTTON_URLS })
-  ?.then?.((tabs) => { for (const t of tabs) if (t.id) refreshVideoButton(t.id); })
-  ?.catch?.(() => {});
+async function refreshOpenVideoButtonTabs() {
+  const tabs = await chrome.tabs.query({ url: VIDEO_BUTTON_URLS });
+  await Promise.allSettled(tabs.filter((t) => Number.isInteger(t.id)).map((t) => refreshVideoButton(t.id)));
+}
 
 async function linkPikPak(tabId) {
   for (let i = 0; i < 10; i++) {   // 网页登录信息可能稍后才写好

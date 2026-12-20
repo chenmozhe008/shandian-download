@@ -59,4 +59,7 @@ test('video-button.js parses cleanly and includes recovery hints', () => {
   assert.match(btnCode, /未找到可下载视频/);
   assert.match(btnCode, /sendWithRetry/);
   assert.match(btnCode, /retire/);
+  assert.match(btnCode, /const isAlive = \(\) => \{\s*try \{ return Boolean\(chrome\.runtime\?\.id\); \}/);
+  assert.match(bgCode, /if \(details\?\.reason === "install" \|\| details\?\.reason === "update"\) \{\s*void refreshOpenVideoButtonTabs\(\)/);
+  assert.doesNotMatch(bgCode, /^chrome\.tabs\.query\?\.\(\{ url: VIDEO_BUTTON_URLS \}\)/m);
 });
