@@ -1,5 +1,9 @@
 # What's New
 
+## 1.1.1-dev.16 · 2026-12-20（开发版）
+
+- Delayed the hover download button's initial reveal until the video container settles for two consecutive frames, preventing it from flashing in the middle and jumping to the top-right corner during modal open animations.
+
 ## 1.1.1-dev.15 · 2026-12-20（开发版）
 
 - Fixed the hover download button drifting across the page when closing video modal dialogs on Xiaohongshu and other supported sites: extended transition monitoring globally so closing clicks, Escape, or route changes immediately hide the button if the video disappears, fades, shrinks, or jumps.
