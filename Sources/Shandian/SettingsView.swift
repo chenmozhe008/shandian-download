@@ -244,6 +244,8 @@ struct SettingsView: View {
                 .onAppear { ownsLinks = DefaultHandler.isDefault }
             }
 
+            ShortcutsSettingsSection()
+
             Section("完成提醒") {
                 Toggle("下载完成时通知", isOn: $notify)
                 Toggle("下载完成时播放提示音", isOn: $doneSound)
@@ -837,6 +839,52 @@ private struct PikPakManageButton: View {
 }
 
 /// 「自动检查更新」：单独观察 UpdateChecker，关掉时侧栏的新版本提示立即消失
+/// 通用设置里的「快捷键」分区：提供全局呼出快捷键自定义录制，以及应用内常用快捷键速查。
+private struct ShortcutsSettingsSection: View {
+    @ObservedObject private var hotKey = GlobalHotKeyManager.shared
+
+    var body: some View {
+        Section("快捷键") {
+            VStack(alignment: .leading, spacing: 6) {
+                LabeledContent(L("全局呼出主窗口")) {
+                    HotKeyRecorderControl()
+                }
+                if let err = hotKey.conflictError {
+                    Text(err)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.red)
+                } else {
+                    Text(L("在任意应用里按一下即可呼出主窗口；主窗口已在最前时再按收起到菜单栏，无需辅助功能权限。"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            shortcutRow(L("切换正在下载 / 已完成 / 回收站"), keys: ["⌘1", "⌘2", "⌘3"])
+            shortcutRow(L("搜索任务"), keys: ["⌘F"])
+            shortcutRow(L("在访达中显示所选文件"), keys: ["⇧⌘R"])
+            shortcutRow(L("新建下载"), keys: ["⌘N"])
+            shortcutRow(L("粘贴链接并下载"), keys: ["⇧⌘V"])
+            shortcutRow(L("收起到菜单栏"), keys: ["⌘Q"])
+        }
+    }
+
+    private func shortcutRow(_ title: String, keys: [String]) -> some View {
+        LabeledContent(title) {
+            HStack(spacing: 5) {
+                ForEach(keys, id: \.self) { key in
+                    Text(key)
+                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.raised))
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.line, lineWidth: 0.75))
+                }
+            }
+        }
+    }
+}
+
 private struct UpdateToggle: View {
     @ObservedObject var checker: UpdateChecker
     var body: some View {

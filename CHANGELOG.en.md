@@ -1,5 +1,11 @@
 # What's New
 
+## 1.1.1-dev.12 · 2026-12-20（开发版）
+
+- Added a Shortcuts section in Settings › General with a customizable Global Show/Hide Window hotkey recorder (uses native Carbon hotkeys, no Accessibility permission needed, toggles hide when already frontmost, and detects conflicts) plus a quick reference of in-app shortcuts.
+- Added in-app shortcuts synced with the menu bar: Command+1 / 2 / 3 to switch Active, Completed, and Trash, Command+F to focus Search, and Shift+Command+R to reveal the selected file in Finder.
+- Fixed the X hover download button drifting into the right sidebar on horizontal multi-video carousels by raising ancestor clipping depth and clamping strictly to the post article and primary column.
+
 ## 1.1.1-dev.11 · 2026-12-20（开发版）
 
 - Prevented spurious clipboard popups at launch/login by adding an 8-second startup grace window and ignoring automated, transient, or concealed pasteboard writes from clipboard utilities, while keeping Universal Clipboard handoffs from iPhone/iPad active during normal use.
