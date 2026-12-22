@@ -1211,9 +1211,11 @@ private struct SpeedChart: View {
 /// 无进行中任务时介绍浏览器扩展和常用下载来源。
 struct EmptyState: View {
     @ObservedObject var checker: UpdateChecker
+    @ObservedObject private var hotKey = GlobalHotKeyManager.shared
     @State private var hasExtension = BrowserExtension.hasConnectedExtension
     @AppStorage("homeSubtitleHintDismissed") private var subtitleHintDismissed = false
     @AppStorage("homeMCPHintDismissed") private var mcpHintDismissed = false
+    @AppStorage("homeHotKeyHintDismissed") private var hotKeyHintDismissed = false
     @State private var subtitleConfigured = SubtitlePolishConfig.current.isConfiguredForAI
     private struct Capability: Identifiable {
         let id: String
@@ -1279,7 +1281,8 @@ struct EmptyState: View {
 
             let showSubtitleHint = !subtitleHintDismissed && !subtitleConfigured
             let showMCPHint = !mcpHintDismissed
-            if !hasExtension || showSubtitleHint || showMCPHint {
+            let showHotKeyHint = !hotKeyHintDismissed && hotKey.combo == nil
+            if !hasExtension || showSubtitleHint || showMCPHint || showHotKeyHint {
                 VStack(spacing: 8) {
                     if !hasExtension {
                         SettingsLink {
@@ -1292,7 +1295,7 @@ struct EmptyState: View {
                         })
                         .buttonStyle(.plain)
                     }
-                    if showSubtitleHint || showMCPHint {
+                    if showSubtitleHint || showMCPHint || showHotKeyHint {
                         HStack(spacing: 8) {
                             if showSubtitleHint {
                                 SettingsLink {
@@ -1314,6 +1317,18 @@ struct EmptyState: View {
                                 .simultaneousGesture(TapGesture().onEnded {
                                     mcpHintDismissed = true
                                     SettingsNavigation.shared.requestedTab = .ai
+                                    NSApp.activate(ignoringOtherApps: true)
+                                })
+                                .buttonStyle(.plain)
+                            }
+                            if showHotKeyHint {
+                                SettingsLink {
+                                    HomeHintPill(title: L("全局快捷键（可选）"), systemImage: "command")
+                                }
+                                .help("设置一键呼出主窗口的全局快捷键，并查看应用内常用按键（按需配置）")
+                                .simultaneousGesture(TapGesture().onEnded {
+                                    hotKeyHintDismissed = true
+                                    SettingsNavigation.shared.requestedTab = .general
                                     NSApp.activate(ignoringOtherApps: true)
                                 })
                                 .buttonStyle(.plain)

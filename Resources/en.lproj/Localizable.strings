@@ -971,6 +971,8 @@
 "下载外语视频时可自动翻译双语字幕，也支持下载后单独翻译（按需开启）" = "Automatically translate foreign video subtitles into bilingual captions, or translate after download (optional)";
 "Agent 助手（可选）" = "Agent Assistant (Optional)";
 "接入 Claude、Cursor 等 AI 工具，通过对话提交和查看下载任务（按需配置）" = "Connect Claude, Cursor, or other AI tools to submit and monitor downloads via chat (optional)";
+"全局快捷键（可选）" = "Global Hotkey (Optional)";
+"设置一键呼出主窗口的全局快捷键，并查看应用内常用按键（按需配置）" = "Set a global hotkey to toggle the main window and view in-app shortcuts (optional)";
 "微博 · 新片场 · B 站直播" = "Weibo · Xinpianchang · Bilibili Live";
 "夸克网盘 · PikPak 云盘" = "Quark Drive · PikPak";
 "迅雷云盘（扩展托管）" = "Xunlei Pan (via Extension)";
