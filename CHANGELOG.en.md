@@ -1,88 +1,16 @@
 # What's New
 
-## 1.2.0-dev.1 · 2026-12-22（开发版）
+## 1.2.0 · 2026-12-22
 
-- Added an optional Global Hotkey pill to the home screen empty state when no global toggle hotkey is configured, matching Subtitle Translation and Agent Assistant: clicking once dismisses the hint and opens Settings › General to configure it or skip.
-
-## 1.1.1-dev.19 · 2026-12-21（开发版）
-
-- Enhanced redacted diagnostics while preserving strict privacy: classified "is not a video" and unsupported URLs under MEDIA-01, added allowlisted technical hints (HTTP status, TLS drop, bot check, missing format, etc.), cookie sync status (yes/no only), yt-dlp version, and system proxy enabled state without exposing URLs, paths, accounts, or raw logs.
-
-## 1.1.1-dev.18 · 2026-12-21（开发版）
-
-- Fixed clicking the download button on an X video whose post also quotes an image or text tweet underneath mistakenly picking the quoted tweet and failing with "Media #1 is not a video".
-
-## 1.1.1-dev.17 · 2026-12-20（开发版）
-
-- The menu bar dropdown now dynamically displays your configured global show/hide hotkey beside Open Shandian and shows Shift+Command+V beside Paste & Download.
-- Fixed menu bar flickering and horizontal shifting during active downloads or translation by caching the status icon image per text value and bucketing label widths by category.
-
-## 1.1.1-dev.16 · 2026-12-20（开发版）
-
-- Delayed the hover download button's initial reveal until the video container settles for two consecutive frames, preventing it from flashing in the middle and jumping to the top-right corner during modal open animations.
-
-## 1.1.1-dev.15 · 2026-12-20（开发版）
-
-- Fixed the hover download button drifting across the page when closing video modal dialogs on Xiaohongshu and other supported sites: extended transition monitoring globally so closing clicks, Escape, or route changes immediately hide the button if the video disappears, fades, shrinks, or jumps.
-
-## 1.1.1-dev.14 · 2026-12-20（开发版）
-
-- Fixed the extension background worker re-injecting the hover button script into all open video tabs on every wake-up: moved it strictly to install/update events and wrapped all runtime liveness checks safely.
-
-## 1.1.1-dev.13 · 2026-12-20（开发版）
-
-- Fixed feed video download buttons bleeding through non-video modal dialogs (such as Community Notes, ratings, or reply sheets) on X.
-
-## 1.1.1-dev.12 · 2026-12-20（开发版）
-
-- Added a Shortcuts section in Settings › General with a customizable Global Show/Hide Window hotkey recorder (uses native Carbon hotkeys, no Accessibility permission needed, toggles hide when already frontmost, and detects conflicts) plus a quick reference of in-app shortcuts.
-- Added in-app shortcuts synced with the menu bar: Command+1 / 2 / 3 to switch Active, Completed, and Trash, Command+F to focus Search, and Shift+Command+R to reveal the selected file in Finder.
-- Fixed the X hover download button drifting into the right sidebar on horizontal multi-video carousels by raising ancestor clipping depth and clamping strictly to the post article and primary column.
-
-## 1.1.1-dev.11 · 2026-12-20（开发版）
-
-- Prevented spurious clipboard popups at launch/login by adding an 8-second startup grace window and ignoring automated, transient, or concealed pasteboard writes from clipboard utilities, while keeping Universal Clipboard handoffs from iPhone/iPad active during normal use.
-
-## 1.1.1-dev.10 · 2026-12-19（开发版）
-
-- Detected X video player bottom-left creator attribution badges on embedded videos from other accounts, preferring the original video's post link or substituting the real creator name instead of the reposter's name.
-
-## 1.1.1-dev.9 · 2026-12-19（开发版）
-
-- Cleaned social post video titles (X, Douyin, Xiaohongshu, Weibo, Instagram) immediately while downloading instead of showing the entire raw post paragraph until completion, while preserving the full original text for post-download AI summarization.
-
-## 1.1.1-dev.8 · 2026-12-19（开发版）
-
-- Fixed regular X downloads being overwritten by the New Task dialog placeholder name (such as "X 视频 · @author"), which bypassed configured AI title summarization and real post text; shorter English X posts now also use AI summarization when configured.
-- Fixed an uncaught context-invalidated error at the top of the video button content script during extension reloads or tab transitions.
-
-## 1.1.1-dev.7 · 2026-12-19（开发版）
-
-- Fixed quoted X video filenames becoming too long or cutting mid-sentence: the extension now passes the quoted author and text into Shandian's smart naming pipeline (AI summary when configured, otherwise emoji-stripped sentence/clause truncation by visual width) while keeping short titles intact.
-
-## 1.1.1-dev.6 · 2026-12-19（开发版）
-
-- Improved attribution and naming for quoted X videos: hovering a quoted card prefers the original author's post URL, and when the card exposes no permalink it forwards the visible quoted author and text to Shandian instead of using the quoting account. Also relaxed offline X naming so posts with complete text keep readable "Title - Author" filenames rather than numeric IDs.
-
-## 1.1.1-dev.5 · 2026-12-19（开发版）
-
-- Smoothed X modal video transitions for the download button by tracking the transition frame-by-frame for 650ms after clicking, hiding the feed button on the first frame and keeping the modal button locked to the top-right corner during layout animation.
-
-## 1.1.1-dev.4 · 2026-12-19（开发版）
-
-- Fixed the feed download button briefly flashing in the center of the page when clicking an X video to open its standalone modal view by targeting the active dialog player and hiding the background button immediately.
-
-## 1.1.1-dev.3 · 2026-12-19（开发版）
-
-- Hardened error handling across all extension content scripts and the background worker: stale listeners detach cleanly after updates, context menu recreation and storage reads swallow transient runtime errors, reducing spurious "Errors" badges on the browser Extensions page.
-
-## 1.1.1-dev.2 · 2026-12-19（开发版）
-
-- Improved hover download button recovery and error guidance on long-idle pages: automatically retries once on extension wake-up or transient app connection hiccups, refreshes open supported tabs after extension updates while retiring stale buttons, and displays specific next steps (refresh page, open Shandian, timeout, or no video found) instead of a generic failure message.
-
-## 1.1.1-dev.1 · 2026-12-19（开发版）
-
-- Fixed macOS repeatedly prompting for Downloads folder access on launch: legacy handoff folder cleanup now runs once with a persisted flag and only inspects directories that actually held handoff tasks.
+- Added customizable global hotkey and in-app shortcuts: record a global toggle hotkey in Settings › General › Shortcuts to show or hide the main window from any app with no Accessibility permission required and automatic conflict detection. When unset, an optional Global Hotkey pill appears on the empty home screen and dismisses on click.
+- Added in-app shortcuts synced with the menu bar: Command+1, 2, and 3 switch Active, Completed, and Trash, Command+F focuses Search, Shift+Command+R reveals the selected file in Finder, and Shift+Command+V pastes and downloads. The menu bar dropdown dynamically displays your configured global hotkey.
+- Fixed menu bar icon flickering and horizontal shifting during downloads or translation by caching the rendered image per label and stabilizing width by state tier so adjacent system icons no longer jitter.
+- Fixed launch-time macOS Downloads folder permission prompts by running legacy handoff cleanup once with a persisted flag and checking only folders that actually contained handoff tasks.
+- Prevented spurious clipboard popups on launch or login by adding an 8-second startup grace window and ignoring automated, transient, or concealed pasteboard writes from clipboard utilities while keeping Universal Clipboard handoffs working during normal use.
+- Stabilized the hover download button across X, Xiaohongshu, and other supported video sites: waits for modal layout animation to settle before revealing, hides immediately on close, Escape, or route changes, and prevents buttons from drifting into sidebars or bleeding through non-video dialogs.
+- Improved browser extension reliability and error guidance on idle pages: retries once on wake-up or transient connection hiccups, injects scripts only on install or update rather than every background wake-up, hardens listener cleanup to avoid spurious Errors badges, and shows actionable failure messages.
+- Improved attribution and smart naming for X videos: detects quoted cards and player creator badges to credit the original author, fixes outer videos mistakenly grabbing a quoted image tweet below, prevents placeholder titles from skipping smart naming, and cleans social post titles immediately while keeping full text for post-download AI summarization.
+- Upgraded redacted diagnostics: classifies non-video media and unsupported links under media diagnostics and adds allowlisted technical hints, cookie sync status, component version, and system proxy status while strictly keeping links, paths, accounts, and raw logs private.
 
 ## 1.1.0 · 2026-12-19
 
