@@ -1,5 +1,9 @@
 # What's New
 
+## 1.2.0-dev.1 · 2026-12-22（开发版）
+
+- Added an optional Global Hotkey pill to the home screen empty state when no global toggle hotkey is configured, matching Subtitle Translation and Agent Assistant: clicking once dismisses the hint and opens Settings › General to configure it or skip.
+
 ## 1.1.1-dev.19 · 2026-12-21（开发版）
 
 - Enhanced redacted diagnostics while preserving strict privacy: classified "is not a video" and unsupported URLs under MEDIA-01, added allowlisted technical hints (HTTP status, TLS drop, bot check, missing format, etc.), cookie sync status (yes/no only), yt-dlp version, and system proxy enabled state without exposing URLs, paths, accounts, or raw logs.
