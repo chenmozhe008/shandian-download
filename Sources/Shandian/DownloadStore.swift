@@ -2765,12 +2765,15 @@ final class DownloadStore: ObservableObject {
             baiduDownloads.remove(id); finishRemoval()
         case .video(let id):
             let old = videoJobs
+            let removedJob = old.first { $0.id == id }
             videoJobs.removeAll { $0.id == id }
             guard saveVideos() else { videoJobs = old; rollbackRemoval(); return }
             queuedVideos[id] = nil
             admission.cancel(id.uuidString)
             videoRunner.cancel(id)
             weChatTasks.removeValue(forKey: id)?.cancel()
+            let tempRoot = removedJob?.outputDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? Folders.videos
+            VideoSiteRunner.cleanupTempDirectory(for: id, in: tempRoot)
             finishRemoval(); rebuild()
         case .pending:
             return
@@ -4147,6 +4150,14 @@ final class DownloadStore: ObservableObject {
             return job
         }
         Diagnostics.Context.prune(&videoJobs)
+        // 仅检查实际记录过视频任务的目录，避免启动时主动扫描默认下载目录触发系统文件夹访问授权弹窗。
+        let activeIDs = Set(videoJobs.filter { $0.state != .done }.map(\.id))
+        let candidateDirs = videoJobs.compactMap { $0.outputDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) } }
+        if !candidateDirs.isEmpty {
+            DispatchQueue.global(qos: .utility).async {
+                VideoSiteRunner.pruneOrphanTempDirectories(in: candidateDirs, keeping: activeIDs)
+            }
+        }
     }
 
     @discardableResult private func saveVideos() -> Bool {
