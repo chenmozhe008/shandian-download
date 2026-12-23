@@ -1,5 +1,9 @@
 # What's New
 
+## 1.2.1-dev.1 · 2026-12-24 (Development)
+
+- Improved temporary file handling for video-site downloads: in-progress fragments and merge intermediates are now stored in a hidden staging folder in the same directory so Finder stays clean, final files appear only once ready, canceled or removed tasks clean up their staging files automatically, and failed tasks keep partial progress for resume on retry.
+
 ## 1.2.0 · 2026-12-22
 
 - Added customizable global hotkey and in-app shortcuts: record a global toggle hotkey in Settings › General › Shortcuts to show or hide the main window from any app with no Accessibility permission required and automatic conflict detection. When unset, an optional Global Hotkey pill appears on the empty home screen and dismisses on click.

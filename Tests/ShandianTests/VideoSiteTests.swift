@@ -276,4 +276,76 @@ struct VideoSiteTests {
             "HappyWan 数字人对比 - 大师的AI小灶 - 2.mp4",
         ])
     }
+
+    @Test func videoTempDirectoryUsesHiddenSameVolumePathAndDualOutputArgs() {
+        let dir = URL(fileURLWithPath: "/tmp/Downloads", isDirectory: true)
+        let id = UUID()
+        let temp = VideoSiteRunner.tempDirectory(for: id, in: dir)
+        #expect(temp.deletingLastPathComponent().path == dir.path)
+        #expect(temp.lastPathComponent == ".shandian-video-\(id.uuidString)")
+        let args = VideoSiteRunner.outputArguments(home: dir, temp: temp, template: "%(title).80s.%(ext)s")
+        #expect(args == ["-P", "home:/tmp/Downloads", "-P", "temp:/tmp/Downloads/.shandian-video-\(id.uuidString)", "-o", "%(title).80s.%(ext)s"])
+    }
+
+    @Test func cleanupAndPruneOnlyRemoveUnkeptVideoTempDirectories() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("sd-temp-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let activeID = UUID()
+        let orphanID = UUID()
+        let activeDir = VideoSiteRunner.tempDirectory(for: activeID, in: root)
+        let orphanDir = VideoSiteRunner.tempDirectory(for: orphanID, in: root)
+        let userDir = root.appendingPathComponent("NormalFolder", isDirectory: true)
+        let otherHidden = root.appendingPathComponent(".shandian-baidu-\(UUID().uuidString)", isDirectory: true)
+        let bogusPrefix = root.appendingPathComponent(".shandian-video-not-a-uuid", isDirectory: true)
+
+        for d in [activeDir, orphanDir, userDir, otherHidden, bogusPrefix] {
+            try fm.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        try Data("part".utf8).write(to: orphanDir.appendingPathComponent("video.mp4.part"))
+
+        VideoSiteRunner.pruneOrphanTempDirectories(in: [root], keeping: [activeID])
+        #expect(fm.fileExists(atPath: activeDir.path))
+        #expect(!fm.fileExists(atPath: orphanDir.path))
+        #expect(fm.fileExists(atPath: userDir.path))
+        #expect(fm.fileExists(atPath: otherHidden.path))
+        #expect(fm.fileExists(atPath: bogusPrefix.path))
+
+        // cleanupTempDirectory 拒绝删除非规范目录，正常删除规范目录
+        VideoSiteRunner.cleanupTempDirectory(userDir)
+        VideoSiteRunner.cleanupTempDirectory(bogusPrefix)
+        #expect(fm.fileExists(atPath: userDir.path))
+        #expect(fm.fileExists(atPath: bogusPrefix.path))
+
+        VideoSiteRunner.cleanupTempDirectory(for: activeID, in: root)
+        #expect(!fm.fileExists(atPath: activeDir.path))
+    }
+
+    @Test func resolveLiveRecordingPathsHandlesHomeAndTempPlannedPaths() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("sd-live-test-\(UUID().uuidString)", isDirectory: true)
+        let id = UUID()
+        let temp = VideoSiteRunner.tempDirectory(for: id, in: root)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let partInTemp = temp.appendingPathComponent("LiveStream.mp4.part")
+        let fragInTemp = temp.appendingPathComponent("LiveStream.mp4.part-Frag1.part")
+        try Data("0123456789".utf8).write(to: partInTemp)
+        try Data("12".utf8).write(to: fragInTemp)
+
+        // 1. SDDEST 是 home 路径，.part 落在 temp 目录
+        let homePlanned = root.appendingPathComponent("LiveStream.mp4").path
+        let fromHome = VideoSiteRunner.resolveLiveRecordingPaths(planned: homePlanned, rootDir: root, tempDir: temp)
+        #expect(fromHome.destination == root.standardizedFileURL.appendingPathComponent("LiveStream.mp4").path)
+        #expect(fromHome.source == partInTemp.standardizedFileURL.path)
+
+        // 2. SDDEST 是 temp 路径，destination 应映射回 rootDir
+        let tempPlanned = temp.appendingPathComponent("LiveStream.mp4").path
+        let fromTemp = VideoSiteRunner.resolveLiveRecordingPaths(planned: tempPlanned, rootDir: root, tempDir: temp)
+        #expect(fromTemp.destination == root.standardizedFileURL.appendingPathComponent("LiveStream.mp4").path)
+        #expect(fromTemp.source == partInTemp.standardizedFileURL.path)
+    }
 }

@@ -965,8 +965,17 @@ final class VideoSiteRunner: @unchecked Sendable {
         let ffmpeg = ffmpegPath()
         let common = Self.requestArguments(for: job.url, headers: headers, cookies: temporaryCookies, jsRuntime: jsRuntime, ffmpeg: ffmpeg)
 
+        let tempDir = Self.tempDirectory(for: job.id, in: dir)
+        defer {
+            let cancelled = lock.withLock { transfers[job.id]?.cancelled == true }
+            if cancelled {
+                Self.cleanupTempDirectory(tempDir)
+            }
+        }
+
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             // YouTube：最多 1 次网络/签名重试（TLS/连接断流时自动切 IPv4）+ 最多 1 次登录态兜底重试；
             // 其他视频站：遇到瞬时 TLS/连接断流也自动切 IPv4 重试 1 次。
             let maxAttempts = youtube ? 3 : 2
@@ -980,7 +989,7 @@ final class VideoSiteRunner: @unchecked Sendable {
                 state.setRetryCapabilities(network: networkRetryLeft, loginAssist: assistLeft)
                 let canRetry = attempt < maxAttempts - 1 && (networkRetryLeft || assistLeft)
                 let proxy = youtube ? LocalProxy.youtubeYtdlpArguments() : LocalProxy.ytdlpArguments(for: job.url)
-                let completed = try downloadAttempt(bin, job: job, into: dir, options: options, common: common + loginArgs + ipv4Args + proxy, hasFFmpeg: ffmpeg != nil,
+                let completed = try downloadAttempt(bin, job: job, into: dir, tempDir: tempDir, options: options, common: common + loginArgs + ipv4Args + proxy, hasFFmpeg: ffmpeg != nil,
                                                     state: state, subtitleConfig: subtitleConfig, canRetry: canRetry, update: update)
                 if completed { return }
                 if assistLeft && state.blockedByBotCheck {
@@ -992,6 +1001,7 @@ final class VideoSiteRunner: @unchecked Sendable {
                 state.beginRetry()
             }
         } catch is CancellationError {
+            Self.cleanupTempDirectory(tempDir)
             update(state.fail(L("下载已取消")))
         } catch {
             update(state.fail(error.localizedDescription))
@@ -1069,13 +1079,60 @@ final class VideoSiteRunner: @unchecked Sendable {
         return doubanThumbnailURL(in: html)
     }
 
+    static let tempDirectoryPrefix = ".shandian-video-"
+
+    /// 同盘隐藏暂存目录：yt-dlp 的分片 .part / .ytdl 和合并中间文件全放这里，下载完成后再瞬时移入目标目录。
+    static func tempDirectory(for jobID: UUID, in directory: URL) -> URL {
+        directory.appendingPathComponent(tempDirectoryPrefix + jobID.uuidString, isDirectory: true)
+    }
+
+    static func outputArguments(home: URL, temp: URL, template: String) -> [String] {
+        ["-P", "home:\(home.path)", "-P", "temp:\(temp.path)", "-o", template]
+    }
+
+    static func cleanupTempDirectory(_ tempDir: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: tempDir.path) else { return }
+        // 安全校验：只删除符合 .shandian-video-<UUID> 命名的真实目录，绝不误删符号链接或用户目录。
+        let name = tempDir.lastPathComponent
+        guard name.hasPrefix(tempDirectoryPrefix),
+              UUID(uuidString: String(name.dropFirst(tempDirectoryPrefix.count))) != nil,
+              let values = try? tempDir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              values.isDirectory == true, values.isSymbolicLink == false else { return }
+        try? fm.removeItem(at: tempDir)
+    }
+
+    static func cleanupTempDirectory(for jobID: UUID, in directory: URL) {
+        cleanupTempDirectory(tempDirectory(for: jobID, in: directory))
+    }
+
+    /// 启动时清理无对应未完成任务的残留暂存目录（如异常强退或任务已删除后遗留）。
+    static func pruneOrphanTempDirectories(in directories: [URL], keeping activeJobIDs: Set<UUID>) {
+        let fm = FileManager.default
+        var visited = Set<String>()
+        for dir in directories {
+            let key = dir.standardizedFileURL.path
+            guard visited.insert(key).inserted,
+                  let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: []) else { continue }
+            for entry in entries {
+                let name = entry.lastPathComponent
+                guard name.hasPrefix(tempDirectoryPrefix),
+                      let id = UUID(uuidString: String(name.dropFirst(tempDirectoryPrefix.count))),
+                      !activeJobIDs.contains(id),
+                      let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                      values.isDirectory == true, values.isSymbolicLink == false else { continue }
+                try? fm.removeItem(at: entry)
+            }
+        }
+    }
+
     /// 返回 false 时由调用者重新提取一次签名地址；成品由正常完成流程处理。
-    private func downloadAttempt(_ bin: String, job: VideoJob, into dir: URL, options: VideoOptions,
+    private func downloadAttempt(_ bin: String, job: VideoJob, into dir: URL, tempDir: URL, options: VideoOptions,
                                  common: [String], hasFFmpeg: Bool, state: JobState, subtitleConfig: SubtitlePolishConfig,
                                  canRetry: Bool, update: @escaping @Sendable (VideoJob) -> Void) throws -> Bool {
         var arguments = options.arguments(for: job.url, hasFFmpeg: hasFFmpeg)
         let input = ["--", YouTubeVideoLink(job.url)?.downloadInput ?? job.url]
-        let output = ["-P", dir.path, "-o", options.outputTemplate(for: job.url)]
+        let output = Self.outputArguments(home: dir, temp: tempDir, template: options.outputTemplate(for: job.url))
         let explicitSubtitles = options.explicitSingleSubtitleRequest == true
         let wantsSubtitles = options.subtitles && (Self.isYouTube(job.url) || explicitSubtitles)
             && (!options.audioOnly || explicitSubtitles)
@@ -1095,7 +1152,7 @@ final class VideoSiteRunner: @unchecked Sendable {
                 if options.explicitSingleSubtitleRequest == true {
                     if Self.isYouTube(job.url) { state.beginRetry() }
                     return try downloadMedia(bin, common + options.withoutSubtitles.arguments(for: job.url, hasFFmpeg: hasFFmpeg) + output + input,
-                                             id: job.id, rootDir: dir, state: state, subtitleConfig: subtitleConfig,
+                                             id: job.id, rootDir: dir, tempDir: tempDir, state: state, subtitleConfig: subtitleConfig,
                                              wantsYouTubeSubtitles: true, hasTrack: false, canRetry: canRetry, update: update)
                 }
                 update(state.finish(ok: false))
@@ -1109,12 +1166,12 @@ final class VideoSiteRunner: @unchecked Sendable {
                 arguments += ["--embed-subs"]
             }
             let destination = subtitles.isEmpty && options.explicitSingleSubtitleRequest != true
-                ? ["-P", dir.path, "-o", options.withoutSubtitles.outputTemplate] : output
+                ? Self.outputArguments(home: dir, temp: tempDir, template: options.withoutSubtitles.outputTemplate) : output
             return try downloadMedia(bin, common + arguments + destination + ["--load-info-json", metadata.path],
-                                     id: job.id, rootDir: dir, state: state, subtitleConfig: subtitleConfig,
+                                     id: job.id, rootDir: dir, tempDir: tempDir, state: state, subtitleConfig: subtitleConfig,
                                      wantsYouTubeSubtitles: true, hasTrack: !subtitles.isEmpty, canRetry: canRetry, update: update)
         }
-        return try downloadMedia(bin, common + arguments + output + input, id: job.id, rootDir: dir, state: state,
+        return try downloadMedia(bin, common + arguments + output + input, id: job.id, rootDir: dir, tempDir: tempDir, state: state,
                                  subtitleConfig: subtitleConfig, wantsYouTubeSubtitles: false, hasTrack: false,
                                  canRetry: canRetry, update: update)
     }
@@ -1153,7 +1210,7 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
     }
 
-    private func downloadMedia(_ bin: String, _ args: [String], id: UUID, rootDir: URL, state: JobState, subtitleConfig: SubtitlePolishConfig,
+    private func downloadMedia(_ bin: String, _ args: [String], id: UUID, rootDir: URL, tempDir: URL, state: JobState, subtitleConfig: SubtitlePolishConfig,
                                wantsYouTubeSubtitles: Bool, hasTrack: Bool, canRetry: Bool,
                                update: @escaping @Sendable (VideoJob) -> Void) throws -> Bool {
         var progress = [
@@ -1188,9 +1245,12 @@ final class VideoSiteRunner: @unchecked Sendable {
         if result.code != 0 && canRetry && state.shouldRetryYouTube { return false }
         let stoppedToSave = lock.withLock { transfers[id]?.stoppingToSave == true }
         if stoppedToSave {
-            finalizeStoppedLiveRecording(state: state)
+            finalizeStoppedLiveRecording(state: state, rootDir: rootDir, tempDir: tempDir)
         }
         var finished = state.finish(ok: result.code == 0 || stoppedToSave)
+        if finished.state == .done {
+            Self.cleanupTempDirectory(tempDir)
+        }
         if finished.state == .done && (VideoSmartNamer.isXPost(finished.url) || finished.site == "Instagram"),
            state.allCompletedFilePaths.count > 1 {
             guard lock.withLock({ transfers[id]?.cancelled == false }) else { throw CancellationError() }
@@ -1718,39 +1778,94 @@ final class VideoSiteRunner: @unchecked Sendable {
         }
     }
 
-    private func finalizeStoppedLiveRecording(state: JobState) {
+    /// 解析直播录制停止时的最终输出路径与已录下的 .part（或完整中间）文件路径，兼容 yt-dlp 的 -P temp: 目录。
+    static func resolveLiveRecordingPaths(planned: String, rootDir: URL, tempDir: URL) -> (destination: String, source: String?) {
+        let fm = FileManager.default
+        let stdPlanned = URL(fileURLWithPath: planned).standardizedFileURL
+        let stdRoot = rootDir.standardizedFileURL
+        let stdTemp = tempDir.standardizedFileURL
+        let tempPrefix = stdTemp.path.hasSuffix("/") ? stdTemp.path : stdTemp.path + "/"
+        let rootPrefix = stdRoot.path.hasSuffix("/") ? stdRoot.path : stdRoot.path + "/"
+
+        let relativePath: String
+        let finalDestination: URL
+        if stdPlanned.path.hasPrefix(tempPrefix) {
+            relativePath = String(stdPlanned.path.dropFirst(tempPrefix.count))
+            finalDestination = stdRoot.appendingPathComponent(relativePath)
+        } else if stdPlanned.path.hasPrefix(rootPrefix) {
+            relativePath = String(stdPlanned.path.dropFirst(rootPrefix.count))
+            finalDestination = stdPlanned
+        } else {
+            relativePath = stdPlanned.lastPathComponent
+            finalDestination = stdPlanned
+        }
+
+        func nonEmpty(_ path: String) -> Bool {
+            ((try? fm.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0) > 0
+        }
+
+        let candidates = [
+            finalDestination.path + ".part",
+            stdTemp.appendingPathComponent(relativePath + ".part").path,
+            stdPlanned.path + ".part",
+            stdTemp.appendingPathComponent(relativePath).path,
+        ]
+        for candidate in candidates where nonEmpty(candidate) {
+            return (finalDestination.path, candidate)
+        }
+
+        // 兜底：在暂存目录里找体积最大的主 .part 文件（排除分片碎片 .part-Frag*.part）
+        if let enumerator = fm.enumerator(at: stdTemp, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: []) {
+            var bestPath: String?
+            var bestSize: Int64 = 0
+            for case let file as URL in enumerator {
+                let name = file.lastPathComponent
+                guard name.hasSuffix(".part"), !name.contains(".part-Frag"),
+                      let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                      values.isRegularFile == true, let size = values.fileSize, Int64(size) > bestSize else { continue }
+                bestSize = Int64(size)
+                bestPath = file.path
+            }
+            if let bestPath { return (finalDestination.path, bestPath) }
+        }
+        return (finalDestination.path, nil)
+    }
+
+    private func finalizeStoppedLiveRecording(state: JobState, rootDir: URL, tempDir: URL) {
         let fm = FileManager.default
         if let existing = state.currentFilePath,
            let size = (try? fm.attributesOfItem(atPath: existing)[.size] as? Int64), size > 0 {
             return
         }
         guard let planned = state.plannedDestination else { return }
-        if let size = (try? fm.attributesOfItem(atPath: planned)[.size] as? Int64), size > 0 {
-            state.setFilePath(planned)
+        let resolved = Self.resolveLiveRecordingPaths(planned: planned, rootDir: rootDir, tempDir: tempDir)
+        let destination = resolved.destination
+        if let size = (try? fm.attributesOfItem(atPath: destination)[.size] as? Int64), size > 0 {
+            state.setFilePath(destination)
             return
         }
-        let part = planned + ".part"
-        guard let partSize = (try? fm.attributesOfItem(atPath: part)[.size] as? Int64), partSize > 0 else { return }
+        guard let source = resolved.source else { return }
+        try? fm.createDirectory(at: URL(fileURLWithPath: destination).deletingLastPathComponent(), withIntermediateDirectories: true)
         if let ffmpeg = Thumbnails.ffmpeg {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: ffmpeg)
-            p.arguments = ["-nostdin", "-v", "error", "-y", "-i", part, "-c", "copy", "-movflags", "+faststart", planned]
+            p.arguments = ["-nostdin", "-v", "error", "-y", "-i", source, "-c", "copy", "-movflags", "+faststart", destination]
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
             try? p.run()
             p.waitUntilExit()
             if p.terminationStatus == 0,
-               let outSize = (try? fm.attributesOfItem(atPath: planned)[.size] as? Int64), outSize > 0 {
-                try? fm.removeItem(atPath: part)
-                state.setFilePath(planned)
+               let outSize = (try? fm.attributesOfItem(atPath: destination)[.size] as? Int64), outSize > 0 {
+                try? fm.removeItem(atPath: source)
+                state.setFilePath(destination)
                 return
             }
         }
-        try? fm.removeItem(atPath: planned)
-        if (try? fm.moveItem(atPath: part, toPath: planned)) != nil {
-            state.setFilePath(planned)
+        try? fm.removeItem(atPath: destination)
+        if (try? fm.moveItem(atPath: source, toPath: destination)) != nil {
+            state.setFilePath(destination)
         } else {
-            state.setFilePath(part)
+            state.setFilePath(source)
         }
     }
 
