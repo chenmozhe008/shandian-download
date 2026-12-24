@@ -1,5 +1,13 @@
 # What's New
 
+## 1.2.1-dev.3 · 2026-12-24 (Development)
+
+- Hardened clipboard popup deduplication against voice input and text utility paste-and-restore cycles, preventing previously ignored WeChat Channels or other links from popping up again after voice dictation while still allowing manual recopies to trigger normally.
+
+## 1.2.1-dev.2 · 2026-12-24 (Development)
+
+- Fixed repeated clipboard popups minutes after copying a WeChat Channels link: blocks silent refreshes from Universal Clipboard renewals and background utilities while still allowing an explicit manual recopy to pop up again, and stops re-prompting for WeChat Channels videos that are already active or completed.
+
 ## 1.2.1-dev.1 · 2026-12-24 (Development)
 
 - Improved temporary file handling for video-site downloads: in-progress fragments and merge intermediates are now stored in a hidden staging folder in the same directory so Finder stays clean, final files appear only once ready, canceled or removed tasks clean up their staging files automatically, and failed tasks keep partial progress for resume on retry.
