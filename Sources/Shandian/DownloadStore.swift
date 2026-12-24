@@ -3769,16 +3769,18 @@ final class DownloadStore: ObservableObject {
         clipboardLinks = links
     }
 
-    /// 一段文字里还没提示过、也不在列表中的链接；freshCopy=true 表示用户刚刚重新按了 ⌘C，网盘分享链接允许再次弹出
+    /// 一段文字里还没提示过、也不在列表中的链接；freshCopy=true 表示用户刚刚重新按了 ⌘C，多文件网盘分享链接允许再次弹出
     func newClipboardLinks(in text: String, freshCopy: Bool = false) -> [String] {
         guard text.count < 20000 else { return [] }
         return LinkKind.pastedLinks(from: text).filter { link in
-            let isShare = LinkKind.baiduShareURL(link) != nil
+            if !freshCopy && seenClipboard.contains(link) { return false }
+            if let share = WeChatHandoff.canonicalShare(link) {
+                return existingWeChatItem(share) == nil && !weChatParsingShares.contains(share)
+            }
+            let isMultiFileShare = LinkKind.baiduShareURL(link) != nil
                 || LinkKind.quarkShareURL(link) != nil
                 || LinkKind.alipanShareURL(link) != nil
-                || LinkKind.isWeChatChannelShare(link)
-            if !freshCopy && seenClipboard.contains(link) { return false }
-            return isShare || !items.contains { $0.linkKey == Self.linkKey(link) }
+            return isMultiFileShare || !items.contains { $0.linkKey == Self.linkKey(link) }
         }
     }
 
