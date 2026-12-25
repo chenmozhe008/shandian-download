@@ -2287,8 +2287,8 @@ private struct ItemMenu: View {
                         actionKind: item.subtitleResultStatus == .warning || item.subtitleNotice?.contains("未完成") == true
                             ? .retry : (alreadyTranslated ? .retranslate : .normal)
                     )
-                    if isVideo, SubtitlePolisher.originalEnglishName(for: file) != nil {
-                        Button(L("导出英文原字幕…")) { store.exportOriginalEnglish(for: file) }
+                    if isVideo, SubtitlePolisher.originalSourceName(for: file) != nil {
+                        Button(L("导出原字幕…")) { store.exportOriginalEnglish(for: file) }
                     }
                     if isVideo, let source = SubtitlePolisher.editingSRTSource(for: file) {
                         Button(L("导出剪辑用 SRT…")) {

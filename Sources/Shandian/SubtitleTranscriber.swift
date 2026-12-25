@@ -220,9 +220,27 @@ enum SubtitleTranscriber {
               let srt = try? Data(contentsOf: output.appendingPathExtension("srt")),
               let text = String(data: srt, encoding: .utf8) else { return nil }
         let metadata = try? Data(contentsOf: output.appendingPathExtension("json"))
-        let dtwCues = metadata.flatMap(cuesFromWhisperJSON)
-        let cues = (dtwCues?.isEmpty == false) ? dtwCues! : SubtitlePolisher.parse(text)
-        guard !cues.isEmpty else { return allowChinese ? .noSpeech : nil }
+        let rawSRTCues = SubtitlePolisher.parse(text)
+        let cues: [SubtitlePolisher.Cue]
+        let usedDTW: Bool
+        if let metadata {
+            switch parseWhisperJSON(metadata) {
+            case .cues(let parsed) where !parsed.isEmpty:
+                cues = parsed
+                usedDTW = true
+            case .allHallucinations:
+                return .noSpeech
+            case .cues, .unavailable:
+                cues = filterRepeatedHallucinationCues(rawSRTCues)
+                usedDTW = false
+            }
+        } else {
+            cues = filterRepeatedHallucinationCues(rawSRTCues)
+            usedDTW = false
+        }
+        guard !cues.isEmpty else {
+            return (allowChinese || !rawSRTCues.isEmpty) ? .noSpeech : nil
+        }
         if isHallucinationOnly(cues) { return .noSpeech }
         if allowChinese && SubtitlePolisher.prepareTranslationCues(cues, resolveRollingOverlap: false).isEmpty { return .noSpeech }
         let language = metadata.flatMap(sourceLanguage)
@@ -231,7 +249,7 @@ enum SubtitleTranscriber {
         }
         let stem = video.deletingPathExtension().lastPathComponent
         let target = video.deletingLastPathComponent().appendingPathComponent("\(stem).\(language ?? "orig").srt")
-        let finalSRT = (dtwCues?.isEmpty == false)
+        let finalSRT = (usedDTW || cues.count != rawSRTCues.count)
             ? (SubtitlePolisher.renderSRT(cues).data(using: .utf8) ?? srt)
             : srt
         guard !isCancelled() else { throw CancellationError() }
@@ -239,41 +257,107 @@ enum SubtitleTranscriber {
         return .generated(target)
     }
 
-    /// 过滤 Whisper 在纯音乐、静音或片尾画面下常见的幻觉词句（如 "The End"、"Thank you for watching"、"[Music]"）。
-    /// 只有整段转写全由这类无对白幻觉构成时才判定为无对白，避免误伤正常对话。
-    static func isHallucinationOnly(_ cues: [SubtitlePolisher.Cue]) -> Bool {
-        guard !cues.isEmpty, cues.count <= 3 else { return false }
-        let phantomPhrases: Set<String> = [
-            "the end", "end", "thank you", "thank you very much", "thank you so much",
-            "thank you for watching", "thanks for watching", "thanks for listening",
-            "please subscribe", "subscribe", "like and subscribe",
-            "bye", "bye bye", "goodbye", "you",
-            "music", "applause", "laughter", "silence", "blank audio", "blank_audio", "no speech",
-            "完", "剧终", "谢谢观看", "感谢观看", "谢谢大家", "请订阅",
-            "ご視聴ありがとうございました", "チャンネル登録お願いします",
-        ]
-        let phantomPrefixes = ["subtitles by", "captioned by", "transcribed by", "amara.org", "字幕由", "mbc 뉴스"]
-        for cue in cues {
-            let trimmed = cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            // 纯方括号/圆括号非语音标记（如 [Music]、(Applause)、[BLANK_AUDIO]）或纯音符
-            if (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) ||
-               (trimmed.hasPrefix("(") && trimmed.hasSuffix(")")) ||
-               (trimmed.hasPrefix("（") && trimmed.hasSuffix("）")) ||
-               trimmed.unicodeScalars.allSatisfy({ CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.punctuationCharacters.contains($0) || $0 == "♪" || $0 == "♫" }) {
-                continue
-            }
-            let normalized = trimmed
-                .lowercased()
-                .replacingOccurrences(of: #"[♪♫\[\]\(\)（）【】.,!?;:'"~…\-—。，！？；：、]+"#, with: " ", options: .regularExpression)
-                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if normalized.isEmpty { continue }
-            if phantomPhrases.contains(normalized) { continue }
-            if phantomPrefixes.contains(where: { normalized.hasPrefix($0) }) { continue }
-            return false
+    enum WhisperJSONResult: Equatable {
+        case cues([SubtitlePolisher.Cue])
+        case allHallucinations
+        case unavailable
+    }
+
+    private static let hallucinationPhrases: Set<String> = [
+        "the end", "end", "thank you", "thank you very much", "thank you so much",
+        "thank you for watching", "thanks for watching", "thank you for listening", "thanks for listening",
+        "thank you for joining us", "thanks for joining us",
+        "please subscribe", "subscribe", "like and subscribe", "please like and subscribe",
+        "subscribe to the channel", "subscribe to my channel", "don t forget to subscribe",
+        "we ll be right back", "well be right back", "we will be right back", "be right back",
+        "stay tuned", "to be continued", "see you next time", "see you in the next video",
+        "bye", "bye bye", "goodbye", "you",
+        "music", "applause", "laughter", "silence", "blank audio", "blank_audio", "no speech",
+        "完", "剧终", "谢谢观看", "感谢观看", "谢谢收看", "感谢收看", "感谢收听",
+        "谢谢大家", "请订阅", "请点赞订阅", "下期再见", "敬请期待", "未完待续",
+        "ご視聴ありがとうございました", "チャンネル登録お願いします",
+    ]
+
+    private static let hallucinationPrefixes = [
+        "subtitles by", "captioned by", "transcribed by", "translated by",
+        "amara org", "amara.org", "字幕由", "字幕提供", "字幕制作",
+        "mbc 뉴스", "sbs 뉴스", "kbs 뉴스",
+    ]
+
+    static func normalizedHallucinationText(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: #"[♪♫\[\]\(\)（）【】.,!?;:'"’“”~…\-—。，！？；：、]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func isKnownHallucinationPhrase(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) ||
+           (trimmed.hasPrefix("(") && trimmed.hasSuffix(")")) ||
+           (trimmed.hasPrefix("（") && trimmed.hasSuffix("）")) ||
+           trimmed.unicodeScalars.allSatisfy({ CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.punctuationCharacters.contains($0) || $0 == "♪" || $0 == "♫" }) {
+            return true
         }
-        return true
+        let normalized = normalizedHallucinationText(trimmed)
+        if normalized.isEmpty { return true }
+        if hallucinationPhrases.contains(normalized) { return true }
+        if hallucinationPrefixes.contains(where: { normalized.hasPrefix($0) }) { return true }
+        return false
+    }
+
+    /// 过滤 Whisper 在纯音乐、静音或片尾画面下常见的幻觉词句（如 "The End"、"We'll be right back."、"[Music]"）。
+    /// 不再受限于 `cues.count <= 3`：无论视频多长，只要全片均由幻觉短句构成，或长时段内全部反复复读同一短句，均判定为无对白。
+    static func isHallucinationOnly(_ cues: [SubtitlePolisher.Cue]) -> Bool {
+        guard !cues.isEmpty else { return false }
+        if cues.allSatisfy({ isKnownHallucinationPhrase($0.text) }) {
+            return true
+        }
+        // 长视频纯配乐常见场景：每个 30 秒窗口独立幻觉出同一句非词表短句（例如 4 条完全一样的短句、间隔 ≥ 10 秒）
+        let nonEmpty = cues.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard nonEmpty.count >= 3 else { return false }
+        let normalizedList = nonEmpty.map { normalizedHallucinationText($0.text) }
+        let unique = Set(normalizedList)
+        if unique.count == 1, let phrase = unique.first, phrase.count <= 45 {
+            let totalSpan = (nonEmpty.last?.endMs ?? 0) - (nonEmpty.first?.startMs ?? 0)
+            let gaps = zip(nonEmpty, nonEmpty.dropFirst()).map { max(0, $1.startMs - $0.endMs) }
+            let avgGap = gaps.isEmpty ? 0 : gaps.reduce(0, +) / gaps.count
+            if totalSpan >= 30_000 && avgGap >= 8_000 {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 对无 JSON 元数据的 SRT 回退结果，剔除长间隔反复出现的已知幻觉短句，以及前后均长静音包裹的孤立幻觉句。
+    static func filterRepeatedHallucinationCues(_ cues: [SubtitlePolisher.Cue]) -> [SubtitlePolisher.Cue] {
+        guard !cues.isEmpty else { return cues }
+        var counts: [String: [Int]] = [:]
+        for (idx, cue) in cues.enumerated() {
+            let norm = normalizedHallucinationText(cue.text)
+            guard !norm.isEmpty, norm.count <= 45 else { continue }
+            counts[norm, default: []].append(idx)
+        }
+        var drop = Set<Int>()
+        for (norm, indices) in counts where indices.count >= 2 {
+            let spacedGaps = zip(indices, indices.dropFirst()).filter { cues[$1].startMs - cues[$0].endMs >= 5_000 }.count
+            guard spacedGaps >= 1 else { continue }
+            let dominates = Double(indices.count) / Double(cues.count) >= 0.75
+            if isKnownHallucinationPhrase(norm) || (dominates && indices.count >= 3) {
+                drop.formUnion(indices)
+            }
+        }
+        for (idx, cue) in cues.enumerated() where !drop.contains(idx) {
+            guard isKnownHallucinationPhrase(cue.text) else { continue }
+            let gapPrev = idx > 0 ? cue.startMs - cues[idx - 1].endMs : cue.startMs
+            let gapNext = idx + 1 < cues.count ? cues[idx + 1].startMs - cue.endMs : Int.max
+            if gapPrev >= 3_000 && gapNext >= 3_000 {
+                drop.insert(idx)
+            }
+        }
+        return cues.enumerated().compactMap { drop.contains($0.offset) ? nil : $0.element }
     }
 
     /// Only classify audio that is effectively digital silence. Unknown headers,
@@ -323,21 +407,91 @@ enum SubtitleTranscriber {
 
     /// 从 whisper-cli `-ojf` 完整 JSON 中提取每个词的 `t_dtw`（10ms 为单位）精确时间轴，
     /// 解决 whisper-cli 生成的 `.srt` 仍使用粗糙段级时间、导致字幕在静音段提前 2–7 秒出现的问题。
-    /// 若段内出现 ≥ 1 秒的明显停顿，自动拆分为两条字幕；若 JSON 不含有效 `t_dtw`，返回 nil 回退原 SRT。
+    /// 同时结合原始窗口跨度、词级概率 `p`、DTW 跳变与跨窗重复模式剔除配乐/静音幻觉段。
     static func cuesFromWhisperJSON(_ data: Data) -> [SubtitlePolisher.Cue]? {
+        switch parseWhisperJSON(data) {
+        case .cues(let cues): return cues
+        case .allHallucinations: return []
+        case .unavailable: return nil
+        }
+    }
+
+    static func parseWhisperJSON(_ data: Data) -> WhisperJSONResult {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let segments = root["transcription"] as? [[String: Any]], !segments.isEmpty
-        else { return nil }
+        else { return .unavailable }
 
         struct WordToken {
             let text: String
             let dtwMs: Int // -1 if unavailable
+            let prob: Double?
         }
 
-        var result: [SubtitlePolisher.Cue] = []
-        var usedAnyDTW = false
+        struct EmittedCue {
+            var cue: SubtitlePolisher.Cue
+            let segSpanMs: Int
+            let firstProb: Double?
+            let avgProb: Double?
+        }
 
-        func appendCue(text rawText: String, startMs: Int, endMs: Int) {
+        var emitted: [EmittedCue] = []
+        var usedAnyDTW = false
+        var filteredHallucinationCount = 0
+
+        func startsNewWordToken(_ text: String) -> Bool {
+            text.first?.isWhitespace == true
+                || text.unicodeScalars.first.map { $0.value >= 0x2E80 } == true
+        }
+
+        func firstContentTokenProb(_ tokens: [WordToken]) -> Double? {
+            tokens.first(where: { tok in
+                tok.prob != nil && tok.text.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) })
+            })?.prob ?? tokens.compactMap(\.prob).first
+        }
+
+        func averageTokenProb(_ tokens: [WordToken]) -> Double? {
+            let probs = tokens.compactMap(\.prob)
+            guard !probs.isEmpty else { return nil }
+            return probs.reduce(0, +) / Double(probs.count)
+        }
+
+        func maxIntraWordDtwJumpMs(_ tokens: [WordToken]) -> Int {
+            var maxJump = 0
+            var prevDtw: Int? = nil
+            for tok in tokens {
+                if let prev = prevDtw, tok.dtwMs >= 0, !startsNewWordToken(tok.text) {
+                    maxJump = max(maxJump, tok.dtwMs - prev)
+                }
+                if tok.dtwMs >= 0 { prevDtw = tok.dtwMs }
+            }
+            return maxJump
+        }
+
+        func isStructuralHallucination(text: String, segSpanMs: Int, tokens: [WordToken]) -> Bool {
+            let compactLen = text.filter { !$0.isWhitespace }.count
+            guard compactLen > 0 else { return true }
+            let firstP = firstContentTokenProb(tokens)
+            let avgP = averageTokenProb(tokens)
+            // 规则 1：整段占满 25~30s Whisper 窗口却只吐出短短一句，且首词置信极低 / 均概率低 / 命中已知幻觉词表
+            if segSpanMs >= 25_000 && compactLen <= 40 {
+                if let firstP, firstP < 0.20 { return true }
+                if let avgP, avgP < 0.45 { return true }
+                if isKnownHallucinationPhrase(text) { return true }
+            }
+            // 规则 2：长窗短句内单个词的 sub-token 间 DTW 异常跳变 >= 4s（如 "We" -> "'ll" 跨 19.4 秒）
+            if segSpanMs >= 20_000 && compactLen <= 40 && maxIntraWordDtwJumpMs(tokens) >= 4_000 {
+                return true
+            }
+            // 规则 3：>= 10s 窗口内的极低置信短片段
+            if segSpanMs >= 10_000 && compactLen <= 30,
+               let firstP, firstP < 0.12, let avgP, avgP < 0.55 {
+                return true
+            }
+            return false
+        }
+
+        func appendCue(text rawText: String, startMs: Int, endMs: Int,
+                       segSpanMs: Int, firstProb: Double?, avgProb: Double?) {
             let cleaned = rawText
                 .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -345,32 +499,23 @@ enum SubtitleTranscriber {
             let clampedStart = max(0, startMs)
             let clampedEnd = max(clampedStart + 300, endMs)
             // 避免与上一条字幕时间重叠：优先保证新开口的字幕准时出现
-            if !result.isEmpty && result[result.count - 1].endMs > clampedStart {
-                let prev = result[result.count - 1]
+            if !emitted.isEmpty && emitted[emitted.count - 1].cue.endMs > clampedStart {
+                let prev = emitted[emitted.count - 1].cue
                 let trimmedEnd = max(prev.startMs + 10, clampedStart - 40)
-                result[result.count - 1].endMs = min(prev.endMs, trimmedEnd)
+                emitted[emitted.count - 1].cue.endMs = min(prev.endMs, trimmedEnd)
             }
-            result.append(SubtitlePolisher.Cue(startMs: clampedStart, endMs: clampedEnd, text: cleaned))
+            emitted.append(EmittedCue(
+                cue: SubtitlePolisher.Cue(startMs: clampedStart, endMs: clampedEnd, text: cleaned),
+                segSpanMs: segSpanMs,
+                firstProb: firstProb,
+                avgProb: avgProb
+            ))
         }
 
         let leadInMs = 200      // t_dtw 对应词中后段，提前 200ms 贴合人声开口
         let tailHoldMs = 300    // 尾音保留 300ms 便于阅读
         let minDisplayMs = 850  // 短叹词（如 "Eleanor!"）至少显示 0.85s
         let pauseSplitMs = 1500 // 段内词间停顿 ≥ 1.5s 时自动拆段（避免把 "Well..." 后的戏剧停顿切碎）
-
-        // Whisper 在纯音乐/雨声/片尾静音段最常出现的幻觉词（仅在 ≥ 3s 静音间隙后孤立出现时剔除，绝不误伤正常对白）
-        let silenceHallucinations: Set<String> = [
-            "you", "thank you", "thanks for watching", "thank you for watching",
-            "bye", "bye-bye", "goodbye", "subscribe", "mbc", "music", "applause", "laughter"
-        ]
-        func isIsolatedSilenceHallucination(_ rawText: String, startMs: Int) -> Bool {
-            let normalized = rawText
-                .lowercased()
-                .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
-            guard silenceHallucinations.contains(normalized) else { return false }
-            let gapFromPrev = result.last.map { startMs - $0.endMs } ?? startMs
-            return gapFromPrev >= 3000
-        }
 
         func splitTimedPhrases(_ tokens: [WordToken]) -> [[WordToken]] {
             let text = tokens.map(\.text).joined().split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -410,6 +555,7 @@ enum SubtitleTranscriber {
             let offsets = seg["offsets"] as? [String: Any]
             let segFromMs = (offsets?["from"] as? Int) ?? 0
             let segToMs = (offsets?["to"] as? Int) ?? (segFromMs + 1000)
+            let segSpanMs = max(0, segToMs - segFromMs)
 
             let rawTokens = seg["tokens"] as? [[String: Any]] ?? []
             var tokens: [WordToken] = []
@@ -418,12 +564,20 @@ enum SubtitleTranscriber {
                 // 跳过 [_BEG_]、[_TT_123]、[BLANK_AUDIO] 等控制 token
                 if t.hasPrefix("[_") || (t.hasPrefix("[") && t.hasSuffix("]")) { continue }
                 let dtwCs = tok["t_dtw"] as? Int ?? -1
-                tokens.append(WordToken(text: t, dtwMs: dtwCs >= 0 ? dtwCs * 10 : -1))
+                let prob = tok["p"] as? Double
+                tokens.append(WordToken(text: t, dtwMs: dtwCs >= 0 ? dtwCs * 10 : -1, prob: prob))
+            }
+
+            if isStructuralHallucination(text: segText, segSpanMs: segSpanMs, tokens: tokens) {
+                filteredHallucinationCount += 1
+                continue
             }
 
             let dtwValues = tokens.compactMap { $0.dtwMs >= 0 ? $0.dtwMs : nil }
             guard !dtwValues.isEmpty else {
-                appendCue(text: segText, startMs: segFromMs, endMs: segToMs)
+                appendCue(text: segText, startMs: segFromMs, endMs: segToMs,
+                          segSpanMs: segSpanMs, firstProb: firstContentTokenProb(tokens),
+                          avgProb: averageTokenProb(tokens))
                 continue
             }
             usedAnyDTW = true
@@ -433,8 +587,7 @@ enum SubtitleTranscriber {
             var current: [WordToken] = []
             var lastValidDtw: Int? = nil
             for tok in tokens {
-                let startsNewWord = tok.text.first?.isWhitespace == true
-                    || tok.text.unicodeScalars.first.map { $0.value >= 0x2E80 } == true
+                let startsNewWord = startsNewWordToken(tok.text)
                 if startsNewWord, let prev = lastValidDtw, tok.dtwMs >= 0,
                    tok.dtwMs - prev >= pauseSplitMs,
                    !current.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -449,15 +602,69 @@ enum SubtitleTranscriber {
             for group in groups.flatMap(splitTimedPhrases) {
                 let text = group.map(\.text).joined()
                 let groupDtw = group.compactMap { $0.dtwMs >= 0 ? $0.dtwMs : nil }
-                guard let firstDtw = groupDtw.first, let lastDtw = groupDtw.last else { continue }
+                guard var firstDtw = groupDtw.first, let lastDtw = groupDtw.last else { continue }
+                // 防止短句内首词 DTW 异常提前拉长（例如单句 <= 45 字却跨度 > 12s，且第 1、2 词跳变 >= 4s）
+                let compactCount = text.filter { !$0.isWhitespace }.count
+                if compactCount <= 45 && lastDtw - firstDtw > 12_000 && groupDtw.count >= 2 && groupDtw[1] - groupDtw[0] >= 4_000 {
+                    firstDtw = groupDtw[1]
+                }
                 let startMs = max(0, firstDtw - leadInMs)
-                if isIsolatedSilenceHallucination(text, startMs: startMs) { continue }
                 let endMs = max(lastDtw + tailHoldMs, startMs + minDisplayMs)
-                appendCue(text: text, startMs: startMs, endMs: endMs)
+                appendCue(text: text, startMs: startMs, endMs: endMs,
+                          segSpanMs: segSpanMs,
+                          firstProb: firstContentTokenProb(group),
+                          avgProb: averageTokenProb(group))
             }
         }
 
-        return usedAnyDTW && !result.isEmpty ? result : nil
+        // 后处理 1：剔除跨窗口重复出现的短句幻觉（兼顾整片纯配乐与「正常视频里夹杂两段无声/配乐幻觉」的场景）
+        var drop = Set<Int>()
+        var groupedByText: [String: [Int]] = [:]
+        for (idx, item) in emitted.enumerated() {
+            let norm = normalizedHallucinationText(item.cue.text)
+            guard !norm.isEmpty, norm.count <= 45 else { continue }
+            groupedByText[norm, default: []].append(idx)
+        }
+        for (norm, indices) in groupedByText where indices.count >= 2 {
+            let spacedPairs = zip(indices, indices.dropFirst()).filter {
+                emitted[$1].cue.startMs - emitted[$0].cue.endMs >= 5_000
+            }.count
+            guard spacedPairs >= 1 else { continue }
+            let sparseCount = indices.filter { emitted[$0].segSpanMs >= 15_000 }.count
+            let lowProbCount = indices.filter { itemIdx in
+                let item = emitted[itemIdx]
+                return (item.firstProb.map { $0 < 0.35 } ?? false) || (item.avgProb.map { $0 < 0.65 } ?? false)
+            }.count
+            let dominates = Double(indices.count) / Double(emitted.count) >= 0.75
+            let isSuspectRepeat = isKnownHallucinationPhrase(norm)
+                || sparseCount * 2 >= indices.count
+                || lowProbCount * 2 >= indices.count
+                || (dominates && indices.count >= 2)
+            if isSuspectRepeat {
+                drop.formUnion(indices)
+            }
+        }
+
+        // 后处理 2：剔除孤立在长静音/配乐间隙中的已知幻觉词（前后均 >= 3s 空白，或位于片尾 >= 3s 空白后）
+        for (idx, item) in emitted.enumerated() where !drop.contains(idx) {
+            guard isKnownHallucinationPhrase(item.cue.text) else { continue }
+            let gapFromPrev = idx > 0 ? item.cue.startMs - emitted[idx - 1].cue.endMs : item.cue.startMs
+            let gapToNext = idx + 1 < emitted.count ? emitted[idx + 1].cue.startMs - item.cue.endMs : Int.max
+            if gapFromPrev >= 3_000 && gapToNext >= 3_000 {
+                drop.insert(idx)
+            }
+        }
+
+        filteredHallucinationCount += drop.count
+        let result = emitted.enumerated().compactMap { drop.contains($0.offset) ? nil : $0.element.cue }
+
+        if !result.isEmpty {
+            return usedAnyDTW || filteredHallucinationCount > 0 ? .cues(result) : .unavailable
+        }
+        if filteredHallucinationCount > 0 {
+            return .allHallucinations
+        }
+        return .unavailable
     }
 
     /// 根据模型文件名返回 whisper-cli -dtw 对应的精确时间轴对齐预设名。

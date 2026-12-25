@@ -285,4 +285,70 @@ struct SubtitleOrganizationTests {
             #expect(try Data(contentsOf: text) == Data("notes".utf8))
         }
     }
+
+    @Test func nonEnglishGeneratedSpeechArchivesSourceAndSupportsExportAndRestore() async throws {
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: dir) }
+        let video = dir.appendingPathComponent("Auguri - Giorgia Meloni.mp4")
+        try Data("video".utf8).write(to: video)
+        let italian = Data("1\n00:00:00,280 --> 00:00:01,620\nOggi è la vigilia di Natale,\n".utf8)
+        let outcome = try SubtitleTranscriber.transcribe(video, tools: .init(ffmpeg: "fixture", whisper: "whisper", model: "fixture")) { bin, args in
+            if bin == "whisper", let name = args.last {
+                try italian.write(to: URL(fileURLWithPath: name + ".srt"))
+                try Data(#"{"result":{"language":"it"}}"#.utf8).write(to: URL(fileURLWithPath: name + ".json"))
+            }
+            return true
+        }
+        guard case .generated(let recognized) = outcome else { Issue.record("No transcription"); return }
+        #expect(recognized.lastPathComponent == "Auguri - Giorgia Meloni.it.srt")
+        let created = try #require(Engine.GeneratedEnglish(video: video, created: recognized))
+        var config = SubtitlePolishConfig()
+        config.bilingual = true
+        let result = await Engine.process(videoURL: video, config: config, mode: .translate, generatedEnglish: created,
+            aiTranslator: { batch, _, _ in (batch.map { "今天是圣诞节前夜\n" + $0 }, true) })
+        let output = try #require(result?.outputURL)
+        #expect(output.lastPathComponent == "Auguri - Giorgia Meloni.zh-it.ass")
+        #expect(try Set(fm.contentsOfDirectory(atPath: dir.path).filter { !$0.hasPrefix(".") }) ==
+                [video.lastPathComponent, "Auguri - Giorgia Meloni.zh-it.ass"])
+        #expect(Engine.preferredPlaybackSubtitle(for: video) == nil)
+        #expect(Engine.originalSourceName(for: video) == recognized.lastPathComponent)
+        let exported = dir.appendingPathComponent("原文.srt")
+        try Engine.exportOriginalSource(for: video, to: exported)
+        #expect(try Data(contentsOf: exported) == italian)
+        #expect(Engine.restoreOriginal(for: video))
+        #expect(try Data(contentsOf: recognized) == italian)
+        #expect(!fm.fileExists(atPath: output.path))
+    }
+
+    @Test func competingSidecarTriggersPreferredIINALaunchForBilingualTrack() throws {
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: dir) }
+        let video = dir.appendingPathComponent("A tutti gli italiani, auguri.mp4")
+        let italian = dir.appendingPathComponent("A tutti gli italiani, auguri.it.srt")
+        let bilingual = dir.appendingPathComponent("A tutti gli italiani, auguri.zh-it.ass")
+        try Data("video".utf8).write(to: video)
+        try Data("1\n00:00:00,280 --> 00:00:01,620\nOggi è la vigilia di Natale,\n".utf8).write(to: italian)
+        try Data("[Events]\nDialogue: 0,0:00:00.28,0:00:01.62,Default,,0,0,0,,今天是圣诞节前夜\\N{\\rSecondary}Oggi è la vigilia di Natale,\n".utf8).write(to: bilingual)
+
+        let preferred = try #require(Engine.preferredPlaybackSubtitle(for: video))
+        #expect(preferred.standardizedFileURL == bilingual.standardizedFileURL)
+
+        let iinaApp = URL(fileURLWithPath: "/Applications/IINA.app")
+        let plan = try #require(CompletedFileAction.preferredIINALaunch(
+            for: video,
+            defaultApp: iinaApp,
+            preferredSubtitle: preferred,
+            isExecutable: { $0.hasSuffix("/IINA.app/Contents/MacOS/iina-cli") }
+        ))
+        #expect(plan.cli.path == "/Applications/IINA.app/Contents/MacOS/iina-cli")
+        #expect(plan.arguments.contains("--no-stdin"))
+        #expect(plan.arguments.contains("--mpv-sub-file=\(preferred.path)"))
+        #expect(plan.arguments.contains("--mpv-slang=zh-it,zh,zh-hans,chi,zho"))
+        #expect(plan.arguments.last == video.path)
+
+        let quickTime = URL(fileURLWithPath: "/System/Applications/QuickTime Player.app")
+        #expect(CompletedFileAction.preferredIINALaunch(for: video, defaultApp: quickTime, preferredSubtitle: preferred, isExecutable: { _ in true }) == nil)
+    }
 }

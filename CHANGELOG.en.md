@@ -1,5 +1,10 @@
 # What's New
 
+## 1.2.1-dev.10 · 2026-12-25 (Development)
+
+- Automatically archives original single-language subtitle files after generating bilingual subtitles for non-English videos such as Italian, Japanese, and Korean, supports exporting the original subtitle from the context menu, and selects the bilingual track by default when opening videos with multiple sidecar subtitles in IINA.
+- Improved non-speech hallucination filtering for local speech transcription to block repeated phantom captions and stretched timings during music-only or silent sections.
+
 ## 1.2.1-dev.9 · 2026-12-25 (Development)
 
 - Fixed text wrapping in the browser extension's bottom action bar, increased the initial list view to 30 items with automatic load-on-scroll, and added a subtle bottom scroll fade indicator.
