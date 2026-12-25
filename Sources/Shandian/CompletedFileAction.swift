@@ -77,6 +77,48 @@ enum CompletedFileAction {
         }
     }
 
+    struct IINALaunchPlan: Equatable, Sendable {
+        let cli: URL
+        let arguments: [String]
+    }
+
+    /// 当默认播放器为 IINA 且同目录存在与双语 `.zh-*.ass` 竞争的其他外挂字幕时，
+    /// 优先通过 IINA 内置的 `iina-cli` 指定双语字幕轨，避免播放器按字母序选中纯外语原轨。
+    static func preferredIINALaunch(
+        for video: URL,
+        defaultApp: URL?,
+        preferredSubtitle: URL?,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> IINALaunchPlan? {
+        guard let defaultApp, let preferredSubtitle,
+              FileSelection.videoExt.contains(video.pathExtension.lowercased()) else { return nil }
+        let bundleID = Bundle(url: defaultApp)?.bundleIdentifier?.lowercased()
+        let isIINA = bundleID == "com.colliderli.iina" || defaultApp.lastPathComponent.lowercased() == "iina.app"
+        guard isIINA else { return nil }
+        let cli = defaultApp.appendingPathComponent("Contents/MacOS/iina-cli")
+        guard isExecutable(cli.path) else { return nil }
+
+        let videoStem = video.deletingPathExtension().lastPathComponent
+        let subStem = preferredSubtitle.deletingPathExtension().lastPathComponent
+        let prefix = videoStem.lowercased() + "."
+        var slangTags: [String] = []
+        if subStem.lowercased().hasPrefix(prefix) {
+            let tag = String(subStem.dropFirst(videoStem.count + 1))
+                .split(separator: ".").first.map(String.init) ?? ""
+            if !tag.isEmpty { slangTags.append(tag.lowercased()) }
+        }
+        for fallback in ["zh", "zh-hans", "chi", "zho"] where !slangTags.contains(fallback) {
+            slangTags.append(fallback)
+        }
+        let arguments = [
+            "--no-stdin",
+            "--mpv-sub-file=\(preferredSubtitle.path)",
+            "--mpv-slang=\(slangTags.joined(separator: ","))",
+            video.path
+        ]
+        return IINALaunchPlan(cli: cli, arguments: arguments)
+    }
+
     static func menuTitle(for item: Item) -> String? {
         switch mode(for: item) {
         case .openInstaller: return L("打开安装")

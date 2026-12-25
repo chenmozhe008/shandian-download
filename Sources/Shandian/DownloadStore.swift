@@ -220,12 +220,12 @@ final class DownloadStore: ObservableObject {
     private var embeddedChineseExports: Set<URL> = []
 
     func exportOriginalEnglish(for video: URL) {
-        guard let name = SubtitlePolisher.originalEnglishName(for: video) else {
+        guard let name = SubtitlePolisher.originalSourceName(for: video) else {
             showNotice(L("未找到原字幕备份"), kind: .warning)
             return
         }
         let panel = NSSavePanel()
-        panel.title = L("导出英文原字幕…")
+        panel.title = L("导出原字幕…")
         panel.nameFieldStringValue = name
         panel.directoryURL = video.deletingLastPathComponent()
         if let type = UTType(filenameExtension: (name as NSString).pathExtension) { panel.allowedContentTypes = [type] }
@@ -233,12 +233,12 @@ final class DownloadStore: ObservableObject {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         do {
-            try SubtitlePolisher.exportEnglishOriginal(for: video, to: destination)
-            showNotice(L("已导出英文原字幕，双语字幕未更改。"), kind: .success)
+            try SubtitlePolisher.exportOriginalSource(for: video, to: destination)
+            showNotice(L("已导出原字幕，双语字幕未更改。"), kind: .success)
         } catch CocoaError.fileWriteFileExists {
             showNotice(L("该文件已存在，请换一个文件名，原字幕未更改。"), kind: .warning)
         } catch {
-            showNotice(L("无法导出英文原字幕，请检查保存位置。"), kind: .warning)
+            showNotice(L("无法导出原字幕，请检查保存位置。"), kind: .warning)
         }
     }
 
@@ -3746,6 +3746,41 @@ final class DownloadStore: ObservableObject {
                 }
             }
         case .openDefault:
+            let defaultApp = NSWorkspace.shared.urlForApplication(toOpen: f)
+            let preferredSubtitle = SubtitlePolisher.preferredPlaybackSubtitle(for: f)
+            if let plan = CompletedFileAction.preferredIINALaunch(for: f, defaultApp: defaultApp, preferredSubtitle: preferredSubtitle) {
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    let ok: Bool = {
+                        let proc = Process()
+                        proc.executableURL = plan.cli
+                        proc.arguments = plan.arguments
+                        proc.standardInput = FileHandle.nullDevice
+                        proc.standardOutput = FileHandle.nullDevice
+                        proc.standardError = FileHandle.nullDevice
+                        do {
+                            try proc.run()
+                            proc.waitUntilExit()
+                            return proc.terminationStatus == 0
+                        } catch {
+                            return false
+                        }
+                    }()
+                    guard !ok else { return }
+                    await MainActor.run { [weak self] in
+                        let config = NSWorkspace.OpenConfiguration()
+                        config.activates = true
+                        NSWorkspace.shared.open(f, configuration: config) { [weak self] _, error in
+                            guard error != nil else { return }
+                            Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                self.reveal(item)
+                                self.showNotice(L("没有默认应用可打开，已在访达中显示"), kind: .info)
+                            }
+                        }
+                    }
+                }
+                return
+            }
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
             NSWorkspace.shared.open(f, configuration: config) { [weak self] _, error in

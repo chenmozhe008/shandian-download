@@ -523,6 +523,27 @@ enum SubtitlePolisher {
         return candidates.first(where: { $0.lastPathComponent.lowercased() == stem + "zh-en.ass" }) ?? candidates.first
     }
 
+    /// 播放打开时的首选双语字幕：仅在同目录同时存在其他竞争外挂字幕时返回，
+    /// 让 IINA 等按文件名排序的播放器在存在 `.it.srt` / `.en.srt` 等原轨时也能默认选中双语 `.zh-*.ass`。
+    static func preferredPlaybackSubtitle(for videoURL: URL) -> URL? {
+        guard let bilingual = editingSRTSource(for: videoURL) else { return nil }
+        let dir = videoURL.deletingLastPathComponent()
+        let stem = videoURL.deletingPathExtension().lastPathComponent.lowercased()
+        let prefix = stem + "."
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil),
+              !sharesSubtitleName(videoURL, entries: entries) else { return nil }
+        let hasCompetingSidecar = entries.contains { url in
+            let raw = url.lastPathComponent
+            guard !raw.hasPrefix("."), subtitleExts.contains(url.pathExtension.lowercased()) else { return false }
+            let lower = raw.lowercased()
+            let matchesStem = url.deletingPathExtension().lastPathComponent.lowercased() == stem
+            guard (matchesStem || lower.hasPrefix(prefix)), matchesSidecar(url, video: videoURL),
+                  isRegularSubtitle(url) else { return false }
+            return url.standardizedFileURL != bilingual.standardizedFileURL
+        }
+        return hasCompetingSidecar ? bilingual : nil
+    }
+
     static func editingSRT(from ass: String) -> String? {
         let cues = parseASSPlainText(ass, preserveTimestamps: true).map { cue in
             var copy = cue
@@ -715,12 +736,22 @@ enum SubtitlePolisher {
         return language == "orig" || normalizeLanguageTag(language) != nil || isBilingualTail(language)
     }
 
-    private static func englishSource(_ source: URL, video: URL) -> Bool {
-        matchesSidecar(source, video: video) && ["srt", "vtt"].contains(source.pathExtension.lowercased())
-            && extractLanguageTag(subtitleURL: source, videoURL: video) == "en"
+    private static func archivableForeignSource(_ source: URL, video: URL) -> Bool {
+        guard matchesSidecar(source, video: video),
+              ["srt", "vtt"].contains(source.pathExtension.lowercased()) else { return false }
+        let videoStem = video.deletingPathExtension().lastPathComponent
+        let subStem = source.deletingPathExtension().lastPathComponent
+        let prefix = videoStem.lowercased() + "."
+        guard subStem.lowercased().hasPrefix(prefix) else { return false }
+        let rest = String(subStem.dropFirst(videoStem.count + 1)).lowercased()
+        let parts = rest.split(separator: ".")
+        let firstSegment = (parts.first == "embedded" ? parts.dropFirst().first : parts.first).map(String.init) ?? rest
+        if firstSegment == "orig" { return true }
+        guard let tag = extractLanguageTag(subtitleURL: source, videoURL: video) else { return false }
+        return tag != "zh"
     }
 
-    /// 仅在本任务确认新建原文时发放凭据。文件名和内容相同也不能代替创建凭据。
+    /// 仅在本任务确认新建外文单语原字幕时发放凭据。文件名和内容相同也不能代替创建凭据。
     struct GeneratedEnglish: Sendable {
         let source: URL
         private let inode: UInt64
@@ -729,7 +760,7 @@ enum SubtitlePolisher {
 
         init?(video: URL, created source: URL) {
             guard source.deletingLastPathComponent().standardizedFileURL == video.deletingLastPathComponent().standardizedFileURL,
-                  englishSource(source, video: video), let id = Self.identity(source),
+                  archivableForeignSource(source, video: video), let id = Self.identity(source),
                   let bytes = try? Data(contentsOf: source) else { return nil }
             self.source = source
             (inode, device) = id
@@ -754,9 +785,14 @@ enum SubtitlePolisher {
         fileprivate func archive(video: URL, input: URL, backup: URL, output: URL) {
             let fm = FileManager.default
             let base = video.deletingPathExtension()
+            let sourceLang = extractLanguageTag(subtitleURL: source, videoURL: video) ?? "orig"
+            let expectedBilingual = base.appendingPathExtension("zh-\(sourceLang).ass").standardizedFileURL
+            let expectedChineseEnglish = base.appendingPathExtension("zh-en.ass").standardizedFileURL
+            let matchesExpectedOutput = output.standardizedFileURL == expectedBilingual
+                || output.standardizedFileURL == expectedChineseEnglish
             guard !Task.isCancelled, !sharesSubtitleName(video), input.standardizedFileURL == source.standardizedFileURL,
                   backup.standardizedFileURL == backupURL(for: source).standardizedFileURL,
-                  output.standardizedFileURL == base.appendingPathExtension("zh-en.ass").standardizedFileURL,
+                  matchesExpectedOutput,
                   isRegularSubtitle(backup), SubtitleOutputs(backup: backup).owns(output),
                   unchanged(source), fm.contentsEqual(atPath: source.path, andPath: backup.path) else { return }
             // 将核对与收起之间可能被替换的文件移到唯一临时名，再核对一次，决不删除替换件。
@@ -775,17 +811,25 @@ enum SubtitlePolisher {
         }
     }
 
-    static func originalEnglishName(for video: URL) -> String? {
-        guard let pair = findBackup(for: video), englishSource(pair.original, video: video) else { return nil }
+    static func originalSourceName(for video: URL) -> String? {
+        guard let pair = findBackup(for: video), archivableForeignSource(pair.original, video: video) else { return nil }
         return pair.original.lastPathComponent
     }
 
-    static func exportEnglishOriginal(for video: URL, to destination: URL) throws {
-        guard let pair = findBackup(for: video), englishSource(pair.original, video: video),
+    static func exportOriginalSource(for video: URL, to destination: URL) throws {
+        guard let pair = findBackup(for: video), archivableForeignSource(pair.original, video: video),
               destination.pathExtension.lowercased() == pair.original.pathExtension.lowercased() else {
             throw CocoaError(.fileReadNoSuchFile)
         }
         try Data(contentsOf: pair.backup).write(to: destination, options: .withoutOverwriting)
+    }
+
+    static func originalEnglishName(for video: URL) -> String? {
+        originalSourceName(for: video)
+    }
+
+    static func exportEnglishOriginal(for video: URL, to destination: URL) throws {
+        try exportOriginalSource(for: video, to: destination)
     }
 
     /// 原字幕隐藏备份路径：`同目录/.<原字幕文件名>.original.bak`
