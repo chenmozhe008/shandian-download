@@ -1,58 +1,15 @@
 # What's New
 
-## 1.2.1-dev.12 · 2026-12-25 (Development)
+## 1.3.0 · 2026-12-25
 
-- Streamlined post-translation subtitle cautions: only flags suspected meaning, figure, unit, or URL mismatches instead of noisy reading-speed or layout notices, and keeps the completion toast concise.
-
-## 1.2.1-dev.11 · 2026-12-25 (Development)
-
-- Fixed context-menu translation on speech-free videos misleadingly asking to configure local speech recognition; it now clearly reports that no transcribable speech was detected and skips subtitle generation.
-- Fixed restoring original subtitles and retranslating leaving the unedited original track behind, so players no longer pick up two competing subtitle files.
-
-## 1.2.1-dev.10 · 2026-12-25 (Development)
-
-- Automatically archives original single-language subtitle files after generating bilingual subtitles for non-English videos such as Italian, Japanese, and Korean, supports exporting the original subtitle from the context menu, and selects the bilingual track by default when opening videos with multiple sidecar subtitles in IINA.
-- Improved non-speech hallucination filtering for local speech transcription to block repeated phantom captions and stretched timings during music-only or silent sections.
-
-## 1.2.1-dev.9 · 2026-12-25 (Development)
-
-- Fixed text wrapping in the browser extension's bottom action bar, increased the initial list view to 30 items with automatic load-on-scroll, and added a subtle bottom scroll fade indicator.
-- Fixed web batch downloads dropping to 0 KB/s and flashing Connecting between files so speed readings stay smooth across the entire batch.
-
-## 1.2.1-dev.8 · 2026-12-25 (Development)
-
-- Improved the browser extension's Load More button: moved it to the bottom of the resource list with a prominent full-width style showing loaded, total, and remaining counts.
-
-## 1.2.1-dev.7 · 2026-12-25 (Development)
-
-- Improved audio detection on Google Flow Music: captures all tracks generated in the current session without missing unplayed songs or mixing in sidebar library tracks, and preserves each song's actual title for display and file naming.
-
-## 1.2.1-dev.6 · 2026-12-25 (Development)
-
-- Percentage checks now catch missing increases or decreases, even when the number is correct.
-
-## 1.2.1-dev.5 · 2026-12-25 (Development)
-
-- Improved detection of swapped translations in adjacent captions and reduced false warnings for percentage ranges.
-
-## 1.2.1-dev.4 · 2026-12-25 (Development)
-
-- Shandian can now recognize dialogue, technical demos and interviews. Choose a genre or switch between Fast and Detailed translation in Video Subtitles.
-- Short English fragments can share a screen. Detailed mode samples scene changes and protects the timing of figures and conditions.
-- Translation takes frame width and reading time into account. Long lines break at phrase boundaries where possible.
-- Improved checks for missing commands, numbers, negations and repetition. Hover over a subtitle notice to see suggested review times.
-
-## 1.2.1-dev.3 · 2026-12-24 (Development)
-
-- Hardened clipboard popup deduplication against voice input and text utility paste-and-restore cycles, preventing previously ignored WeChat Channels or other links from popping up again after voice dictation while still allowing manual recopies to trigger normally.
-
-## 1.2.1-dev.2 · 2026-12-24 (Development)
-
-- Fixed repeated clipboard popups minutes after copying a WeChat Channels link: blocks silent refreshes from Universal Clipboard renewals and background utilities while still allowing an explicit manual recopy to pop up again, and stops re-prompting for WeChat Channels videos that are already active or completed.
-
-## 1.2.1-dev.1 · 2026-12-24 (Development)
-
-- Improved temporary file handling for video-site downloads: in-progress fragments and merge intermediates are now stored in a hidden staging folder in the same directory so Finder stays clean, final files appear only once ready, canceled or removed tasks clean up their staging files automatically, and failed tasks keep partial progress for resume on retry.
+- Upgraded subtitle translation quality and layout: automatically detects drama, technical demo, and interview genres, or lets you pick a genre and switch between Fast and Detailed modes in subtitle settings; Detailed mode samples shot changes to keep figures and follow-up clauses from appearing early.
+- Improved bilingual line wrapping and quality checks: adapts phrasing to frame width and duration, breaks long lines at phrase boundaries to avoid orphan words, and checks percentage direction, swapped adjacent lines, commands, figures, and negations. Noisy reading-speed and layout cautions are removed and the completion toast stays concise.
+- Better non-English subtitles and player selection: archives the original single-language track after generating bilingual subtitles for Italian, Japanese, Korean, and other non-English videos, generalizes context-menu export to any original language, re-archives unedited originals when retranslating after restore, and selects the bilingual track by default when opening videos with competing sidecars in IINA.
+- Stronger local speech transcription hallucination filtering: blocks repeated phantom captions and stretched timings during music-only or silent sections; context-menu translation on speech-free videos now clearly reports no transcribable speech instead of asking to configure local ASR.
+- Added Google Flow Music audio detection: captures every song generated in the current session without missing unplayed tracks or mixing in sidebar library items, preserving each track's real title for display and file naming.
+- Improved browser extension resource list: shows 30 items initially, adds a prominent full-width Load More button with automatic load-on-scroll and a subtle bottom fade, and fixes text wrapping in the multi-select bottom bar.
+- Cleaner downloads and smoother batch speeds: isolates video site temporary fragments and merge files in a hidden staging folder with automatic cleanup, and fixes web batch downloads dropping to 0 KB/s or flashing Connecting between files.
+- Improved clipboard popup suppression: ignores periodic Universal Clipboard refreshes, silent background updates, and brief clipboard swaps by voice-input or selection tools while keeping manual re-copies working normally.
 
 ## 1.2.0 · 2026-12-22
 
