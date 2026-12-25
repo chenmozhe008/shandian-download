@@ -62,4 +62,18 @@ struct SubtitleExportCautionTests {
         #expect(ass.contains("0:00:19.64,0:00:21.30"))
         #expect(try String(contentsOf:source,encoding:.utf8)==input)
     }
+
+    @Test func ignoresReadingSpeedAndLineLengthWithoutSemanticErrors() {
+        let sources = ["This is a very fast spoken sentence with no numbers or links."]
+        let cues = [SubtitlePolisher.Cue(
+            startMs: 15_000,
+            endMs: 16_200,
+            text: "这是一句语速非常快而且单行字数略长但翻译意思完全正确的字幕",
+            secondaryText: sources[0]
+        )]
+        #expect(SubtitleExportCaution.readingTooFast(cues[0]))
+        #expect(SubtitleStyleStandard.exceedsLineTarget(cues[0].text))
+        let plain = SubtitleExportCaution.appending(to: "已生成双语字幕", sources: sources, cues: cues, renderTimes: [15_000], details: true)
+        #expect(plain == "已生成双语字幕")
+    }
 }

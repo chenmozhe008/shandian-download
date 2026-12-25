@@ -1,5 +1,9 @@
 # What's New
 
+## 1.2.1-dev.12 · 2026-12-25 (Development)
+
+- Streamlined post-translation subtitle cautions: only flags suspected meaning, figure, unit, or URL mismatches instead of noisy reading-speed or layout notices, and keeps the completion toast concise.
+
 ## 1.2.1-dev.11 · 2026-12-25 (Development)
 
 - Fixed context-menu translation on speech-free videos misleadingly asking to configure local speech recognition; it now clearly reports that no transcribable speech was detected and skips subtitle generation.

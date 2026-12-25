@@ -179,9 +179,10 @@ final class DownloadStore: ObservableObject {
     private func showSubtitleResult(_ message: String, status: SubtitlePolisher.ProcessingResult.Status,
                                     playsTranslationSound: Bool = false,
                                     notifyTitle: String? = nil, notifyItemID: String? = nil, notifyPath: String? = nil) {
+        let bannerText = String(message.prefix(while: { !$0.isNewline }))
         switch status {
         case .success:
-            showNotice(message, kind: .success)
+            showNotice(bannerText, kind: .success)
             if playsTranslationSound {
                 Self.playProcessingSound()
                 if let notifyTitle {
@@ -189,9 +190,9 @@ final class DownloadStore: ObservableObject {
                 }
             }
         case .warning:
-            showNotice(message, kind: .warning)
+            showNotice(bannerText, kind: .warning)
         case .skipped:
-            showNotice(message, kind: .info)
+            showNotice(bannerText, kind: .info)
         }
     }
 
