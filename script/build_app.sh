@@ -2,7 +2,7 @@
 # build_app.sh [run|package] —— 编译、打包成 dist/闪电全能下载.app（run 时顺便打开）
 # ARCH=arm64|x86_64 指定芯片（默认本机）；本机以外的芯片只打包到 dist/<芯片>/，不会打开
 set -euo pipefail
-APP_NAME="闪电全能下载"; EXECUTABLE_NAME="Shandian"; BUNDLE_ID="io.github.chenmozhe008.shandian"; APP_VERSION="1.2.1-dev.6"
+APP_NAME="闪电全能下载"; EXECUTABLE_NAME="Shandian"; BUNDLE_ID="io.github.chenmozhe008.shandian"; APP_VERSION="1.2.1-dev.9"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 ARCH="${ARCH:-$(uname -m)}"
 case "$ARCH" in arm64) GOARCH=arm64 ;; x86_64) GOARCH=amd64 ;; *) echo "ARCH 只能是 arm64 或 x86_64"; exit 1 ;; esac
@@ -59,6 +59,10 @@ if [[ "$DEV_BUILD" == 0 ]]; then
   COMPONENT_ARGS+=(--release --review "$SHANDIAN_COMPONENT_REVIEW")
 fi
 python3 "$CHECK" check "${COMPONENT_ARGS[@]}"
+
+if [[ -f "$HOME/Coding/tools/mac-app-workflow/require-xcode.sh" ]]; then
+  source "$HOME/Coding/tools/mac-app-workflow/require-xcode.sh"
+fi
 
 TRIPLE="$ARCH-apple-macosx14.0"
 # 有外层沙箱（如编辑器内置终端）时 sandbox-exec 无法嵌套，可传 SWIFT_FLAGS=--disable-sandbox

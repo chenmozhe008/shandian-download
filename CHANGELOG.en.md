@@ -1,5 +1,18 @@
 # What's New
 
+## 1.2.1-dev.9 · 2026-12-25 (Development)
+
+- Fixed text wrapping in the browser extension's bottom action bar, increased the initial list view to 30 items with automatic load-on-scroll, and added a subtle bottom scroll fade indicator.
+- Fixed web batch downloads dropping to 0 KB/s and flashing Connecting between files so speed readings stay smooth across the entire batch.
+
+## 1.2.1-dev.8 · 2026-12-25 (Development)
+
+- Improved the browser extension's Load More button: moved it to the bottom of the resource list with a prominent full-width style showing loaded, total, and remaining counts.
+
+## 1.2.1-dev.7 · 2026-12-25 (Development)
+
+- Improved audio detection on Google Flow Music: captures all tracks generated in the current session without missing unplayed songs or mixing in sidebar library tracks, and preserves each song's actual title for display and file naming.
+
 ## 1.2.1-dev.6 · 2026-12-25 (Development)
 
 - Percentage checks now catch missing increases or decreases, even when the number is correct.

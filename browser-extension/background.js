@@ -1,5 +1,5 @@
 var T = globalThis.T || ((text, values) => text.replace(/\{(\w+)\}/g, (_, key) => values?.[key]));  // 测试环境没有 i18n.js
-importScripts("i18n.js", "facebook-media.js", "media-groups.js", "network-capture.js", "qingque-media.js", "ali.js", "quark.js", "wechat-channel.js");
+importScripts("i18n.js", "facebook-media.js", "media-groups.js", "network-capture.js", "qingque-media.js", "flowmusic-media.js", "ali.js", "quark.js", "wechat-channel.js");
 
 async function cloudDownloadTab(sender, tabId) {
   if (sender?.tab?.id) return sender.tab;
@@ -18,6 +18,7 @@ const PING = "http://127.0.0.1:6800/extension/ping";
 const STATUS = "http://127.0.0.1:6800/extension/status";
 
 const isQingqueAttachment = item => item?.source === "qingque-attachment";
+const isFlowMusicTrack = item => item?.source === "flowmusic-track";
 
 function mediaDownloadName(item) {
   const readableName = typeof isReadableFilename === "function" && isReadableFilename(item.filename) ? item.filename : "";
@@ -340,6 +341,13 @@ async function scanPageMedia(tabId, pageURL = "") {
       const [frame] = await chrome.scripting.executeScript({
         target: { tabId },
         func: collectQingqueMedia
+      }).catch(() => []);
+      if (frame?.result?.length) return mergeMediaGroups(frame.result);
+    }
+    if (/^https:\/\/(?:www\.)?flowmusic\.app\//.test(pageURL) && typeof collectFlowMusicMedia === "function") {
+      const [frame] = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: collectFlowMusicMedia
       }).catch(() => []);
       if (frame?.result?.length) return mergeMediaGroups(frame.result);
     }
@@ -1236,7 +1244,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
         return { items: [], truncated: false, captureActive: false, ...found };
       }
       const [scan, captured] = await Promise.all([scanPageMedia(tab.id, tab.url), capturedForTab(tab.id)]);
-      if (scan.items.some(isQingqueAttachment)) return { ...scan, captureActive: captured.active };
+      if (scan.items.some(item => isQingqueAttachment(item) || isFlowMusicTrack(item))) return { ...scan, captureActive: captured.active };
       const merged = mergeMediaGroups([...scan.items, ...captured.items], scan.truncated || captured.truncated);
       return { ...merged, captureActive: captured.active, accessError: scan.accessError };
     }).then(reply).catch(() => reply({ items: [], accessError: true, truncated: false }));

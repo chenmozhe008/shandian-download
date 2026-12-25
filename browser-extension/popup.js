@@ -559,12 +559,13 @@ async function main() {
   const batchConfirmOK = document.getElementById("media-confirm-ok");
   const batchConfirmCancel = document.getElementById("media-confirm-cancel");
   const results = document.getElementById("results");
+  const resultsWrap = document.getElementById("results-wrap");
   const mediaBatchBar = document.getElementById("media-batch-actions");
   const mediaSelectAll = document.getElementById("media-select-all");
   const mediaDownloadSelected = document.getElementById("media-download-selected");
   if (!onFacebook && isWebPage && host !== "mypikpak.com" && !cloudShare && !onFeishuDoc && !onHuggingFaceRepo) {
     let capturing = false;
-    const firstPage = 6, nextPage = 12;
+    const firstPage = 30, nextPage = 30;
     let allMedia = [], shown = firstPage, selectedMedia = new Set();
     let latestOrder = false, resultsTruncated = false, hasRetained = false;
     let submittingMedia = false;
@@ -619,18 +620,49 @@ async function main() {
           (!query || [displayItemName(entry), entry.kind, entry.ext, displayItemName(item)].join(" ").toLocaleLowerCase().includes(query)));
       });
     };
+    const syncScrollFade = () => {
+      if (!resultsWrap?.classList || !results) return;
+      const overflow = (results.scrollHeight || 0) - (results.clientHeight || 0);
+      const hasMoreBelow = overflow > 8 && ((results.scrollTop || 0) + (results.clientHeight || 0) < (results.scrollHeight || 0) - 8);
+      resultsWrap.classList.toggle("has-more-below", hasMoreBelow);
+    };
     const renderCurrent = () => {
       const matches = visibleMedia();
+      const visibleCount = Math.min(shown, matches.length);
+      const remaining = Math.max(0, matches.length - visibleCount);
       if (filterBox) filterBox.hidden = allMedia.length < 2 && !resultsTruncated;
       if (countMedia) {
         countMedia.hidden = allMedia.length < 2 && !resultsTruncated;
-        const count = T("显示 {visible} / {total} 条", { visible: Math.min(shown, matches.length), total: matches.length });
+        const count = remaining > 0
+          ? T("显示 {visible} / {total} 条", { visible: visibleCount, total: matches.length })
+          : T("共 {total} 条", { total: matches.length });
         const limit = latestOrder ? T("仅保留最近 100 条") : T("仅保留前 100 条");
         countMedia.textContent = resultsTruncated ? count + " · " + limit : count;
       }
-      if (showMore) showMore.hidden = matches.length <= shown;
+      if (showMore) {
+        showMore.hidden = remaining === 0;
+        if (remaining > 0) {
+          showMore.textContent = T("继续加载（已加载 {visible} / {total} 条，还有 {remaining} 条）", {
+            visible: visibleCount,
+            total: matches.length,
+            remaining
+          });
+        }
+      }
       renderMediaItems(matches.slice(0, shown), latestOrder);
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(syncScrollFade);
+      else syncScrollFade();
     };
+    if (results?.addEventListener) {
+      results.addEventListener("scroll", () => {
+        syncScrollFade();
+        const matches = visibleMedia();
+        if (matches.length > shown && results.scrollTop + results.clientHeight >= results.scrollHeight - 24) {
+          shown += nextPage;
+          renderCurrent();
+        }
+      });
+    }
     const replaceMedia = (items, latestFirst, truncated) => {
       allMedia = (Array.isArray(items) ? items : []).slice(0, 100);
       shown = firstPage;
@@ -659,8 +691,8 @@ async function main() {
         mediaSelectAll.checked = rows.length > 0 && checked.length === rows.length;
         mediaSelectAll.indeterminate = checked.length > 0 && checked.length < rows.length;
         mediaDownloadSelected.disabled = checked.length === 0;
-        if (checked.length >= 2) mediaDownloadSelected.textContent = T("下载到文件夹（{n} 个）", { n: checked.length });
-        else if (checked.length === 1) mediaDownloadSelected.textContent = T("下载所选（{n}个）", { n: 1 });
+        if (checked.length >= 2) mediaDownloadSelected.textContent = T("打包下载 ({n})", { n: checked.length });
+        else if (checked.length === 1) mediaDownloadSelected.textContent = T("下载所选 ({n})", { n: 1 });
         else mediaDownloadSelected.textContent = T("下载所选");
       };
       items.forEach((item, idx) => {
