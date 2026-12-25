@@ -30,10 +30,12 @@ final class ArchiveDownloads {
     }
 
     private struct Sample {
-        let index: Int
+        var index: Int?
+        var fileStart = Date()
         var time = Date()
         var bytes: Int64 = 0
         var speed: Int64 = 0
+        var speedTime = Date()
     }
 
     private let fileManager = FileManager.default
@@ -59,7 +61,7 @@ final class ArchiveDownloads {
         records.map { record in
             let sample = samples[record.id]
             let speed = record.state == .running
-                ? sample.flatMap { Date().timeIntervalSince($0.time) < 3 ? $0.speed : nil } ?? 0
+                ? sample.flatMap { Date().timeIntervalSince($0.speedTime) < 3 ? $0.speed : nil } ?? 0
                 : 0
             let done = record.state == .done
             let status: Item.Status = switch record.state {
@@ -167,7 +169,16 @@ final class ArchiveDownloads {
                 if let size = live.files[index], Self.fileSize(target) == size { continue }
                 var request = URLRequest(url: entry.url, timeoutInterval: 60)
                 for (key, value) in entry.headers { request.setValue(value, forHTTPHeaderField: key) }
-                samples[id] = Sample(index: index)
+                let now = Date()
+                let carried = samples[id].flatMap { now.timeIntervalSince($0.speedTime) < 3 ? $0 : nil }
+                samples[id] = Sample(
+                    index: index,
+                    fileStart: now,
+                    time: now,
+                    bytes: 0,
+                    speed: carried?.speed ?? 0,
+                    speedTime: carried?.speedTime ?? now
+                )
                 let transfer = ArchiveTransfer { [weak self] bytes in
                     Task { @MainActor in self?.updateProgress(id, index: index, bytes: bytes) }
                 }
@@ -184,9 +195,25 @@ final class ArchiveDownloads {
                 try fileManager.moveItem(at: temporary, to: target)
                 guard let row = records.firstIndex(where: { $0.id == id }) else { return }
                 records[row].files[index] = size
-                samples.removeValue(forKey: id)
+                let finishedAt = Date()
+                if var sample = samples[id] {
+                    // 小文件在采样间隔内就下完时，用该文件的实际耗时补算一次速度，并延续给下一文件，避免切文件瞬间归零。
+                    let elapsed = max(0.05, finishedAt.timeIntervalSince(sample.fileStart))
+                    let fileSpeed = Int64(Double(size) / elapsed)
+                    if sample.speed == 0 {
+                        sample.speed = fileSpeed
+                    } else if sample.bytes < size {
+                        sample.speed = (sample.speed * 2 + fileSpeed) / 3
+                    }
+                    sample.index = nil
+                    sample.bytes = 0
+                    sample.time = finishedAt
+                    sample.speedTime = finishedAt
+                    samples[id] = sample
+                }
                 publish()
             }
+            samples.removeValue(forKey: id)
             try Task.checkCancellation()
             guard records.contains(where: { $0.id == id && $0.state == .running }) else { return }
             let singleFile = names.count == 1 ? names.first : nil
@@ -237,9 +264,13 @@ final class ArchiveDownloads {
               var sample = samples[id], sample.index == index, bytes >= sample.bytes else { return }
         let now = Date()
         let seconds = now.timeIntervalSince(sample.time)
-        guard seconds >= 0.4 else { return }
-        let measured = Int64(Double(bytes - sample.bytes) / seconds)
-        sample.speed = sample.speed == 0 ? measured : (sample.speed + measured) / 2
+        guard seconds >= 0.25 else { return }
+        let delta = bytes - sample.bytes
+        if delta > 0 {
+            let measured = Int64(Double(delta) / seconds)
+            sample.speed = sample.speed == 0 ? measured : (sample.speed * 2 + measured) / 3
+            sample.speedTime = now
+        }
         sample.bytes = bytes
         sample.time = now
         samples[id] = sample

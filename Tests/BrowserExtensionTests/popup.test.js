@@ -98,13 +98,18 @@ async function run(url, reply, video = false) {
       variants: n === 40 ? [{ url: 'https://example.com/v40.srt', kind: '字幕', ext: 'srt' }] : [] }));
     p = await run('https://example.com/library', ({ type }) => type === 'scanMedia'
       ? { items: items.slice(0, 100), truncated: size > 100 } : { ok: true });
-    assert.equal(p.elements.results.children.length, 6);
+    const cappedTotal = Math.min(size, 100);
+    assert.equal(p.elements.results.children.length, 30);
     assert.equal(p.elements['media-more'].hidden, false);
+    assert.equal(p.elements['media-more'].textContent, `继续加载（已加载 30 / ${cappedTotal} 条，还有 ${cappedTotal - 30} 条）`);
     assert.equal(p.elements['media-download-selected'].disabled, true);
-    if (size > 100) assert.match(p.elements['media-count'].textContent, /显示 6 \/ 100 条 · 仅保留前 100 条/);
-    else assert.equal(p.elements['media-count'].textContent, '显示 6 / ' + size + ' 条');
+    if (size > 100) assert.match(p.elements['media-count'].textContent, /显示 30 \/ 100 条 · 仅保留前 100 条/);
+    else assert.equal(p.elements['media-count'].textContent, '显示 30 / ' + size + ' 条');
     await p.click('media-more');
-    assert.equal(p.elements.results.children.length, 18);
+    const afterFirstMore = Math.min(60, cappedTotal);
+    assert.equal(p.elements.results.children.length, afterFirstMore);
+    if (cappedTotal > 60) assert.equal(p.elements['media-more'].textContent, `继续加载（已加载 60 / ${cappedTotal} 条，还有 ${cappedTotal - 60} 条）`);
+    else assert.equal(p.elements['media-more'].hidden, true);
     p.elements['media-type'].value = '字幕';
     p.elements['media-type'].onchange();
     assert.deepEqual(labels(p).map(([name]) => name), ['测试资源 41']);
@@ -119,9 +124,9 @@ async function run(url, reply, video = false) {
     p.elements['media-select-all'].onchange();
     await p.click('media-download-selected');
     assert.equal(p.requests.some(x => x.type === 'downloadMediaZip'), false);
-    assert.match(p.elements['media-confirm-text'].textContent, /6 条/);
+    assert.match(p.elements['media-confirm-text'].textContent, /30 条/);
     await p.click('media-confirm-ok');
-    assert.equal(p.requests.find(x => x.type === 'downloadMediaZip').items.length, 6);
+    assert.equal(p.requests.find(x => x.type === 'downloadMediaZip').items.length, 30);
   }
   const feishu = 'https://example.feishu.cn/wiki/TestDoc';
   const files = Array.from({ length: 24 }, (_, i) => ({ id: String(i), name: `视频 ${i + 1}.mp4`, size: 1024 }));
