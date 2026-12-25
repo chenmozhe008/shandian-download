@@ -3,9 +3,12 @@ import Testing
 
 struct SubtitleStyleStandardTests {
     @Test func wrapsOnlyAtNaturalBoundaryAndPreservesDate() {
-        let line = "2027年暑期出游季前 惠及全美民众"
+        let compact = "2027年暑期出游季前 惠及全美民众"
+        #expect(SubtitleStyleStandard.wrapChineseOnly(compact) == compact)
+        #expect(!SubtitleStyleStandard.exceedsLineTarget(compact))
+        let line = "2027年暑期出游季前 惠及全美所有民众"
         let wrapped = SubtitleStyleStandard.wrapChineseOnly(line)
-        #expect(wrapped == "2027年暑期出游季前\n惠及全美民众")
+        #expect(wrapped == "2027年暑期出游季前\n惠及全美所有民众")
         #expect(!SubtitleStyleStandard.exceedsLineTarget(wrapped))
         #expect(SubtitleStyleStandard.exceedsLineTarget(line))
         #expect(SubtitleStyleStandard.wrapChineseOnly("请访问www.America.gov/passport") == "请访问www.America.gov/passport")

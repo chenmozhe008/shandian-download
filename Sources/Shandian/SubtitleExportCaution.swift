@@ -2,14 +2,29 @@ import Foundation
 
 /// Advisory only. Does not modify the subtitle, task status, protection settings or completion sound.
 enum SubtitleExportCaution {
-    static func appending(to message: String, sources: [String], cues: [SubtitlePolisher.Cue], renderTimes: [Int] = []) -> String {
+    static func appending(to message: String, sources: [String], cues: [SubtitlePolisher.Cue], renderTimes: [Int] = [], details: Bool = false) -> String {
         guard sources.count == cues.count else { return message }
         var times = Set(renderTimes)
         for (source,cue) in zip(sources,cues) where needsReview(source:source,target:cue.text) || readingTooFast(cue) || SubtitleStyleStandard.exceedsLineTarget(cue.text) {
             times.insert(cue.startMs)
         }
+        var semantic = Set<Int>()
+        if details {
+            let flags = SubtitleReviewEvidence.flags(sources: sources, translations: cues.map(\.text))
+            for i in cues.indices where flags[i] || needsReview(source: sources[i], target: cues[i].text) {
+                semantic.insert(cues[i].startMs)
+            }
+            times.formUnion(semantic)
+        }
         guard !times.isEmpty else { return message }
-        return message + " · " + L("建议核对字幕")
+        let note = message + " · " + L("建议核对字幕")
+        guard details else { return note }
+        // Keep the first line of the task list small. Its existing hover text carries the details.
+        let samples = (semantic.sorted() + times.subtracting(semantic).sorted()).prefix(3).map {
+            SubtitlePolisher.formatSRTTimestamp($0).prefix(8)
+        }
+        let description = semantic.isEmpty ? L("阅读速度或排版") : L("译意或数字优先")
+        return note + "\n" + description + " · \(times.count) · " + samples.joined(separator: " / ")
     }
 
     /// 清掉已保存的旧版提示的时间点，不截掉其他结果文字或进度。
@@ -23,7 +38,7 @@ enum SubtitleExportCaution {
 
     static func readingTooFast(_ cue: SubtitlePolisher.Cue) -> Bool {
         guard cue.endMs > cue.startMs, SubtitleStyleStandard.isChinese(cue.text) else { return false }
-        return SubtitleStyleStandard.visibleCount(cue.text) * 1000
+        return SubtitleStyleStandard.halfUnits(cue.text) * 500
             > SubtitleStyleStandard.adultCharactersPerSecond * (cue.endMs - cue.startMs)
     }
 

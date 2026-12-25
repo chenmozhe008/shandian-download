@@ -35,7 +35,7 @@ enum SubtitleASSAudit {
                 guard let r = Range(hit.range(at: 1), in: text), let value = Int(text[r]) else { return false }
                 return value != 100
             }
-            if languages.count != 2 || languages.contains(where: { text in
+            if languages.count != 2 || text.components(separatedBy: #"\N"#).count > 2 || languages.contains(where: { text in
                 let wrapped = text.components(separatedBy: #"\N"#)
                 return wrapped.count > 2 || wrapped.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             })

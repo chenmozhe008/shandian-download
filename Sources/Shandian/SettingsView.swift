@@ -1586,6 +1586,23 @@ struct SubtitleSettingsSection: View {
             .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
 
             if config.aiEnabled {
+                Picker("字幕题材", selection: Binding(
+                    get: { config.genre ?? .automatic },
+                    set: { config.genre = $0; SubtitlePolishConfig.current = config }
+                )) {
+                    ForEach(SubtitleGenre.allCases, id: \.self) { genre in
+                        Text(genre.label).tag(genre)
+                    }
+                }
+                Picker("翻译模式", selection: Binding(
+                    get: { config.detailed },
+                    set: { config.detailedSubtitles = $0; SubtitlePolishConfig.current = config }
+                )) {
+                    Text("快速").tag(false)
+                    Text("精细").tag(true)
+                }.pickerStyle(.segmented)
+                Text("精细模式抽查英文碎片的镜头切换，并复核更多疑点。快速模式保留关键检查。两种模式都只使用所选翻译服务。")
+                    .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Text("翻译服务")
                     Spacer()

@@ -861,7 +861,7 @@ extension SubtitlePolisherTests {
         let translations = ["还有 22 人", "人还在船上"]
         #expect(SubtitlePolisher.findProblematicTranslationIndices(
             sources: sources, translations: translations, bilingual: false, limit: 4
-        ) == [0])
+        ) == [1, 0]) // Both the omission and the premature mention need review.
     }
 
     @Test func extremeTranslationExpansionCannotBeAcceptedAsACue() {

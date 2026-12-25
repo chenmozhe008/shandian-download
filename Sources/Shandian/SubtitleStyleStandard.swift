@@ -6,8 +6,13 @@ enum SubtitleStyleStandard {
     static let adultCharactersPerSecond = 9
     static let translationGuidance = "简中排版以每行 \(chineseLineTarget) 字、成年人每秒 \(adultCharactersPerSecond) 字为目标。可按语境意译或精简；不要为了达标删掉事实或改弱语气，不拆数字、专名与网址；按原格式返回，不自行改时间。并列可用顿号，逗号和句号改为空格。"
 
+    /// Half-width units keep fractional lengths exact, including spaces and punctuation.
+    static func halfUnits(_ text: String) -> Int {
+        text.reduce(0) { $0 + ($1.isNewline ? 0 : ($1.isASCII ? 1 : 2)) }
+    }
+
     static func visibleCount(_ text: String) -> Int {
-        text.reduce(0) { $0 + ($1.isWhitespace ? 0 : 1) }
+        (halfUnits(text) + 1) / 2
     }
 
     static func isChinese(_ text: String) -> Bool {
@@ -29,7 +34,9 @@ enum SubtitleStyleStandard {
                   lhs.range(of: #"\d$"#, options: .regularExpression) == nil else { return nil }
             return (lhs, rhs)
         }
-        guard let choice = choices.min(by: { score($0) < score($1) }) else { return text }
+        guard let choice = choices.min(by: { score($0) < score($1) }) else {
+            return SubtitlePhraseLayout.chineseLines(text, target: chineseLineTarget) ?? text
+        }
         return choice.0 + "\n" + choice.1
     }
 
