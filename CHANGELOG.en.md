@@ -1,5 +1,10 @@
 # What's New
 
+## 1.2.1-dev.11 · 2026-12-25 (Development)
+
+- Fixed context-menu translation on speech-free videos misleadingly asking to configure local speech recognition; it now clearly reports that no transcribable speech was detected and skips subtitle generation.
+- Fixed restoring original subtitles and retranslating leaving the unedited original track behind, so players no longer pick up two competing subtitle files.
+
 ## 1.2.1-dev.10 · 2026-12-25 (Development)
 
 - Automatically archives original single-language subtitle files after generating bilingual subtitles for non-English videos such as Italian, Japanese, and Korean, supports exporting the original subtitle from the context menu, and selects the bilingual track by default when opening videos with multiple sidecar subtitles in IINA.

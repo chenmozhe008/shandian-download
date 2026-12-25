@@ -1422,6 +1422,7 @@
 "导出原字幕…" = "Export Original Subtitles…";
 "已导出原字幕，双语字幕未更改。" = "Original subtitles exported. The bilingual track was not changed.";
 "无法导出原字幕，请检查保存位置。" = "Couldn’t export the original subtitles. Check the save location.";
+"未检测到可转写的对白，已跳过字幕生成。" = "No transcribable speech detected. Skipped subtitle generation.";
 "未能恢复原字幕，请检查备份或同名文件。" = "Couldn’t restore the original subtitles. Check the backup or a file with the same name.";
 "同一文件夹中有同名视频，请先给其中一个改名，再处理字幕。" = "Two videos in this folder have the same name. Rename one before processing subtitles.";
 "遇到人机验证时，借用浏览器登录态重试" = "Retry with browser sign-in when YouTube asks to verify";

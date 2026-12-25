@@ -422,7 +422,9 @@ final class DownloadStore: ObservableObject {
                 }
             }
             guard !Task.isCancelled else { return }
-            var generatedEnglish: SubtitlePolisher.GeneratedEnglish?
+            var generatedEnglish: SubtitlePolisher.GeneratedEnglish? = (mode == .translate)
+                ? self?.restoredOriginalReceipts.removeValue(forKey: pathKey)
+                : nil
             if SubtitlePolisher.findSubtitle(for: videoURL, preferForeign: mode == .translate) == nil && !SubtitlePolisher.hasBackup(for: videoURL) {
                 let extraction = Task.detached(priority: .userInitiated) {
                     SubtitlePolisher.extractEmbeddedSubtitle(for: videoURL, preferForeign: mode == .translate, requireNewFile: true)
@@ -483,11 +485,29 @@ final class DownloadStore: ObservableObject {
                                 job.stage = nil
                                 job.subtitleNotice = msg
                                 job.subtitleResultStatus = .skipped
-                                self.updateVideo(job)
+                                self.updateVideo(job, announcesSubtitleResult: false)
                             } else {
-                                self.showSubtitleResult(msg, status: .skipped)
                                 self.rebuild()
                             }
+                            self.showSubtitleResult(msg, status: .skipped)
+                            onCompletion?(.init(msg, .skipped))
+                            return
+                        }
+                        if case .noSpeech = outcome {
+                            let msg = L("未检测到可转写的对白，已跳过字幕生成。")
+                            guard let self else { return }
+                            self.localProcessingByPath.removeValue(forKey: pathKey)
+                            if let index = self.videoJobs.firstIndex(where: { $0.filePath == pathKey && $0.state == .done }) {
+                                var job = self.videoJobs[index]
+                                job.subtitleProcessing = nil
+                                job.stage = nil
+                                job.subtitleNotice = msg
+                                job.subtitleResultStatus = .skipped
+                                self.updateVideo(job, announcesSubtitleResult: false)
+                            } else {
+                                self.rebuild()
+                            }
+                            self.showSubtitleResult(msg, status: .skipped)
                             onCompletion?(.init(msg, .skipped))
                             return
                         }
@@ -527,7 +547,11 @@ final class DownloadStore: ObservableObject {
     }
 
     func restoreSubtitles(for videoURL: URL) {
-        if SubtitlePolisher.restoreOriginal(for: videoURL) {
+        let outcome = SubtitlePolisher.restoreOriginalWithReceipt(for: videoURL)
+        if outcome.restored {
+            if let receipt = outcome.receipt {
+                restoredOriginalReceipts[videoURL.standardizedFileURL.path] = receipt
+            }
             showNotice(L("已恢复原字幕"), kind: .success)
         } else {
             showNotice(L("未能恢复原字幕，请检查备份或同名文件。"), kind: .warning)
@@ -537,6 +561,7 @@ final class DownloadStore: ObservableObject {
     private var burningSubtitlePaths = Set<String>()
     private var localProcessingByPath: [String: Item.LocalProcessing] = [:]
     private var manualSubtitleTasks: [String: Task<Void, Never>] = [:]
+    private var restoredOriginalReceipts: [String: SubtitlePolisher.GeneratedEnglish] = [:]
 
     struct SubtitleExportRuntime {
         var hasFFmpeg: @MainActor () -> Bool = { Thumbnails.ffmpeg != nil }
