@@ -1,5 +1,20 @@
 # What's New
 
+## 1.2.1-dev.6 · 2026-12-25 (Development)
+
+- Percentage checks now catch missing increases or decreases, even when the number is correct.
+
+## 1.2.1-dev.5 · 2026-12-25 (Development)
+
+- Improved detection of swapped translations in adjacent captions and reduced false warnings for percentage ranges.
+
+## 1.2.1-dev.4 · 2026-12-25 (Development)
+
+- Shandian can now recognize dialogue, technical demos and interviews. Choose a genre or switch between Fast and Detailed translation in Video Subtitles.
+- Short English fragments can share a screen. Detailed mode samples scene changes and protects the timing of figures and conditions.
+- Translation takes frame width and reading time into account. Long lines break at phrase boundaries where possible.
+- Improved checks for missing commands, numbers, negations and repetition. Hover over a subtitle notice to see suggested review times.
+
 ## 1.2.1-dev.3 · 2026-12-24 (Development)
 
 - Hardened clipboard popup deduplication against voice input and text utility paste-and-restore cycles, preventing previously ignored WeChat Channels or other links from popping up again after voice dictation while still allowing manual recopies to trigger normally.

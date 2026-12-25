@@ -1460,3 +1460,16 @@
 "在 %@ 打开" = "Open on %@";
 "YouTube · X · Vimeo" = "YouTube · X · Vimeo";
 "按网页当前清晰度下载；如需更高画质，请先在播放器切换后再点下载。" = "Downloads at the player's current quality. Switch quality in the player first for higher resolution.";
+
+"字幕题材" = "Subtitle genre";
+"自动判断" = "Automatic";
+"影视对白" = "Film and TV";
+"技术演示" = "Technical demo";
+"访谈口述" = "Interview";
+"通用字幕" = "General";
+"翻译模式" = "Translation mode";
+"精细" = "Detailed";
+"快速" = "Fast";
+"精细模式抽查英文碎片的镜头切换，并复核更多疑点。快速模式保留关键检查。两种模式都只使用所选翻译服务。" = "Detailed mode samples cuts between English fragments and reviews more potential errors. Fast mode keeps essential checks. Both use only the selected translation service.";
+"阅读速度或排版" = "Reading speed or layout";
+"译意或数字优先" = "Check meaning or figures first";

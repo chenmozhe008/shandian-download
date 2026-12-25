@@ -114,6 +114,9 @@ struct SubtitlePolishConfig: Codable, Equatable, Sendable {
         var needsBaseURLInput: Bool { self == .custom }
     }
 
+    var genre: SubtitleGenre?
+    var detailedSubtitles: Bool?
+    var detailed: Bool { detailedSubtitles ?? true }
     var autoCleanStructure = true
     var aiEnabled = false
     var provider: Provider = .deepseek
@@ -131,7 +134,7 @@ struct SubtitlePolishConfig: Codable, Equatable, Sendable {
     private var requestScope: String?
     // Keep the 253 schema readable. Never include process-only properties above.
     private enum CodingKeys: CodingKey {
-        case autoCleanStructure, aiEnabled, provider, baseURL, apiKey, apiKeys, secureKeyRefs, customKeyEndpoint
+        case genre, detailedSubtitles, autoCleanStructure, aiEnabled, provider, baseURL, apiKey, apiKeys, secureKeyRefs, customKeyEndpoint
         case fetchedModels, selectedModels, model, bilingual, verifiesPublicSubtitleTerms, allowsDeepSeekSubtitleReview
     }
     var fetchedModels: [String: [String]] = [:]
@@ -1798,6 +1801,10 @@ enum SubtitlePolisher {
         let width = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(attributed), nil, nil, nil)
         guard width > CGFloat(availableWidth), attributed.length > 0 else { return escapeASS(line) }
 
+        if let lines = SubtitlePhraseLayout.balanced(line, font: font, width: availableWidth) {
+            return lines.map(escapeASS).joined(separator: #"\N"#)
+        }
+
         // Core Text finds natural word/punctuation boundaries; cluster fallback
         // also handles unusually long single tokens without dropping characters.
         let typesetter = CTTypesetterCreateWithAttributedString(attributed)
@@ -2236,7 +2243,7 @@ enum SubtitlePolisher {
 
     /// Scan the whole subtitle track before applying the review budget.
     static func findProblematicTranslationIndices(sources: [String], translations: [String], bilingual: Bool,
-                                                  limit: Int, durationsMs: [Int] = [], minimumSeverity: Int = 1) -> [Int] {
+                                                  limit: Int, durationsMs: [Int] = [], minimumSeverity: Int = 1, lineTarget: Int = SubtitleStyleStandard.chineseLineTarget) -> [Int] {
         guard limit > 0 else { return [] }
         let topLines = zip(sources, translations).map { source, translated in
             let lineCount = dialogueLines(source) == nil ? 1 : 2
@@ -2270,8 +2277,9 @@ enum SubtitlePolisher {
             let orphanedParticle = cjkCount == 1 && src.split(whereSeparator: \.isWhitespace).count >= 4
             // Count longer Chinese lines and fast speech separately. The English source is
             // preserved, even when its timings are too dense for the viewing guide.
-            let overLineTarget = cjkCount > 16
-            let tooFast = i < durationsMs.count && cjkCount >= 6 && cjkCount * 1000 > max(1, durationsMs[i]) * 9
+            let units = SubtitleStyleStandard.halfUnits(top)
+            let overLineTarget = units > 2 * lineTarget
+            let tooFast = i < durationsMs.count && cjkCount > 0 && units * 500 > max(1, durationsMs[i]) * SubtitleStyleStandard.adultCharactersPerSecond
             // A very dense line can look plausible to the model while borrowing from its neighbors.
             // Promote only the clear outliers into the local model's small review budget.
             let severeExpansion = i < durationsMs.count && cjkCount >= 24
@@ -2283,7 +2291,7 @@ enum SubtitlePolisher {
                 .subtracting(sourceNumbers[i]).isDisjoint(with: sourceNumbers[i + 1])
             let severity = (semanticFlags[i] ? 8 : 0) + (cjkCount == 0 ? 8 : 0) + (heavilyMixed || orphanedParticle ? 4 : 0)
                 + (anticipatesNumber || addsNumber || changesNumber ? 4 : 0) + (repeated ? 6 : 0)
-                + (severeExpansion ? 4 : (overlong || overLineTarget || tooFast || stutter ? 2 : 0))
+                + (severeExpansion || units > 3 * lineTarget ? 4 : (overlong || overLineTarget || tooFast || stutter ? 2 : 0))
             if severity >= minimumSeverity { problems.append((i, severity)) }
         }
         return problems.sorted { lhs, rhs in
@@ -2395,7 +2403,7 @@ enum SubtitlePolisher {
 
     private static func callAI(batch: [String], config: SubtitlePolishConfig, translate: Bool, bilingual: Bool,
                                glossary: [String] = [], toEnglish: Bool = false, englishFragments: Bool = false,
-                               title: String = "", prevContext: [String] = [], nextContext: [String] = [], revising: Bool = false, shortReview: Bool = false, wholePhrase: Bool = false) async -> (texts: [String], accepted: Int, error: String?) {
+                               title: String = "", prevContext: [String] = [], nextContext: [String] = [], revising: Bool = false, shortReview: Bool = false, wholePhrase: Bool = false, plan: SubtitleTranslationPlan? = nil) async -> (texts: [String], accepted: Int, error: String?) {
         let base = config.effectiveBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let key = config.effectiveAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let isHunyuan = translate && usesHunyuanTemplate(config, model: config.model)
@@ -2415,7 +2423,7 @@ enum SubtitlePolisher {
                     continue
                 }
                 let result = await callAI(batch: [source], config: config, translate: true, bilingual: false,
-                                          glossary: glossary, title: title, revising: revising)
+                                          glossary: glossary, title: title, revising: revising, plan: plan)
                 guard result.accepted == 1, let text = result.texts.first else {
                     return (batch, 0, result.error)
                 }
@@ -2461,12 +2469,26 @@ enum SubtitlePolisher {
             let ctx = nextContext.map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") }.joined(separator: "\n")
             userBlocks.append("后文语境（仅供参考，用来理解跨行未完的句子，绝不要输出到 JSON 中）：\n\(ctx)")
         }
+        var guidance = ""
+        if translate && !toEnglish {
+            guidance = plan?.guidance(groups: requestGroups) ?? ""
+            if plan?.genre == .tutorial, requestCues.contains(where: {
+                $0.range(of: #"(?i)\b(?:drop|skip|remov)\w*\s+(?:a single|any|the|some)?\s*tests?\b"#, options: .regularExpression) != nil
+            }) {
+                guidance += " drop/skip tests 指删减或跳过测试，保留原文否定，不能理解成测试失败。"
+            }
+            let commands = requestCues.flatMap { SubtitleReviewEvidence.commands(in: $0) }
+            if !commands.isEmpty {
+                guidance += " 仅在命令出现的条目里原样保留命令及斜杠：" + commands.joined(separator: "、")
+            }
+        }
         if revising {
             userBlocks.append("复核本段字幕：先看前后文，再核对专名、时间、数量上限、否定和动作属于哪一条。对照原文，不补入前后条才出现的内容，不猜未说出的事实。")
         }
         if wholePhrase {
             userBlocks.append("本条是同一段连续原话，可能包含多个分句或句子。必须译完每个分句，尤其不要漏最后一个动作、转折、比较或限制；不能只概括开头。可用两行的总长度表达，仍以单个 JSON 值返回，由软件换行。输出前从句尾向前核对最后一句也在译文里。")
         }
+        if !guidance.isEmpty { userBlocks.append(guidance) }
         let userContent = userBlocks.joined(separator: "\n\n")
         let needle = ((revising ? prevContext.suffix(1) : []) + requestCues).joined(separator: " ")
         let glossaryBlock: String
@@ -2537,7 +2559,7 @@ enum SubtitlePolisher {
                 〖翻译任务〗
                 1、将 JSON 的值翻译成简短自然的\(target)字幕，只输出对应的 JSON，保留全部键名。
                 2、逐键读取待翻译文本。即使本条是半句，也只译这一键说出的话。背景只用于理解指代和术语，不能把背景或其他键的对白写进本条。保留否定、数字、人物及有意义的重复。
-                3、保留双人对白的换行；其余值为一行纯文本。单独出现的称呼可保留原名或音译；不要凭空加“歌名”“片名”等标签。交易中只说了数字时，先用上下文判断计价单位，证据不足就保留数字，不加量词。不加解释、标记或控制字符。\(glossaryBlock)\(revision)
+                3、保留双人对白的换行；其余值为一行纯文本。单独出现的称呼可保留原名或音译；不要凭空加“歌名”“片名”等标签。交易中只说了数字时，先用上下文判断计价单位，证据不足就保留数字，不加量词。不加解释、标记或控制字符。\(glossaryBlock)\(revision)\(guidance)
                 """
                 // The Ollama template inferred from some Hy-MT imports drops the user message.
                 // Use the official single-turn template and the native Generate API.
@@ -2547,7 +2569,7 @@ enum SubtitlePolisher {
                 payload["stream"] = false
                 payload["options"] = ["temperature": 0, "num_predict": 220]
                 payload["messages"] = [
-                    ["role": "system", "content": "你是忠实的英语到简体中文翻译。不是摘要。把原话全部译完，尤其不可漏掉末尾转折、否定、条件和最后一句。只输出中文译文，不解释。不限制字数。"],
+                    ["role": "system", "content": "你是忠实的英语到简体中文翻译。不是摘要。把原话全部译完，尤其不可漏掉末尾转折、否定、条件和最后一句。只输出中文译文，不解释。\(guidance)\(glossaryBlock)"],
                     ["role": "user", "content": requestCues[0]],
                 ]
             } else if isNativeQwen {
@@ -2555,10 +2577,12 @@ enum SubtitlePolisher {
                 payload["stream"] = false
                 payload["format"] = numberedSubtitleSchema(count: requestCues.count)
                 let concise = englishFragments && !toEnglish && !shortReview && !wholePhrase
-                let instructions = "将编号字幕逐条翻成自然简练的简体中文，每项必须有中文。保留人名、术语、数量、否定和条件。逐键对齐，原文是半句就只译半句，禁止把下条信息提前，禁止补全句子或重复邻句。命令用中文表达用途。上下文只供参考。只返回同键 JSON，每项一行。" + SubtitleStyleStandard.translationGuidance + glossaryBlock
+                // Preserve the full item and context labels. A short instruction alone can
+                // shift relative clauses by one key even with schema-constrained JSON.
+                let instructions = "将编号字幕逐条翻成自然简练的简体中文，每项必须有中文。保留人名、术语、数量、否定和条件。逐键对齐，原文是半句就只译半句，禁止把下条信息提前，禁止补全句子或重复邻句。斜杠命令保留原文。上下文只供参考。只返回同键 JSON，每项一行。" + SubtitleStyleStandard.translationGuidance
                 payload["options"] = ["temperature": 0.2, "num_predict": max(192, requestCues.count * 100)]
                 payload["messages"] = [
-                    ["role": "system", "content": concise ? instructions : systemPrompt],
+                    ["role": "system", "content": concise ? instructions + glossaryBlock : systemPrompt],
                     ["role": "user", "content": userContent],
                 ]
             } else {
@@ -2640,7 +2664,8 @@ enum SubtitlePolisher {
                     let content = originals.count == 2
                         ? line.replacingOccurrences(of: #"^\s*[-–—－]\s*(?=\p{L})"#, with: "", options: .regularExpression)
                         : line
-                    let normalized = sanitizeChineseSubtitleLine(content)
+                    let commands = SubtitleReviewEvidence.restoreCommand(sanitizeChineseSubtitleLine(content), source: original)
+                    let normalized = SubtitleComparison.restoreDirection(commands, source: original)
                     let sanitized = plainWholePhrase
                         ? RollingEnglishPhrases.cleanModelControlSuffix(normalized, source: original)
                         : normalized
@@ -2889,7 +2914,7 @@ enum SubtitlePolisher {
     /// 单批翻译：按模式分流到测试注入、中英双语或常规翻译 / 校对。
     private static func translateBatch(
         texts: [String], prev: [String], next: [String] = [], config: SubtitlePolishConfig, translate: Bool, bilingual: Bool,
-        chineseEnglish: Bool, srcIsEnglish: Bool, isChineseSource: Bool, glossary: [String], title: String, revising: Bool = false, wholePhrase: Bool = false,
+        chineseEnglish: Bool, srcIsEnglish: Bool, isChineseSource: Bool, glossary: [String], title: String, revising: Bool = false, wholePhrase: Bool = false, plan: SubtitleTranslationPlan? = nil,
         aiTranslator: (@Sendable (_ batch: [String], _ isChineseSource: Bool, _ bilingual: Bool) async -> (texts: [String], succeeded: Bool))?
     ) async -> (texts: [String], accepted: Int, error: String?) {
         guard !Task.isCancelled else { return (texts, 0, L("已取消")) }
@@ -2910,7 +2935,7 @@ enum SubtitlePolisher {
                     texts: remaining.map { texts[$0] }, prev: prev, next: next, config: config,
                     translate: true, bilingual: bilingual, chineseEnglish: chineseEnglish,
                     srcIsEnglish: srcIsEnglish, isChineseSource: isChineseSource, glossary: glossary,
-                    title: title, revising: revising, wholePhrase: wholePhrase, aiTranslator: nil
+                    title: title, revising: revising, wholePhrase: wholePhrase, plan: plan?.selecting(remaining), aiTranslator: nil
                 )
                 for (offset, index) in remaining.enumerated() {
                     output[index] = translated.texts[offset]
@@ -2933,7 +2958,7 @@ enum SubtitlePolisher {
             async let english = callAI(batch: texts, config: config, translate: true, bilingual: false, toEnglish: true,
                                        title: title, prevContext: prev, nextContext: next, revising: revising)
             async let chinese = callAI(batch: texts, config: config, translate: true, bilingual: false, glossary: glossary,
-                                       title: title, prevContext: prev, nextContext: next, revising: revising)
+                                       title: title, prevContext: prev, nextContext: next, revising: revising, plan: plan)
             let (en, zh) = await (english, chinese)
             if zh.accepted == texts.count && en.accepted == texts.count {
                 return (zip(zh.texts, en.texts).map { $0 + "\n" + $1 }, texts.count, nil)
@@ -2942,8 +2967,8 @@ enum SubtitlePolisher {
         }
         let primary = await callAI(batch: texts, config: config, translate: translate, bilingual: bilingual, glossary: glossary,
                                    englishFragments: srcIsEnglish && texts.allSatisfy { $0.count <= 100 && dialogueLines($0) == nil },
-                                   title: title, prevContext: prev, nextContext: next, revising: revising, wholePhrase: wholePhrase)
-        guard translate, primary.error == nil, primary.accepted < texts.count else { return primary }
+                                   title: title, prevContext: prev, nextContext: next, revising: revising, wholePhrase: wholePhrase, plan: plan)
+        guard translate, !revising, primary.error == nil, primary.accepted < texts.count else { return primary }
 
         // Retry only missing entries in their original neighborhood. Keep translations that
         // already passed validation, including the good half of a partly successful batch.
@@ -2953,7 +2978,7 @@ enum SubtitlePolisher {
             guard !Task.isCancelled else { break }
             let before = Array((prev + texts[..<index]).suffix(2))
             let retry = await callAI(batch: [texts[index]], config: config, translate: true, bilingual: bilingual,
-                                     glossary: glossary, englishFragments: srcIsEnglish && dialogueLines(texts[index]) == nil, title: title, prevContext: before, revising: true, wholePhrase: wholePhrase)
+                                     glossary: glossary, englishFragments: srcIsEnglish && dialogueLines(texts[index]) == nil, title: title, prevContext: before, revising: true, wholePhrase: wholePhrase, plan: plan?.selecting([index]))
             if retry.accepted == 1, let fixed = retry.texts.first, fixed != texts[index] {
                 repaired[index] = fixed
                 accepted += 1
@@ -3527,6 +3552,15 @@ enum SubtitlePolisher {
         let isLocal = config.usesLocalEndpoint
         var aiCuesAccepted = 0
         var serviceError: String?
+        let width = translate ? await subtitlePresentationWidth(for: videoURL) : 1920
+        let genre = (config.genre ?? .automatic).resolved(title: videoURL.lastPathComponent, sources: cleanedCues.map(\.text))
+        if translate, config.autoCleanStructure, srcLang == "en", genre != .dialogue,
+           !rollingEnglish.didJoin, ["srt", "vtt"].contains(subURL.pathExtension.lowercased()),
+           zip(parsedCues, parsedCues.dropFirst()).allSatisfy({ $0.endMs <= $1.startMs }) {
+            cleanedCues = await SubtitleShotCheck.group(cleanedCues, width: width, video: videoURL, detailed: config.detailed)
+        }
+        guard !Task.isCancelled else { return nil }
+        let plan = SubtitleTranslationPlan(genre: genre, width: width, cues: cleanedCues)
         let sourceTexts = cleanedCues.map(\.text)
         let titleSpelling = translate && srcLang == "en" && aiTranslator == nil
             ? SubtitleTerminology.titleSpelling(title: videoStem, cues: sourceTexts) : nil
@@ -3584,7 +3618,7 @@ enum SubtitlePolisher {
             checkpointVersion = "subtitle-translation-v3"
         }
         let checkpointIdentity = [
-            checkpointVersion,
+            checkpointVersion, "timed-v12", genre.rawValue, String(config.detailed), String(plan.lineTarget),
             config.provider.rawValue, config.effectiveBaseURL, config.model,
             srcLang ?? "", String(effectiveBilingual), String(effectiveChineseEnglish),
             TranslationCheckpoint.hash(rawContent),
@@ -3610,14 +3644,19 @@ enum SubtitlePolisher {
             let coreTerms: [String]
             if isLocal {
                 coreTerms = candidates
-            } else if cleanedCues.count >= 45 {
+            } else if cleanedCues.count >= 45 && config.detailed {
                 coreTerms = await extractGlossary(title: videoStem, cues: cleanedCues, config: config)
             } else {
                 coreTerms = []
             }
             let references = await publicReferences
             guard !Task.isCancelled else { return nil }
-            glossary = (titleSpelling.map { [$0.glossaryLine] } ?? []) + references.map(\.glossaryLine) + coreTerms
+            let preferred = (titleSpelling.map { [$0.glossaryLine] } ?? []) + references.map(\.glossaryLine) + genre.terms(for: sourceTexts)
+            var seen = Set<String>()
+            glossary = (preferred + coreTerms).filter { line in
+                let key = line.prefix { $0 != "=" }.trimmingCharacters(in: .whitespaces).lowercased()
+                return !key.isEmpty && seen.insert(key).inserted
+            }
             if !glossary.isEmpty && (!isLocal || verifyPublicTerms || titleSpelling != nil) {
                 checkpoint.glossary = glossary
                 checkpoint.save(to: checkpointURL)
@@ -3639,7 +3678,7 @@ enum SubtitlePolisher {
                     let r = await translateBatch(texts: texts, prev: prev, next: nextCtx, config: config, translate: translate,
                                                  bilingual: effectiveBilingual, chineseEnglish: effectiveChineseEnglish,
                                                  srcIsEnglish: srcIsEnglish, isChineseSource: isChineseSource,
-                                                 glossary: glossary, title: videoStem, wholePhrase: rollingEnglish.didJoin, aiTranslator: aiTranslator)
+                                                 glossary: glossary, title: videoStem, wholePhrase: rollingEnglish.didJoin, plan: plan.selecting(range), aiTranslator: aiTranslator)
                     return (i, r.texts, r.accepted, r.error)
                 }
             }
@@ -3680,57 +3719,59 @@ enum SubtitlePolisher {
 
         let durationsMs = cleanedCues.map { $0.endMs - $0.startMs }
         if translate && aiTranslator == nil && serviceError == nil && aiCuesAccepted > 0 {
+            let detailed = config.detailed
+            let budget = isLocal ? min(8, max(3, cleanedCues.count / 75)) : min(90, max(3, cleanedCues.count / 10))
             let problematic = findProblematicTranslationIndices(
-                sources: sourceTexts,
-                translations: updated.map(\.text),
-                bilingual: effectiveBilingual,
-                limit: isLocal ? min(8, max(3, cleanedCues.count / 100)) : min(150, max(3, cleanedCues.count / 10)),
-                durationsMs: durationsMs, minimumSeverity: isLocal ? 4 : 1
+                sources: sourceTexts, translations: updated.map(\.text), bilingual: effectiveBilingual,
+                limit: detailed ? budget : max(1, budget / 2), durationsMs: durationsMs,
+                minimumSeverity: detailed ? (isLocal ? 4 : 1) : 6, lineTarget: plan.lineTarget
             )
-            for range in ranges {
-                guard !Task.isCancelled else { return nil }
-                let indices = problematic.filter { range.contains($0) }
-                guard !indices.isEmpty else { continue }
-                let prev = rollingEnglish.didJoin ? [] : Array(sourceTexts[max(0, range.lowerBound - 3)..<range.lowerBound])
-                let next = forwardContext(after: range)
-                var cloudRetry: (texts: [String], accepted: Int, error: String?)?
-                for index in indices {
-                    let retryRange = isLocal ? index..<(index + 1) : range
-                    let retry: (texts: [String], accepted: Int, error: String?)
-                    if let cloudRetry {
-                        retry = cloudRetry
-                    } else {
-                        let previousLine = !rollingEnglish.didJoin && index > 0 ? sourceTexts[index - 1] : nil
-                        let reviewGlossary = isLocal ? SubtitleReviewEvidence.glossary(source: sourceTexts[index], previous: previousLine) + glossary : glossary
-                        retry = await translateBatch(texts: Array(sourceTexts[retryRange]),
-                                                     prev: isLocal ? previousLine.map { [$0] } ?? [] : prev,
-                                                     next: isLocal ? forwardContext(after: retryRange) : next,
-                                                     config: config, translate: true, bilingual: effectiveBilingual,
-                                                     chineseEnglish: effectiveChineseEnglish, srcIsEnglish: srcIsEnglish,
-                                                     isChineseSource: isChineseSource, glossary: reviewGlossary, title: videoStem,
-                                                     revising: true, wholePhrase: rollingEnglish.didJoin, aiTranslator: nil)
-                        if !isLocal { cloudRetry = retry }
+            // Only request the affected cue, with read-only context. Apply in severity order,
+            // independent of response order. Do not send more requests than the original batch budget.
+            let requests = problematic.map { index in
+                let prev = rollingEnglish.didJoin ? [] : Array(sourceTexts[max(0, index - 2)..<index])
+                return (index, prev, forwardContext(after: index..<(index+1)))
+            }
+            let fixes = await withTaskGroup(of: (Int, String?).self, returning: [Int: String].self) { group in
+                func submit(_ position: Int) {
+                    let (index, prev, next) = requests[position]
+                    let source = sourceTexts[index]
+                    let hints = SubtitleReviewEvidence.glossary(source: source, previous: prev.last) + glossary
+                    group.addTask {
+                        guard !Task.isCancelled else { return (index, nil) }
+                        let retry = await translateBatch(texts: [source], prev: prev, next: next, config: config,
+                            translate: true, bilingual: effectiveBilingual, chineseEnglish: effectiveChineseEnglish,
+                            srcIsEnglish: srcIsEnglish, isChineseSource: isChineseSource, glossary: hints,
+                            title: videoStem, revising: true, wholePhrase: rollingEnglish.didJoin,
+                            plan: plan.selecting([index]), aiTranslator: nil)
+                        return (index, retry.error == nil && retry.accepted == 1 ? retry.texts.first : nil)
                     }
-                    guard retry.error == nil else { continue }
-                    let fixed = retry.texts[index - retryRange.lowerBound]
-                    guard fixed != sourceTexts[index] else { continue }
-                    let previous = updated[index].text
-                    if previous == sourceTexts[index] {
-                        aiCuesAccepted += 1
-                    } else {
-                        let first = max(0, index - 1)
-                        let last = min(index + 2, sourceTexts.count)
-                        var candidates = updated[first..<last].map(\.text)
-                        candidates[index - first] = fixed
-                        let remaining = findProblematicTranslationIndices(
-                            sources: Array(sourceTexts[first..<last]), translations: candidates,
-                            bilingual: effectiveBilingual, limit: candidates.count, durationsMs: Array(durationsMs[first..<last]),
-                            minimumSeverity: isLocal ? 4 : 1
-                        )
-                        if remaining.contains(index - first) { continue }
-                    }
-                    updated[index].text = fixed
                 }
+                var cursor = 0
+                while cursor < min(concurrency, requests.count) { submit(cursor); cursor += 1 }
+                var results: [Int: String] = [:]
+                while let (index, text) = await group.next() {
+                    if Task.isCancelled { group.cancelAll(); break }
+                    results[index] = text
+                    if cursor < requests.count { submit(cursor); cursor += 1 }
+                }
+                return results
+            }
+            for index in problematic {
+                guard let fixed = fixes[index], fixed != sourceTexts[index], fixed != updated[index].text else { continue }
+                let window = max(0, index - 1)..<min(index + 2, sourceTexts.count)
+                var candidates = updated[window].map(\.text)
+                let offset = index - window.lowerBound
+                let missing = candidates[offset] == sourceTexts[index]
+                candidates[offset] = fixed
+                let remaining = findProblematicTranslationIndices(
+                    sources: Array(sourceTexts[window]), translations: candidates,
+                    bilingual: effectiveBilingual, limit: candidates.count, durationsMs: Array(durationsMs[window]),
+                    minimumSeverity: missing || isLocal ? 4 : 1, lineTarget: plan.lineTarget
+                )
+                guard !remaining.contains(offset) else { continue }
+                if missing { aiCuesAccepted += 1 }
+                updated[index].text = fixed
             }
         }
 
@@ -3788,7 +3829,11 @@ enum SubtitlePolisher {
                 updated[index].text = parts.prefix(topCount).joined(separator: "\n")
                 updated[index].secondaryText = parts.dropFirst(topCount).joined(separator: "\n")
             }
-        } else if translate {
+        }
+        if translate && srcLang == "en" {
+            SubtitleCueAlignment.repair(&updated, sources: sourceTexts, genre: genre)
+        }
+        if translate && !effectiveBilingual {
             updated = updated.map { cue in
                 var laidOut = cue
                 laidOut.text = dialogueLines(cue.text) == nil ? SubtitleStyleStandard.wrapChineseOnly(cue.text) : cue.text
@@ -3842,7 +3887,7 @@ enum SubtitlePolisher {
         var renderReviewTimes: [Int] = []
         func exportNotice(_ message: String) -> String {
             guard translate, !effectiveChineseEnglish, aiCuesAccepted > 0 else { return message }
-            return SubtitleExportCaution.appending(to: message, sources: sourceTexts, cues: updated, renderTimes: renderReviewTimes)
+            return SubtitleExportCaution.appending(to: message, sources: sourceTexts, cues: updated, renderTimes: renderReviewTimes, details: true)
         }
 
         let outputTargetURL: URL
@@ -3871,7 +3916,6 @@ enum SubtitlePolisher {
             } else if aiCuesAccepted > 0 {
                 let content: String
                 if effectiveBilingual {
-                    let width = await subtitlePresentationWidth(for: videoURL)
                     content = renderASS(updated, bilingual: true, allowCombinedText: false, presentationWidth: width)
                     renderReviewTimes = SubtitleASSAudit.reviewTimes(in: content, expected: updated)
                 } else {
