@@ -321,6 +321,45 @@ struct SubtitleOrganizationTests {
         #expect(!fm.fileExists(atPath: output.path))
     }
 
+    @Test func restoreThenRetranslateArchivesUneditedOriginalAgainButKeepsEditedOriginal() async throws {
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: dir) }
+        let video = dir.appendingPathComponent("Auguri - Giorgia Meloni.mp4")
+        let source = dir.appendingPathComponent("Auguri - Giorgia Meloni.it.srt")
+        let italian = Data("1\n00:00:00,280 --> 00:00:01,620\nOggi è la vigilia di Natale,\n".utf8)
+        try Data("video".utf8).write(to: video)
+        try italian.write(to: source)
+
+        var config = SubtitlePolishConfig()
+        config.bilingual = true
+        let initialReceipt = try #require(Engine.GeneratedEnglish(video: video, created: source))
+        _ = await Engine.process(videoURL: video, config: config, mode: .translate, generatedEnglish: initialReceipt,
+            aiTranslator: { batch, _, _ in (batch.map { "今天是圣诞节前夜\n" + $0 }, true) })
+        #expect(!fm.fileExists(atPath: source.path))
+
+        // 1. 恢复原字幕后再翻译且未修改原轨：重新自动收起 `.it.srt`
+        let restored = Engine.restoreOriginalWithReceipt(for: video)
+        #expect(restored.restored)
+        let restoredReceipt = try #require(restored.receipt)
+        #expect(try Data(contentsOf: source) == italian)
+        let second = await Engine.process(videoURL: video, config: config, mode: .translate, generatedEnglish: restoredReceipt,
+            aiTranslator: { batch, _, _ in (batch.map { "今天是圣诞节前夕\n" + $0 }, true) })
+        #expect(second?.outputURL?.lastPathComponent == "Auguri - Giorgia Meloni.zh-it.ass")
+        #expect(try Set(fm.contentsOfDirectory(atPath: dir.path).filter { !$0.hasPrefix(".") }) ==
+                [video.lastPathComponent, "Auguri - Giorgia Meloni.zh-it.ass"])
+
+        // 2. 恢复原字幕后如果用户手工修改了 `.it.srt`，再次翻译绝不误删用户修改
+        let restored2 = Engine.restoreOriginalWithReceipt(for: video)
+        #expect(restored2.restored)
+        let editedReceipt = try #require(restored2.receipt)
+        let edited = Data("1\n00:00:00,280 --> 00:00:01,620\nOggi è davvero la vigilia di Natale,\n".utf8)
+        try edited.write(to: source)
+        _ = await Engine.process(videoURL: video, config: config, mode: .translate, generatedEnglish: editedReceipt,
+            aiTranslator: { batch, _, _ in (batch.map { "今天真的是圣诞节前夕\n" + $0 }, true) })
+        #expect(try Data(contentsOf: source) == edited)
+    }
+
     @Test func competingSidecarTriggersPreferredIINALaunchForBilingualTrack() throws {
         let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: false)
