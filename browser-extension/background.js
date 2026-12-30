@@ -1004,6 +1004,12 @@ async function watchHandOverInner(url, downloadId, browserCancelled = false, bro
   }
 }
 
+function browserHandoffFilename(filename) {
+  const leaf = typeof filename === "string" ? filename.split(/[\\/]/).pop()?.trim() : "";
+  if (!leaf || /\.(?:crdownload|part|tmp)$/i.test(leaf)) return undefined;
+  return /[^.]\.[a-z0-9]{1,8}$/i.test(leaf) ? leaf : undefined;
+}
+
 chrome.downloads.onCreated.addListener(async (item) => {
   const url = item.finalUrl || item.url;
   if (handedBack.delete(url) || handedBack.delete(item.url)) return;
@@ -1016,7 +1022,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
   if (!browserHandoffEpoch) return;
   const browserHandoffId = crypto.randomUUID();
   const knownSize = item.totalBytes > 0 ? item.totalBytes : (item.fileSize > 0 ? item.fileSize : undefined);
-  const name = item.filename ? item.filename.split(/[\\/]/).pop() : undefined;
+  const name = browserHandoffFilename(item.filename);
   let paused = false;
   let dispatched = false;
   let preserveReview = false;

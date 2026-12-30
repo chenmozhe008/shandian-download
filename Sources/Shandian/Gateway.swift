@@ -417,10 +417,20 @@ final class Gateway: @unchecked Sendable {
                 }) else { return 409 }
                 browserHandoffReceipts[handoffID] = BrowserHandoffReceipt(url: url, time: Date())
             }
-            handoffDispatch(url, headers, obj["name"] as? String, forceVideo, knownSize)
+            handoffDispatch(url, headers, Self.sanitizedExtensionFilename(obj["name"] as? String), forceVideo, knownSize)
             return 200
         }
         return (code, json(["ok": code == 200]))
+    }
+
+    /// 浏览器扩展在 downloads.onCreated 时可能还未解析到 Content-Disposition，
+    /// 会把重定向前的路径末段（如 darwin-arm64）当成文件名传过来；无扩展名或临时后缀时交由内核按响应头命名。
+    static func sanitizedExtensionFilename(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        let leaf = (trimmed as NSString).lastPathComponent
+        let ext = (leaf as NSString).pathExtension.lowercased()
+        guard !ext.isEmpty, !["crdownload", "part", "tmp"].contains(ext) else { return nil }
+        return leaf
     }
 
     // MARK: Gopeed 扩展

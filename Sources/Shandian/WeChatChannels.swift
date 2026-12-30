@@ -114,6 +114,7 @@ enum WeChatChannels {
               let token = components.queryItems?.first(where: { $0.name == "token" })?.value, !token.isEmpty,
               let eid = components.queryItems?.first(where: { $0.name == "eid" })?.value, !eid.isEmpty else { throw Failure.invalid }
         let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
         config.timeoutIntervalForRequest = 60
         let feedSession = URLSession(configuration: config, delegate: RedirectGuard(), delegateQueue: nil)
         defer { feedSession.invalidateAndCancel() }
@@ -164,6 +165,7 @@ enum WeChatChannels {
                                              onProgress: (@Sendable (DownloadProgress) -> Void)?) async throws -> (URL, URLResponse) {
         let delegate = ProgressDownloadDelegate(title: title, thumbnailURL: thumbnailURL, onProgress: onProgress)
         let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
         config.timeoutIntervalForRequest = 60
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         return try await withTaskCancellationHandler {

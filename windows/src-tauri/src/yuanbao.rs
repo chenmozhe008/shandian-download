@@ -35,6 +35,7 @@ fn reply(status: u16, body: Value) -> Resolve {
 
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .no_proxy()
         .connect_timeout(Duration::from_secs(4)).timeout(Duration::from_secs(9))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")

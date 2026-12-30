@@ -88,11 +88,12 @@ actor PikPak {
     nonisolated static var recentlyUnreachable: Bool { unreachableAt.map { Date().timeIntervalSince($0) < 600 } ?? false }
 
     enum PikPakError: LocalizedError {
-        case server(String), notLoggedIn, unreachable
+        case server(String), notLoggedIn, sessionExpired, unreachable
         var errorDescription: String? {
             switch self {
             case .server(let m): m
             case .notLoggedIn: L("还没有登录 PikPak")
+            case .sessionExpired: L("PikPak 登录已失效，请重新关联")
             case .unreachable: L("连不上 PikPak：需要科学上网，请检查网络设置")
             }
         }
@@ -160,7 +161,7 @@ actor PikPak {
                 DispatchQueue.main.async { NotificationCenter.default.post(name: Self.loginChanged, object: nil) }
             }
             // 令牌只能用一次：从浏览器关联时浏览器也拿着同一个，页面开着就可能先刷新掉（11-04 实测 invalid_grant）
-            throw PikPakError.server(L("PikPak 登录已失效，请重新关联"))
+            throw PikPakError.sessionExpired
         }
         guard session?.refreshToken == s.refreshToken else { return }
         UserDefaults.standard.removeObject(forKey: "pikpakSessionProblem")
@@ -332,11 +333,19 @@ actor PikPak {
         return deleted
     }
 
-    /// 提交离线前先腾地方。容量读不到时照常提交，由任务报错后的重试兜底
-    func makeRoom(need: Int64) async {
-        guard let quota = try? await quota(), Self.shouldEmptyTrash(quota, need: need) else { return }
+    /// 提交离线前先腾地方。登录失效或未登录直接抛出，其它容量读取失败仍照常提交，由任务报错后的重试兜底
+    func makeRoom(need: Int64) async throws {
+        let q: Quota
+        do {
+            q = try await quota()
+        } catch PikPakError.sessionExpired, PikPakError.notLoggedIn {
+            throw PikPakError.sessionExpired
+        } catch {
+            return
+        }
+        guard Self.shouldEmptyTrash(q, need: need) else { return }
         let removed = (try? await emptyOfflineTrash()) ?? 0
-        if removed == 0, quota.inTrash > 0 {
+        if removed == 0, q.inTrash > 0 {
             _ = try? await emptyAllTrash()
         }
     }

@@ -30,6 +30,8 @@ struct Item: Identifiable, Equatable {
     var linkKey: String         // 去重用：磁力 hash 或原始链接
     var location: URL? = nil    // 移到废纸篓时扔这个：多文件种子是整个文件夹，其余同 file
     var cloudProgress: Int?     // 云盘离线中：云端进度（0–100）
+    var cloudStalled = false    // 云盘离线长时间 0% 无进度
+    var cloudSuspiciousFake = false // 疑似伪装成影视文件的 .exe 假种
     var slow = false            // BT 连续 3 分钟几乎没速度（或解析超过 3 分钟）：界面上建议交给迅雷
     var link = ""               // 原始链接（交给迅雷用）
     var checking = false        // 正在检查本地已下载的数据
@@ -816,6 +818,7 @@ final class DownloadStore: ObservableObject {
         var id: String; var title: String; var link: String; var dir: String
         var engineID: String?; var partial: String?; var total: Int64
         var taskID = ""; var fileID = ""; var progress = 0; var createdAt = Date()
+        var lastProgressAt: Date?
         var pendingRecord: PendingRecord?
         var thunderJob: ThunderJob?
         var pulling: [String]?      // 已在从云盘拉回的内核任务
@@ -1122,7 +1125,16 @@ final class DownloadStore: ObservableObject {
             while !cloudConsentQueue.isEmpty {
                 let batch = cloudConsentQueue
                 cloudConsentQueue.removeAll()
-                let used = try? await PikPak.shared.offlinesUsedToday()
+                let used: Int?
+                do {
+                    used = try await PikPak.shared.offlinesUsedToday()
+                } catch PikPak.PikPakError.sessionExpired, PikPak.PikPakError.notLoggedIn {
+                    promptPikPakRelink(for: batch.first)
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    continue
+                } catch {
+                    used = nil
+                }
                 switch askCloudConsent(batch, used: used) {
                 case .cloud:
                     for one in batch { sendToCloud(one, consented: true) }
@@ -1225,7 +1237,41 @@ final class DownloadStore: ObservableObject {
     /// 自动转交试过的任务（按链接记）：云盘失败后任务恢复，再下不动就轮到迅雷，不会反复消耗云盘次数
     private var cloudTried = Set<String>()
     private var cloudUnreachableNoticed = false
+    private var cloudStallNoticed = Set<String>()
     private var thunderTried = Set<String>()
+
+    /// 云端离线超过 2 分钟仍停在 0%，视为无进度停滞（常见于冷门死种或假种）
+    static func isCloudStalled(progress: Int, lastProgressAt: Date, now: Date = Date()) -> Bool {
+        progress == 0 && now.timeIntervalSince(lastProgressAt) >= 120
+    }
+
+    /// 检测伪装成高清影视资源的 .exe 可疑假种（如 `Movie (2026) 1080p WEB-DL H 264.exe`）
+    static func isSuspiciousFakeMovieExe(_ title: String) -> Bool {
+        let lower = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard lower.hasSuffix(".exe") else { return false }
+        let tags = ["1080p", "2160p", "720p", "4k", "web-dl", "webrip", "bluray", "bdrip", "remux", "h264", "h 264", "x264", "x265", "hevc", "ddp5"]
+        return tags.contains { lower.contains($0) }
+    }
+
+    /// PikPak 未登录或登录已过期时，直接强提示引导重新关联（或改用迅雷），避免拖到失败后仅闪过轻提示
+    private func promptPikPakRelink(for item: Item?) {
+        let alert = NSAlert()
+        alert.messageText = PikPak.loggedInUser == nil ? L("还没有关联 PikPak") : L("PikPak 登录已失效，请重新关联")
+        alert.informativeText = L("重新关联 PikPak 后即可继续使用云盘中转；如果本机装了迅雷，也可以直接改用迅雷下载。")
+        alert.addButton(withTitle: L("重新关联 PikPak"))
+        let canThunder = item != nil && ThunderBridge.installed
+        if canThunder { alert.addButton(withTitle: L("改用迅雷")) }
+        alert.addButton(withTitle: L("取消"))
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            if let item { rescueWaitingKey = item.linkKey }
+            NotificationCenter.default.post(name: PikPak.relinkRequested, object: nil)
+        case .alertSecondButtonReturn where canThunder:
+            if let item { handToThunder(item) }
+        default: break
+        }
+    }
     /// 问过「要不要用云盘」的任务：用户选了「继续等」就不再打扰，直到重启
     private var cloudAsked = Set<String>()
     /// 等确认的任务与「正在弹」标记：同一时刻只弹一个框，多条一起问
@@ -2846,7 +2892,10 @@ final class DownloadStore: ObservableObject {
     /// 云盘离线：BT 任务先暂停（云盘失败了还能接着 BT），交给 PikPak；云端下好后按直链拉回同一个位置
     func sendToCloud(_ snapshot: Item, automatic: Bool = false, consented: Bool = false) {
         guard let candidate = Self.currentUnfinishedRouteItem(snapshot, in: items) else { return }
-        guard PikPak.loggedInUser != nil else { notice = L("先在设置里登录 PikPak，才能用云盘离线"); return }
+        guard PikPak.loggedInUser != nil, !PikPak.sessionInvalid else {
+            promptPikPakRelink(for: candidate)
+            return
+        }
         guard !candidate.link.isEmpty, !cloudJobs.contains(where: { $0.link == candidate.link && $0.cleanupReady != true }) else { return }
         // 取回这段走代理、吃的是用户的流量：自动转已由 queueCloudConsent 问过，手动点也先说明一次
         guard consented || confirmCloudTraffic(candidate) else { return }
@@ -2888,7 +2937,7 @@ final class DownloadStore: ObservableObject {
         Task {
             do {
                 if let engineID { try await host.client.pause(engineID) }
-                await PikPak.shared.makeRoom(need: item.total)
+                try await PikPak.shared.makeRoom(need: item.total)
                 let t: PikPak.Task
                 do {
                     t = try await PikPak.shared.offline(item.link)
@@ -2944,10 +2993,10 @@ final class DownloadStore: ObservableObject {
 
     private func cloudFailureNotice(_ text: String) {
         if text.contains("重新关联") || text.lowercased().contains("relink") {
-            noticeAction = NoticeAction(title: "重新关联", forText: text, run: { NotificationCenter.default.post(name: PikPak.relinkRequested, object: nil) })
+            noticeAction = NoticeAction(title: "重新关联", forText: text, run: { NotificationCenter.default.post(name: PikPak.relinkRequested, object: nil) }, keepVisible: true)
         }
         if ["空间", "容量", "space", "storage"].contains(where: { text.lowercased().contains($0) }) {
-            noticeAction = NoticeAction(title: "管理云盘空间", forText: text, run: { [weak self] in self?.manageCloudCopies() })
+            noticeAction = NoticeAction(title: "管理云盘空间", forText: text, run: { [weak self] in self?.manageCloudCopies() }, keepVisible: true)
         }
         notice = text
     }
@@ -3339,6 +3388,15 @@ final class DownloadStore: ObservableObject {
                         t = try await PikPak.shared.status(job.taskID, fileID: job.fileID)
                         cloudUnreachableNoticed = false
                     } catch {
+                        // 登录失效立即中止并恢复原任务，不再无声轮询
+                        if case PikPak.PikPakError.sessionExpired = error {
+                            cloudFailed(job.id, error.localizedDescription)
+                            continue
+                        }
+                        if case PikPak.PikPakError.notLoggedIn = error {
+                            cloudFailed(job.id, error.localizedDescription)
+                            continue
+                        }
                         // 云盘任务查不到进度时列表一动不动，要说清原因；断网期间只说一次，别每轮都弹
                         if case PikPak.PikPakError.unreachable = error, !cloudUnreachableNoticed {
                             cloudUnreachableNoticed = true
@@ -3351,7 +3409,25 @@ final class DownloadStore: ObservableObject {
                         cloudFailed(job.id, t.message ?? L("云端下载出错"))
                         continue
                     }
-                    if let k = cloudJobs.firstIndex(where: { $0.id == job.id }) { cloudJobs[k].progress = t.progress }
+                    if let k = cloudJobs.firstIndex(where: { $0.id == job.id }) {
+                        if t.progress > cloudJobs[k].progress {
+                            cloudJobs[k].lastProgressAt = Date()
+                            cloudStallNoticed.remove(job.id)
+                        }
+                        cloudJobs[k].progress = t.progress
+                        let stalled = Self.isCloudStalled(progress: t.progress, lastProgressAt: cloudJobs[k].lastProgressAt ?? cloudJobs[k].createdAt)
+                        if stalled, cloudStallNoticed.insert(job.id).inserted {
+                            let isFake = Self.isSuspiciousFakeMovieExe(job.title)
+                            let text = isFake
+                                ? String(localized: "「\(job.title)」疑似伪装成电影的 .exe 假种且云端无进度，建议取消")
+                                : String(localized: "「\(job.title)」云端已长时间 0% 无进度，可能无源或冷门，可取消或改用迅雷")
+                            noticeAction = NoticeAction(title: L("取消云端任务"), forText: text, run: { [weak self] in
+                                guard let self, let current = self.items.first(where: { $0.id == job.id }) else { return }
+                                self.remove(current, moveFiles: false)
+                            }, keepVisible: true)
+                            notice = text
+                        }
+                    }
                     guard t.phase == "PHASE_TYPE_COMPLETE" else { continue }
                     do {
                         let selection = try await PikPak.shared.files(of: t.fileID.isEmpty ? job.fileID : t.fileID)
@@ -4046,6 +4122,7 @@ final class DownloadStore: ObservableObject {
 
         notice = L("正在解析视频号…")
         Task { [weak self] in
+            let hadAuth = YuanbaoSession.shared.hasAuthenticatedSession
             if !YuanbaoSession.shared.hasSession {
                 _ = await YuanbaoSession.shared.bootstrapGuestSession()
             }
@@ -4065,8 +4142,13 @@ final class DownloadStore: ObservableObject {
                 YuanbaoSession.shared.clear()
                 openLogin()
             case .failed:
-                self.weChatParsingShares.remove(share)
-                self.showWeChatRetry(share, message: L("腾讯元宝暂时未能解析此视频，可继续下载重试。"), showWindow: true)
+                if !hadAuth {
+                    YuanbaoSession.shared.clear()
+                    openLogin()
+                } else {
+                    self.weChatParsingShares.remove(share)
+                    self.showWeChatRetry(share, message: L("腾讯元宝暂时未能解析此视频，可继续下载重试。"), showWindow: true)
+                }
             }
         }
     }
@@ -4405,6 +4487,8 @@ final class DownloadStore: ObservableObject {
                       file: nil, createdAt: j.createdAt, thumbRemote: nil, linkKey: linkKey(j.link), location: nil)
         it.link = j.link
         it.cloudProgress = j.progress
+        it.cloudStalled = Self.isCloudStalled(progress: j.progress, lastProgressAt: j.lastProgressAt ?? j.createdAt)
+        it.cloudSuspiciousFake = Self.isSuspiciousFakeMovieExe(j.title)
         return it
     }
 

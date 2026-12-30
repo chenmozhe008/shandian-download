@@ -39,6 +39,12 @@ final class YuanbaoSession: @unchecked Sendable {
         cookieHeader() != nil
     }
 
+    /// 是否持有已登录账号的会话 Cookie（区分仅访问首页获得的访客 Cookie）
+    var hasAuthenticatedSession: Bool {
+        let names = Set(loadCookies().map(\.name))
+        return names.contains("hy_token") || names.contains("hy_user")
+    }
+
     func loadCookies(now: Date = Date()) -> [StoredCookie] {
         lock.withLock {
             guard let data = try? Data(contentsOf: fileURL),
@@ -104,14 +110,24 @@ final class YuanbaoSession: @unchecked Sendable {
     }
 
     static func parseResponse(statusCode: Int, data: Data, redirected: Bool) -> ParseResult {
-        if statusCode == 401 || redirected { return .needsLogin }
-        guard (200..<300).contains(statusCode) else { return .failed }
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .failed }
+        if statusCode == 401 || statusCode == 403 || redirected { return .needsLogin }
+        guard (200..<300).contains(statusCode) else {
+            NSLog("[Yuanbao] parse HTTP %d", statusCode)
+            return .failed
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            NSLog("[Yuanbao] parse non-JSON response (%d bytes)", data.count)
+            return .failed
+        }
         let codeStr = (obj["code"].map { "\($0)" } ?? obj["ret"].map { "\($0)" } ?? "")
-        if codeStr == "401" { return .needsLogin }
+        let msg = ((obj["msg"] as? String) ?? (obj["message"] as? String) ?? "").lowercased()
+        if codeStr == "401" || codeStr == "403" || msg.contains("登录") || msg.contains("login") || msg.contains("unauth") {
+            return .needsLogin
+        }
         guard let payload = obj["data"] as? [String: Any],
               let playable = (payload["playable_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !playable.isEmpty else {
+            NSLog("[Yuanbao] parse missing playable_url (code=%@, msg=%@)", codeStr, String(msg.prefix(80)))
             return .failed
         }
         let titleKeys = ["title", "desc", "description", "feed_desc", "nickname"]
@@ -125,6 +141,7 @@ final class YuanbaoSession: @unchecked Sendable {
     func bootstrapGuestSession() async -> Bool {
         guard let url = URL(string: "https://yuanbao.tencent.com/") else { return false }
         let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [:]
         cfg.timeoutIntervalForRequest = 5
         cfg.timeoutIntervalForResource = 6
         let session = URLSession(configuration: cfg)
@@ -163,6 +180,7 @@ final class YuanbaoSession: @unchecked Sendable {
               ]) else { return .failed }
 
         let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [:]
         cfg.timeoutIntervalForRequest = 10
         cfg.timeoutIntervalForResource = 12
         cfg.httpShouldSetCookies = false

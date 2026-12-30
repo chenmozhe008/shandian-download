@@ -38,4 +38,12 @@ final class WeChatChannelsTests: XCTestCase {
         )
         XCTAssertTrue(fallback.hasPrefix("\(L("微信视频号"))_20"))
     }
+
+    func testYuanbaoParseResponseTreats403AndLoginMessagesAsNeedsLogin() {
+        XCTAssertEqual(YuanbaoSession.parseResponse(statusCode: 403, data: Data(), redirected: false), .needsLogin)
+        let code403 = Data(#"{"code":403,"msg":"forbidden"}"#.utf8)
+        XCTAssertEqual(YuanbaoSession.parseResponse(statusCode: 200, data: code403, redirected: false), .needsLogin)
+        let loginMsg = Data(#"{"code":10001,"msg":"请先登录后重试"}"#.utf8)
+        XCTAssertEqual(YuanbaoSession.parseResponse(statusCode: 200, data: loginMsg, redirected: false), .needsLogin)
+    }
 }

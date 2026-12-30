@@ -102,6 +102,29 @@ final class CloudRecoveryTests: XCTestCase {
         XCTAssertTrue(PikPak.isRetryableConnectionError(URLError(.cannotConnectToHost)))
         XCTAssertFalse(PikPak.isRetryableConnectionError(URLError(.timedOut)))
         XCTAssertFalse(PikPak.isRetryableConnectionError(PikPak.PikPakError.notLoggedIn))
+        XCTAssertFalse(PikPak.isRetryableConnectionError(PikPak.PikPakError.sessionExpired))
+    }
+
+    @MainActor func testCloudStallAndSuspiciousFakeMovieExeDetection() {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        XCTAssertFalse(DownloadStore.isCloudStalled(progress: 0, lastProgressAt: base, now: base.addingTimeInterval(60)))
+        XCTAssertTrue(DownloadStore.isCloudStalled(progress: 0, lastProgressAt: base, now: base.addingTimeInterval(120)))
+        XCTAssertFalse(DownloadStore.isCloudStalled(progress: 5, lastProgressAt: base, now: base.addingTimeInterval(600)))
+
+        XCTAssertTrue(DownloadStore.isSuspiciousFakeMovieExe("Artificial (2026) 1080p AMZN WEB-DL DDP5 1 H 264-FLUX.exe"))
+        XCTAssertFalse(DownloadStore.isSuspiciousFakeMovieExe("Artificial (2026) 1080p AMZN WEB-DL DDP5 1 H 264-FLUX.mkv"))
+        XCTAssertFalse(DownloadStore.isSuspiciousFakeMovieExe("FlovaSetup.exe"))
+    }
+
+    func testSanitizedExtensionFilenameDropsExtensionlessAndTempNames() {
+        XCTAssertNil(Gateway.sanitizedExtensionFilename("darwin-arm64"))
+        XCTAssertNil(Gateway.sanitizedExtensionFilename("download.crdownload"))
+        XCTAssertNil(Gateway.sanitizedExtensionFilename("installer.part"))
+        XCTAssertNil(Gateway.sanitizedExtensionFilename("   "))
+        XCTAssertEqual(
+            Gateway.sanitizedExtensionFilename("FlovaSetup--dl-77f1ff96--cid-abc.dmg"),
+            "FlovaSetup--dl-77f1ff96--cid-abc.dmg"
+        )
     }
 
     @MainActor func testAutoHandSkipsHalfDoneAndJustLaunched() {

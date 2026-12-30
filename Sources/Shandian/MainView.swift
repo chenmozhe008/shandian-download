@@ -2064,6 +2064,7 @@ struct TaskRow: View {
         case .running where item.thunderClosed: L("迅雷没打开")
         case .running where item.isThunder: item.avgSpeed > 0 ? L("迅雷下载中") : L("请查看迅雷")
         case .running where item.cloudProgress == 100: L("云端已下好")
+        case .running where item.cloudStalled: item.cloudSuspiciousFake ? L("疑似假种") : L("云端无进度")
         case .running where item.cloudProgress != nil: L("云端下载中")
         case .running where item.fromThunder && item.checking: L("正在取回迅雷素材")
         case .running: item.verificationFailed ? L("检查失败") : item.checking ? L("正在检查") : item.avgSpeed.speedText
@@ -2077,6 +2078,7 @@ struct TaskRow: View {
     private var secondary: String {
         switch item.status {
         case .running where item.cloudProgress == 100: L("正在准备取回本机")
+        case .running where item.cloudStalled: item.cloudSuspiciousFake ? L("伪装影视的 .exe 文件，建议取消") : L("0% 等待较久，可能无源，可取消或换迅雷")
         case .running where item.cloudProgress != nil: String(localized: "\(item.cloudProgress ?? 0)%，完成后取回本机")
         case .running where item.isThunder: item.avgSpeed > 0 ? String(localized: "写入约 \(item.avgSpeed.speedText)") : L("状态以迅雷为准")
         case .running where store.buffering.contains(item.id): L("正在打开播放器")

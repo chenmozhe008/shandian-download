@@ -2,7 +2,7 @@
 # build_app.sh [run|package] —— 编译、打包成 dist/闪电全能下载.app（run 时顺便打开）
 # ARCH=arm64|x86_64 指定芯片（默认本机）；本机以外的芯片只打包到 dist/<芯片>/，不会打开
 set -euo pipefail
-APP_NAME="闪电全能下载"; EXECUTABLE_NAME="Shandian"; BUNDLE_ID="io.github.chenmozhe008.shandian"; APP_VERSION="1.3.0"
+APP_NAME="闪电全能下载"; EXECUTABLE_NAME="Shandian"; BUNDLE_ID="io.github.chenmozhe008.shandian"; APP_VERSION="1.3.1-dev.1"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 ARCH="${ARCH:-$(uname -m)}"
 case "$ARCH" in arm64) GOARCH=arm64 ;; x86_64) GOARCH=amd64 ;; *) echo "ARCH 只能是 arm64 或 x86_64"; exit 1 ;; esac
@@ -45,9 +45,21 @@ if [[ "${SHANDIAN_RELEASE_BUILD:-0}" == "1" ]]; then
   check_changelog CHANGELOG.en.md ""
   DEV_BUILD=0
 elif [[ "${1:-}" == "--install-dev" ]]; then
+  if [[ ! "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+$ ]]; then
+    echo "开发版 APP_VERSION 必须符合 X.Y.Z-dev.N 规范（当前：${APP_VERSION}）。" >&2
+    exit 1
+  fi
   if git rev-parse -q --verify "refs/tags/v${APP_VERSION}^{commit}" >/dev/null; then
     echo "v${APP_VERSION} 已有正式版标签，请递增开发版版本号。" >&2
     exit 1
+  fi
+  if [[ -n "$(git status --porcelain -- browser-extension/ ':!browser-extension/manifest.json' 2>/dev/null)" ]]; then
+    head_ext_ver=$(git show HEAD:browser-extension/manifest.json 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+    cur_ext_ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' browser-extension/manifest.json | head -1)
+    if [[ -n "$head_ext_ver" && "$head_ext_ver" == "$cur_ext_ver" ]]; then
+      echo "检测到 browser-extension/ 有改动，请先递增 browser-extension/manifest.json 版本号（当前仍为 ${cur_ext_ver}）。" >&2
+      exit 1
+    fi
   fi
   check_changelog CHANGELOG.md "（开发版）"
 fi
@@ -123,7 +135,7 @@ ASSETS_PLIST="$(mktemp -t shandian-assets).plist"
 xcrun actool "$ROOT/Resources/Assets.xcassets" --compile "$APP/Contents/Resources" --platform macosx \
   --minimum-deployment-target 14.0 --accent-color AccentColor --output-partial-info-plist "$ASSETS_PLIST" >/dev/null
 rm -f "$ASSETS_PLIST" "${ASSETS_PLIST%.plist}"
-BUILD_NUMBER="313"
+BUILD_NUMBER="314"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
