@@ -1,5 +1,11 @@
 # What's New
 
+## 1.3.1 · 2027-01-02
+
+- Fixed an issue where some installers lost their file extensions during browser handoff and could not be opened after downloading.
+- Improved consecutive WeChat Channels downloads and clarified when access is restricted or sign-in is required. WeChat Channels and Tencent Yuanbao requests now connect directly, bypassing the system proxy.
+- PikPak now checks sign-in before transfers. If the session expires, Shandian restores the original task and prompts you to reconnect. It also warns when progress stalls at 0% or a file looks like a disguised executable.
+
 ## 1.3.0 · 2026-12-25
 
 - Upgraded subtitle translation quality and layout: automatically detects drama, technical demo, and interview genres, or lets you pick a genre and switch between Fast and Detailed modes in subtitle settings; Detailed mode samples shot changes to keep figures and follow-up clauses from appearing early.
