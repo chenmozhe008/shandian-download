@@ -84,11 +84,9 @@ FFmpeg 帮闪电把分开下载的画面和声音合成一个视频文件；Deno
 </details>
 
 <details>
-<summary>其他 Mac 安装方式（Homebrew 和终端脚本）</summary>
+<summary>通过终端脚本安装 Mac 版</summary>
 
-已安装 Homebrew 时，可运行 `brew install --cask chenmozhe008/shandian/shandian`。
-
-也可以使用项目的 [Mac 安装脚本](script/install.sh)。脚本会按芯片选择正式版安装包，并校验文件后安装。
+使用项目的 [Mac 安装脚本](script/install.sh)。脚本会按芯片选择正式版安装包，并校验文件后安装。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/master/script/install.sh | bash

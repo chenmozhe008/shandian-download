@@ -82,11 +82,9 @@ Installing FFmpeg is therefore worthwhile, especially if you download high-quali
 </details>
 
 <details>
-<summary>Other Mac installation methods (Homebrew and terminal script)</summary>
+<summary>Install on Mac using a terminal script</summary>
 
-If you already have Homebrew, run `brew install --cask chenmozhe008/shandian/shandian`.
-
-You can also use the project's [Mac installation script](script/install.sh). It selects the stable package for your chip and verifies the file before installing it.
+Use the project's [Mac installation script](script/install.sh). It selects the stable package for your chip and verifies the file before installing it.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/chenmozhe008/shandian-download/master/script/install.sh | bash
