@@ -496,17 +496,14 @@ enum MenuBarSpeed {
 
     /// 分档固定文字宽度：紧贴实际内容不留大空白，同时避免数字/单位微变时推着整排菜单栏图标抖动。
     static func quantizedTextWidth(for speedText: String, attributes: [NSAttributedString.Key: Any]) -> CGFloat {
-        let actual = ceil((speedText as NSString).size(withAttributes: attributes).width) + 1
-        let sample: String
-        if speedText.hasSuffix("%") {
-            sample = "\(speedText.hasPrefix(L("转写")) ? L("转写") : L("翻译")) 99%"
-        } else if speedText.hasSuffix("/s") {
-            sample = "999 KB/s"
-        } else {
-            sample = L("解析中")
+        func width(_ text: String) -> CGFloat {
+            ceil((text as NSString).size(withAttributes: attributes).width) + 1
         }
-        let bucket = ceil((sample as NSString).size(withAttributes: attributes).width) + 1
-        return max(actual, bucket)
+        let actual = width(speedText)
+        if speedText.hasSuffix("%") {
+            return max(actual, width(L("转写") + " 99%"), width(L("翻译") + " 99%"))
+        }
+        return max(actual, width(speedText.hasSuffix("/s") ? "999 KB/s" : L("解析中")))
     }
 
     static func statusImage(speedText: String?) -> NSImage {

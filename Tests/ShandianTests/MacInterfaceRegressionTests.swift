@@ -263,7 +263,7 @@ struct MacInterfaceRegressionTests {
         let sameRangeSpeed = ["11.1 MB/s", "12.4 MB/s", "88.9 MB/s"]
         let speedWidths = Set(sameRangeSpeed.map { MenuBarSpeed.statusImage(speedText: $0).size.width })
         #expect(speedWidths.count == 1)
-        let sameRangeProgress = ["转写 12%", "转写 45%", "转写 99%"]
+        let sameRangeProgress = [L("转写") + " 12%", L("转写") + " 45%", L("转写") + " 99%", L("翻译") + " 99%"]
         let progressWidths = Set(sameRangeProgress.map { MenuBarSpeed.statusImage(speedText: $0).size.width })
         #expect(progressWidths.count == 1)
         let shortWidth = MenuBarSpeed.statusImage(speedText: "0 KB/s").size.width
